@@ -56,19 +56,25 @@ Exit 0 = PASS, 1 = FAIL, 2 = operational error (bad arguments/environment).
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib.util
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Union
+from typing import TYPE_CHECKING, Optional, Union
 
 from scripts.automation.lib.gate_compliance import gates_required as _gates_required_flag
 from scripts.automation.lib.gate_compliance import load_composite_score, load_gate_results
 from scripts.automation.lib.merge_authority import RiskTier
+
+if TYPE_CHECKING:
+    from scripts.automation.readopt import StepReports
 
 # ---------------------------------------------------------------------------
 # Artifact paths (relative to repo_root)
@@ -502,20 +508,99 @@ def _check_critical_human_authorization(
 _SECOND_REVIEW_PASSING = frozenset({"approve"})
 
 
-def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str) -> CheckResult:
-    if not _tier_gte(risk_tier, "MEDIUM"):
-        return CheckResult("REQ-W-08", True, f"tier {risk_tier} below MEDIUM — not required")
-    matches = (
-        sorted((repo_root / ".claudetmp" / "second-review").glob(f"step{step}-*.md"))
-        if (repo_root / ".claudetmp" / "second-review").is_dir()
-        else []
-    )
-    if not matches:
+def _check_exact_report_set(
+    listing: StepReports, base_sha: str, head_sha: str
+) -> Optional[CheckResult]:
+    """[SR-1] Bound-record branch only: every strict-named report of this step whose
+    reviewed_range is exactly base..head must approve (DN-2/DN-7). None when there is no
+    exact-range report, so the caller proceeds to the head-pin and binding checks.
+    ``listing`` is the already-validated ``list_step_reports`` result (#2468: one enumeration)."""
+    exact = f"{base_sha}..{head_sha}"
+    approving: list[str] = []
+    failing: list[str] = []
+    for report in listing.reports:
+        if report.reviewed_range != exact:
+            continue
+        if report.verdict in _SECOND_REVIEW_PASSING:
+            approving.append(report.name)
+        else:
+            failing.append(f"{report.name} verdict={report.verdict!r}")
+    if failing:
         return CheckResult(
-            "REQ-W-08", False, f"no second-review file matching {_second_review_glob(step)}"
+            "REQ-W-08", False, "exact-range report(s) not approving: " + ", ".join(failing)
         )
-    latest = matches[-1]
-    text = _read_text(latest) or ""
+    if approving:
+        # [SR-3] A non-approving report of another range ending at head also blocks.
+        blocking = [
+            f"{report.name} verdict={report.verdict!r}"
+            for report in listing.reports
+            if report.reviewed_range != exact
+            and report.reviewed_range.endswith(f"..{head_sha}")
+            and report.verdict not in _SECOND_REVIEW_PASSING
+        ]
+        if blocking:
+            return CheckResult(
+                "REQ-W-08",
+                False,
+                "current-head-report-not-approving: " + ", ".join(blocking),
+            )
+        # [SR-3] Mirror ARCH-R6-1: a non-approving report sorting after the latest exact one.
+        latest_exact = max(approving)
+        later = [
+            f"{report.name} verdict={report.verdict!r}"
+            for report in listing.reports
+            if report.name > latest_exact and report.verdict not in _SECOND_REVIEW_PASSING
+        ]
+        if later:
+            return CheckResult("REQ-W-08", False, "later-report-not-approving: " + ", ".join(later))
+        return CheckResult("REQ-W-08", True, f"exact-range reports {', '.join(approving)} approve")
+    return None
+
+
+_LEGACY_REPORT_READ_CAP = 64 * 1024
+
+
+def _read_report_head(
+    path: Path, limit: int = _LEGACY_REPORT_READ_CAP
+) -> "tuple[Optional[str], Optional[str]]":
+    """Guarded read of a report's head (#2468). Returns ``(text, None)`` or ``(None, reason)``;
+    never raises. One no-follow, non-blocking open, ``fstat`` on that fd, at most ``limit + 1``
+    bytes read; over the cap the partial trailing line is dropped; strict UTF-8 decode."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        return None, f"open-failed:{errno.errorcode.get(exc.errno or 0, 'EUNKNOWN')}"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, "not-a-regular-file"
+        chunks: list[bytes] = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError as exc:
+        return None, f"read-failed:{errno.errorcode.get(exc.errno or 0, 'EUNKNOWN')}"
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > limit:
+        data = data[:limit]
+        data = data[: data.rfind(b"\n") + 1]
+    try:
+        return data.decode("utf-8", errors="strict"), None
+    except UnicodeDecodeError:
+        return None, "decode-failed"
+
+
+def _check_second_review_latest(latest: Path) -> CheckResult:
+    """Legacy REQ-W-08: the lexically latest report must carry an approving verdict."""
+    text, reason = _read_report_head(latest)
+    if text is None:
+        return CheckResult("REQ-W-08", False, f"{latest.name} unreadable ({reason}) — no verdict")
     verdict = None
     for line in text.splitlines()[:10]:
         stripped = line.strip()
@@ -533,6 +618,106 @@ def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str)
             "REQ-W-08", False, f"{latest.name} verdict={verdict!r} — not an approving verdict"
         )
     return CheckResult("REQ-W-08", True, f"{latest.name} verdict={verdict}")
+
+
+def _check_second_review_binding(
+    repo_root: Path, step: Union[str, int], base_sha: str, head_sha: str, rec: dict
+) -> CheckResult:
+    """BC-219-6 (#2402): re-run the content binding; a recorded `bound` is never proof."""
+    # Lazy import: readopt does not import pr_readiness, so there is no cycle.
+    from scripts.automation.readopt import compute_review_binding
+
+    fields = rec["fields"]
+    res = compute_review_binding(
+        repo_root, str(step), base_sha, head_sha, fields.get("Readopt_original_head", "")
+    )
+    if res.error:
+        return CheckResult("REQ-W-08", False, f"binding error: {res.reason}")
+    if res.exact_reports:
+        # The caller already judged the exact set; reaching here means it changed mid-check.
+        return CheckResult("REQ-W-08", False, "exact-range reports appeared during binding check")
+    if res.binding != "bound":
+        return CheckResult("REQ-W-08", False, f"recorded binding not reproduced: {res.reason}")
+    recorded = {n.strip() for n in fields.get("Review_binding_reports", "").split(",") if n.strip()}
+    if set(res.bound_reports) != recorded:
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            f"recorded binding reports {sorted(recorded)} differ from re-derived "
+            f"{sorted(res.bound_reports)}",
+        )
+    bad_bound = [
+        n for n in sorted(res.bound_reports) if res.verdicts.get(n) not in _SECOND_REVIEW_PASSING
+    ]
+    if bad_bound:
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            "bound report(s) not approving: "
+            + ", ".join(f"{n} verdict={res.verdicts.get(n)!r}" for n in bad_bound),
+        )
+    return CheckResult(
+        "REQ-W-08",
+        True,
+        f"bound set {', '.join(sorted(res.bound_reports))} "
+        f"(prior {res.prior_range}, sha256 {res.prior_sha256})",
+    )
+
+
+def _check_second_review(
+    repo_root: Path,
+    step: Union[str, int],
+    risk_tier: str,
+    base_sha: str,
+    head_sha: str,
+    entries: list[dict],
+) -> CheckResult:
+    if not _tier_gte(risk_tier, "MEDIUM"):
+        return CheckResult("REQ-W-08", True, f"tier {risk_tier} below MEDIUM — not required")
+    matches = (
+        sorted((repo_root / ".claudetmp" / "second-review").glob(f"step{step}-*.md"))
+        if (repo_root / ".claudetmp" / "second-review").is_dir()
+        else []
+    )
+    if not matches:
+        return CheckResult(
+            "REQ-W-08", False, f"no second-review file matching {_second_review_glob(step)}"
+        )
+    latest = matches[-1]
+    # #2402 TD §6 step 2: without a bound record the legacy path applies unchanged.
+    # With one, the exact-report set (step 3, via list_step_reports) is judged first.
+    rec = _latest_entry_by_role(entries, "readopt-binding")
+    if rec is None or rec["fields"].get("Review_binding") != "bound":
+        return _check_second_review_latest(latest)
+    # Lazy import: readopt does not import pr_readiness, so there is no cycle.
+    from scripts.automation.readopt import list_step_reports
+
+    # #2468: validate the report set before any legacy-path open (invalid dir/member rejects).
+    listing = list_step_reports(repo_root, str(step))
+    if listing.reason is not None:
+        return CheckResult(
+            "REQ-W-08", False, f"second-review report set rejected: {listing.reason}"
+        )
+    # [SR-4] A worker-written record can only add checks, never remove one.
+    legacy = _check_second_review_latest(latest)
+    if not legacy.passed:
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            "binding cannot relax the legacy verdict: " + legacy.detail,
+        )
+    exact_result = _check_exact_report_set(listing, base_sha, head_sha)
+    if exact_result is not None:
+        return exact_result
+    pinned = rec["fields"].get("Review_binding_head_sha", "")
+    if pinned != head_sha:
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            f"binding pinned to {pinned!r}, head is {head_sha!r}; "
+            "record a new readopt-binding entry (AC7)",
+        )
+    return _check_second_review_binding(repo_root, step, base_sha, head_sha, rec)
 
 
 def _check_na_domains(
@@ -832,7 +1017,7 @@ def assess_pr_readiness(
         _check_signoffs_present(entries, register_present, required_roles),
         _check_no_unresolved_escalations(entries, register_present),
         _check_critical_human_authorization(root, step, risk_tier),
-        _check_second_review(root, step, risk_tier),
+        _check_second_review(root, step, risk_tier, base_sha, head_sha, entries),
         _check_na_domains(root, entries, base_sha, head_sha),
         _check_prompt_artifact_trailers(root, base_sha, head_sha, risk_tier),
         _check_doc_currency(root, base_sha, head_sha),

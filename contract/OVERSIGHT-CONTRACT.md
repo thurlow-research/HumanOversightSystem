@@ -244,6 +244,8 @@ Notifications_acknowledged: 2 — ux-designer-to-a11y-reviewer-20260617T143200Z.
 
 The `oversight-evaluator` reads this field in Phase 1 (§7) when a notification file exists for the step and names a required reviewer role: an absent/empty field on such a role is a COMPLIANCE WARN, upgraded to a COMPLIANCE FAIL when the unacknowledged notification carries `Blocking: yes`. A notification addressed to a role that is **not** in the step's `required_signoffs` does not trigger any compliance item (the evaluator scopes the check to required roles).
 
+**`readopt-binding` entry** (#2402, optional; D-7 delta re-adoption only). Written by the worker from `readopt review-binding` output, with `Status: INFO` and the fields `Readopt_original_head`, `Review_binding`, `Review_binding_reason`, `Review_binding_base_sha`, `Review_binding_head_sha`, `Review_binding_prior_range`, `Review_binding_register_sha256`, `Review_binding_prior_sha256` and `Review_binding_reports`. It is pinned to `Review_binding_head_sha`. These fields are audit evidence and a locator only. The oversight-evaluator and REQ-W-08 re-run `readopt review-binding` themselves and never accept a recorded hash or `bound` value as proof (SPEC-219 BC-219-6).
+
 **`Human_resolution`** is required only when `Status: ESCALATED`. Format: `{ISO date} — {decision text}`. The oversight-evaluator reads this field to confirm human resolution is on record before clearing the compliance check. Example: `Human_resolution: 2026-06-11 — Reviewed 5-round loop; architect decision is sound, proceed`.
 
 **`Status: CONDITIONAL`** passes Phase 1 compliance but automatically causes the oversight-evaluator to recommend at least `CONDITIONAL_PROCEED` — a human must verify the conditional item before merge.

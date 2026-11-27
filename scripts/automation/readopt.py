@@ -20,11 +20,19 @@ reap-orphans   #2286: delete orphaned local branches (recorded or not) and
                head, #2288) by PR, issue and content state, after
                a grace period. Never touches open-PR heads or unlanded work on
                open issues.
+review-binding #2402 (SPEC-219 BC-219-6): after a ``delta`` re-adoption, is the
+               register range's step diff byte-identical to a range the second
+               review already covered at the original head? Prints a fixed
+               ``KEY=value`` block (BINDING, REASON, REGISTER_RANGE, PRIOR_RANGE,
+               REVIEW_PATH, REGISTER_DIFF_SHA256, PRIOR_DIFF_SHA256, EXACT_REPORTS,
+               BOUND_REPORTS, BOUND_VERDICTS). Never judges a verdict.
 
 Usage
 -----
   python3 -m scripts.automation.readopt review-path \\
       --original-head <ref> --merged-head <ref> [--base origin/main]
+  python3 -m scripts.automation.readopt review-binding \\
+      --step <N> --base-sha <sha40> --head-sha <sha40> --original-head <sha40>
   python3 -m scripts.automation.readopt reap-landed [--dry-run] [--grace-secs 300]
   python3 -m scripts.automation.readopt prune-attempts --issue <N> \\
       [--keep <branch>] [--issue-closed] [--dry-run]
@@ -40,6 +48,11 @@ Exit codes
       are printed as WARN lines)
   2 — git / usage error. For ``review-path`` a caller MUST treat exit 2 as
       ``full`` (fail closed: never skip review on uncertainty). For
+      ``review-binding``, exit 0 means a decision was reached (``BINDING=bound`` or
+      ``none``) and exit 2 is a usage, git, internal or timeout error (the block is
+      still printed with ``BINDING=none``, except for an argparse usage error). ONLY
+      exit 0 together with a parsed ``BINDING=bound`` line is a binding; anything
+      else, including a missing or duplicated line, means ``none``. For
       ``reap-orphans`` a failed listing also exits 2, having deleted nothing.
       ``delete-head``: 0 = head is gone (DELETED or ALREADY-GONE), 2 = error or
       uncertainty (nothing deleted, or outcome unknown after a push timeout),
@@ -95,13 +108,18 @@ from __future__ import annotations
 
 import argparse
 import base64
+import codecs
+import hashlib
+import json
 import os
 import random
 import re
+import stat
 import subprocess
 import sys
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 from urllib.parse import quote
@@ -147,22 +165,32 @@ class GitError(RuntimeError):
     pass
 
 
-def make_git(repo: Path) -> GitRunner:
+def make_git(repo: Path, timeout: Optional[float] = None) -> GitRunner:
     """Runner returning ``(rc, stdout)``. ``run.first_error`` keeps the first ``fatal:``/``error:``
     stderr line (case-insensitive; ``warning:`` and other noise from benign probes are
     ignored) of a failing call (raw; sanitize with ``_one_line`` before printing) so
     reap-orphans can name the cause when many decisions end in ``git-error`` (#2313).
     ``run.window_error`` captures by the same rule but is a resettable window: it records
     only while empty and callers re-arm it by assigning ``""``, so a caller can attribute
-    a failure to its own step rather than to an earlier unrelated call (#2401)."""
+    a failure to its own step rather than to an earlier unrelated call (#2401).
+    ``timeout`` (seconds, default none) bounds each call; a timeout returns rc 124, the
+    same convention as ``make_git_remote`` (#2402)."""
 
     def run(args: Sequence[str]) -> "tuple[int, str]":
-        proc = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(repo), *args],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            if not getattr(run, "first_error", ""):
+                run.first_error = "error: git timed out"  # type: ignore[attr-defined]
+            if not getattr(run, "window_error", ""):
+                run.window_error = "error: git timed out"  # type: ignore[attr-defined]
+            return 124, ""
         if proc.returncode != 0 and not getattr(run, "first_error", ""):
             for line in proc.stderr.splitlines():
                 if line.strip().lower().startswith(("fatal:", "error:")):
@@ -288,6 +316,519 @@ def compute_review_path(
     )
     unexplained = _unexplained_change(git, original_head, merged_head, base)
     return decide_review_path(reviewed, touched, added, unexplained)
+
+
+# ---------------------------------------------------------------------------
+# #2402 / SPEC-219 BC-219-6: content binding for a delta re-adoption
+# ---------------------------------------------------------------------------
+
+BINDING_GIT_TIMEOUT_SECS = 30
+BINDING_DEADLINE_SECS = 90
+BINDING_MAX_BYTES = 64 * 1024 * 1024
+BINDING_MAX_REPORTS = 64
+BINDING_MAX_PRIOR_RANGES = 8
+_REPORT_HEADER_LIMIT = 64 * 1024
+_MANIFEST_LIMIT = 1024 * 1024
+_STEP_RE = re.compile(r"[A-Za-z0-9-]{1,32}")
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_RANGE_RE = re.compile(r"([0-9a-f]{40})\.\.([0-9a-f]{40})")
+_VERDICT_RE = re.compile(r"[a-z_]{1,32}")
+_HASH_TAG = b"hos-review-binding/1\n"
+_REPORT_DIR = (".claudetmp", "second-review")
+# Config-neutral derivation: a superset of run_second_review.sh authority mode (_auth_git),
+# plus the neutralisers for repo-local settings and the object store (TD-2402 section 2.4).
+_SR_ENV_SET = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_NO_REPLACE_OBJECTS": "1",
+    "LC_ALL": "C",
+}
+_SR_PRE = ["-c", "core.attributesFile=/dev/null"]
+_SR_DIFF_NEUTRAL = ["--no-relative", "--ignore-submodules=none"]
+_SR_PATCH_ARGS = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", *_SR_DIFF_NEUTRAL]
+_SR_RAW_ARGS = ["diff", "--no-ext-diff", "--raw", "--no-abbrev", *_SR_DIFF_NEUTRAL]
+
+# (a, b) -> (patch_bytes, raw_bytes) of ``a..b``; raises GitError on failure.
+DiffRunner = Callable[[str, str], "tuple[bytes, bytes]"]
+
+
+def _sr_env() -> "dict[str, str]":
+    """Child environment: every inherited ``GIT_*`` variable dropped (they redirect what git
+    reads), then exactly the forced keys set. Computed per call, never cached."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(_SR_ENV_SET)
+    return env
+
+
+class _BindingTimeout(Exception):
+    pass
+
+
+class _OutputTooLarge(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class ReviewBinding:
+    """Result of ``compute_review_binding``. ``binding`` is ``bound`` only when every
+    check passed; ``error`` marks a usage/git/internal/timeout failure (CLI exit 2)."""
+
+    binding: str
+    reason: str
+    register_range: str = "-"
+    prior_range: str = "-"
+    review_path: str = "-"
+    register_sha256: str = "-"
+    prior_sha256: str = "-"
+    exact_reports: "tuple[str, ...]" = ()
+    bound_reports: "tuple[str, ...]" = ()
+    verdicts: "dict[str, str]" = field(default_factory=dict)
+    error: bool = False
+
+
+@dataclass(frozen=True)
+class _Report:
+    name: str
+    verdict: str
+    reviewed_range: str
+    chunks: Optional[str]
+
+
+class _Hardened:
+    """Bounded, config-neutral git execution for one binding computation. Every call gets
+    ``min(BINDING_GIT_TIMEOUT_SECS, remaining)`` of a monotonic deadline; output is read
+    streaming and capped (``capture_output`` would buffer it all before any cap applied)."""
+
+    def __init__(self, repo: Path, clock: Callable[[], float]):
+        self.repo = str(repo)
+        self.clock = clock
+        self.deadline = clock() + BINDING_DEADLINE_SECS
+
+    def _call_timeout(self) -> float:
+        remaining = self.deadline - self.clock()
+        if remaining <= 0:
+            raise _BindingTimeout("deadline exhausted")
+        return min(float(BINDING_GIT_TIMEOUT_SECS), remaining)
+
+    def exec(self, args: Sequence[str]) -> "tuple[int, bytes]":
+        timeout = self._call_timeout()
+        proc = subprocess.Popen(
+            ["git", "-C", self.repo, *_SR_PRE, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=_sr_env(),
+        )
+        stream = proc.stdout
+        timed_out = threading.Event()
+
+        def expire() -> None:
+            timed_out.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout, expire)
+        buf = bytearray()
+        too_large = False
+        try:
+            if stream is None:
+                raise GitError("git stdout pipe unavailable")
+            timer.start()
+            while True:
+                chunk = stream.read(min(65536, BINDING_MAX_BYTES + 1 - len(buf)))
+                if not chunk:
+                    break
+                buf += chunk
+                if len(buf) > BINDING_MAX_BYTES:
+                    too_large = True
+                    proc.kill()
+                    break
+            rc = proc.wait()
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            if stream is not None:
+                stream.close()
+        if timed_out.is_set():
+            raise _BindingTimeout("git timed out")
+        if too_large:
+            raise _OutputTooLarge("git output above the cap")
+        return rc, bytes(buf)
+
+    def git(self, args: Sequence[str]) -> "tuple[int, str]":
+        """A GitRunner (``(rc, stripped stdout)``) with the neutral diff flags added, so
+        ``compute_review_path`` cannot have a touched file hidden by repo-local config."""
+        argv = list(args)
+        if argv and argv[0] == "diff":
+            argv[1:1] = _SR_DIFF_NEUTRAL
+        rc, data = self.exec(argv)
+        return rc, data.decode("utf-8", errors="replace").strip()
+
+    def diff_bytes(self, a: str, b: str) -> "tuple[bytes, bytes]":
+        outs = []
+        for tail in (_SR_PATCH_ARGS, _SR_RAW_ARGS):
+            rc, data = self.exec([*tail, f"{a}..{b}"])
+            if rc != 0:
+                raise GitError(f"git diff failed (rc={rc})")
+            outs.append(data)
+        return outs[0], outs[1]
+
+
+def _parse_report_bytes(data: bytes, name: str) -> Optional[_Report]:
+    """TD-2402 section 2.3 over the header bytes already read from a verified descriptor.
+    None when the header is unparseable: not UTF-8, a missing or duplicated key, or a
+    verdict outside ``[a-z_]{1,32}``, or a header that reaches the read limit without a
+    ``## `` line (it may be cut mid-line; ``data`` is read as limit+1 bytes to tell)."""
+    truncated = len(data) > _REPORT_HEADER_LIMIT
+    if truncated:
+        data = data[:_REPORT_HEADER_LIMIT]
+        if not (data.startswith(b"## ") or b"\n## " in data):
+            return None
+    try:
+        # A cut at the limit may split a multibyte character; that is not a decode failure.
+        text = codecs.getincrementaldecoder("utf-8")().decode(data, final=not truncated)
+    except UnicodeDecodeError:
+        return None
+    found: "dict[str, str]" = {}
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            break
+        for key in ("verdict", "reviewed_range", "chunks"):
+            prefix = f"{key}: "
+            if line.startswith(prefix):
+                if key in found:
+                    return None
+                found[key] = line[len(prefix) :].strip()
+    if "verdict" not in found or "reviewed_range" not in found:
+        return None
+    if not _VERDICT_RE.fullmatch(found["verdict"]):
+        return None
+    return _Report(name, found["verdict"], found["reviewed_range"], found.get("chunks"))
+
+
+def _chunk_problem(report_dir: Path, report: _Report) -> str:
+    """ "" when a ``chunks: <n>`` report has the TD-2014 section 6.6 structure; otherwise
+    the ``none`` reason. A report without ``chunks:`` (or n == 1) needs no chunk dir."""
+    if report.chunks is None:
+        return ""
+    if not re.fullmatch(r"[0-9]{1,6}", report.chunks) or int(report.chunks) < 1:
+        return f"chunk-manifest-invalid:{report.name}"
+    count = int(report.chunks)
+    if count == 1:
+        return ""
+    chunk_dir = report_dir / f"{report.name}.chunks"
+    try:
+        if not stat.S_ISDIR(os.lstat(chunk_dir).st_mode):
+            return f"chunks-dir-missing:{report.name}"
+    except OSError:
+        return f"chunks-dir-missing:{report.name}"
+    manifest = chunk_dir / "chunk-manifest.json"
+    try:
+        if not stat.S_ISREG(os.lstat(manifest).st_mode):
+            return f"chunk-manifest-invalid:{report.name}"
+        fd = os.open(manifest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return f"chunk-manifest-invalid:{report.name}"
+            with os.fdopen(fd, "rb") as fh:
+                fd = -1
+                parsed = json.loads(fh.read(_MANIFEST_LIMIT))
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    except (OSError, ValueError):
+        return f"chunk-manifest-invalid:{report.name}"
+    if (
+        not isinstance(parsed, dict)
+        or parsed.get("schema") != "hos-chunk-manifest/1"
+        or not isinstance(parsed.get("chunks"), list)
+        or len(parsed["chunks"]) != count
+    ):
+        return f"chunk-manifest-invalid:{report.name}"
+    return ""
+
+
+def _diff_hash(patch: bytes, raw: bytes) -> str:
+    return hashlib.sha256(
+        _HASH_TAG + str(len(patch)).encode("ascii") + b"\n" + patch + raw
+    ).hexdigest()
+
+
+def compute_review_binding(
+    repo: Path,
+    step: str,
+    base_sha: str,
+    head_sha: str,
+    original_head: str,
+    *,
+    git: Optional[GitRunner] = None,
+    diff_bytes: Optional[DiffRunner] = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> ReviewBinding:
+    """SPEC-219 BC-219-6 (TD-2402 section 2): is ``base_sha..head_sha``'s step diff
+    byte-identical to a range a second review already covered at ``original_head``?
+
+    Never raises. Fails closed: every doubt is ``none`` (``error=True`` for usage, git,
+    internal and timeout failures). Never reads a recorded hash or ``bound`` value, never
+    reads a caller-supplied review path, and never judges a verdict: report verdicts are
+    passed through for the caller's own verdict rules. ``git`` and ``diff_bytes`` are test
+    seams; production uses the hardened runner of section 2.4. ``clock`` drives the 90 s
+    deadline."""
+    try:
+        return _compute_review_binding(
+            Path(repo), step, base_sha, head_sha, original_head, git, diff_bytes, clock
+        )
+    except _BindingTimeout as exc:
+        return _binding_error(f"timeout: {exc}")
+    except _OutputTooLarge:
+        return ReviewBinding("none", "diff-too-large")
+    except (GitError, OSError) as exc:
+        return _binding_error(_one_line(exc))
+    except Exception as exc:  # the contract is "never raises"
+        return _binding_error(f"internal: {type(exc).__name__}")
+
+
+def report_name_re(step: str) -> "re.Pattern[str]":
+    """The strict second-review report name for ``step`` (no sibling sub-step names)."""
+    return re.compile(rf"step{re.escape(step)}-[0-9]{{8}}T[0-9]{{6}}Z?\.md")
+
+
+@dataclass(frozen=True)
+class StepReports:
+    """Result of ``list_step_reports``: an accepted set (``reason is None``, possibly empty)
+    or a rejection (``reason`` set, ``reports == ()``). Never use a partial list."""
+
+    reports: "tuple[_Report, ...]" = ()
+    reason: Optional[str] = None
+
+
+def _read_report_checked(path: Path, name: str) -> "tuple[Optional[_Report], str]":
+    """Open without following symlinks or blocking on a FIFO, re-check the descriptor is a
+    regular file (guards an lstat/open swap), then read and parse the header from that same
+    descriptor, so each report is opened exactly once. Returns (report, reason)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None, "report-unreadable"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, "report-not-regular"
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read(_REPORT_HEADER_LIMIT + 1)
+    except OSError:
+        return None, "report-unreadable"
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    parsed = _parse_report_bytes(data, name)
+    if parsed is None:
+        return None, f"report-unparseable:{name}"
+    return parsed, ""
+
+
+def list_step_reports(repo: Path, step: str) -> StepReports:
+    """TD-2402 section 2.2a: the single enumerator of a step's second-review reports.
+    Never raises. Both ``compute_review_binding`` and pr_readiness use it."""
+
+    def reject(reason: str) -> StepReports:
+        return StepReports((), reason)
+
+    try:
+        if not _STEP_RE.fullmatch(step):
+            return reject("invalid-step")
+        walk = Path(repo)
+        for component in _REPORT_DIR:
+            walk = walk / component
+            try:
+                if not stat.S_ISDIR(os.lstat(walk).st_mode):
+                    return reject("report-not-regular")
+            except FileNotFoundError:
+                return StepReports()
+        report_dir = walk
+        name_re = report_name_re(step)
+        names = sorted(n for n in os.listdir(report_dir) if name_re.fullmatch(n))
+        if len(names) > BINDING_MAX_REPORTS:
+            return reject("too-many-reports")
+        reports: "list[_Report]" = []
+        for name in names:
+            if not stat.S_ISREG(os.lstat(report_dir / name).st_mode):
+                return reject("report-not-regular")
+            parsed, reason = _read_report_checked(report_dir / name, name)
+            if parsed is None:
+                return reject(reason)
+            reports.append(parsed)
+        return StepReports(tuple(reports))
+    except Exception:  # the contract is "never raises"; a vanished member is unreadable
+        return reject("report-unreadable")
+
+
+def _binding_error(cause: str) -> ReviewBinding:
+    return ReviewBinding("none", f"error: {cause}", error=True)
+
+
+def _compute_review_binding(
+    repo: Path,
+    step: str,
+    base_sha: str,
+    head_sha: str,
+    original_head: str,
+    git: Optional[GitRunner],
+    diff_bytes: Optional[DiffRunner],
+    clock: Callable[[], float],
+) -> ReviewBinding:
+    # 1. Validate args.
+    if not _STEP_RE.fullmatch(step):
+        return _binding_error("invalid --step")
+    for sha in (base_sha, head_sha, original_head):
+        if not _FULL_SHA_RE.fullmatch(sha):
+            return _binding_error("invalid sha (need 40 lowercase hex)")
+    hardened = _Hardened(repo, clock)
+    git = git or hardened.git
+    diff_bytes = diff_bytes or hardened.diff_bytes
+    for sha in (base_sha, head_sha, original_head):
+        rc, out = git(["rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"])
+        if rc != 0 or out != sha:
+            return _binding_error("sha is not a commit in this repository")
+    register_range = f"{base_sha}..{head_sha}"
+
+    def none(reason: str, **kw: object) -> ReviewBinding:
+        return ReviewBinding("none", reason, register_range=register_range, **kw)  # type: ignore[arg-type]
+
+    # 2. List and parse the reports of this step.
+    report_dir = repo.joinpath(*_REPORT_DIR)
+    listing = list_step_reports(repo, step)
+    if listing.reason is not None:
+        return none(listing.reason)
+    reports = list(listing.reports)
+
+    # 3. A genuine review of exactly this range always beats a binding (DN-2).
+    exact = tuple(r.name for r in reports if r.reviewed_range == register_range)
+    if exact:
+        return none(
+            "exact-range reports present (DN-2)",
+            exact_reports=exact,
+            verdicts={r.name: r.verdict for r in reports if r.name in exact},
+        )
+
+    # 4. Reports of the reviewed head, grouped by range (DN-1).
+    by_range: "dict[str, list[_Report]]" = {}
+    for r in reports:
+        m = _RANGE_RE.fullmatch(r.reviewed_range)
+        if m and m.group(2) == original_head:
+            by_range.setdefault(r.reviewed_range, []).append(r)
+    if not by_range:
+        return none("no-prior-report")
+    if len(by_range) > BINDING_MAX_PRIOR_RANGES:
+        return none("too-many-prior-ranges")
+
+    # 5. Chunk structure of every prior report.
+    for r in (r for group in by_range.values() for r in group):
+        problem = _chunk_problem(report_dir, r)
+        if problem:
+            return none(problem)
+
+    # 6. Re-derive the review path from git itself (R1a).
+    shallow = _git_ok(git, "rev-parse", "--is-shallow-repository")
+    if shallow != "false":
+        return none("shallow-repo")
+    common = _git_ok(git, "rev-parse", "--git-common-dir")
+    if os.path.lexists(repo / common / "info" / "grafts"):
+        return none("grafts-present")
+    for ancestor, reason in (
+        (original_head, "original-head-not-ancestor"),
+        (base_sha, "base-not-ancestor"),
+    ):
+        rc, _ = git(["merge-base", "--is-ancestor", ancestor, head_sha])
+        if rc == 1:
+            return none(reason)
+        if rc != 0:
+            raise GitError(f"git merge-base --is-ancestor failed (rc={rc})")
+    path, path_reason = compute_review_path(git, original_head, head_sha, base=base_sha)
+    if path != "delta":
+        return none(f"review-path {path}: {path_reason}", review_path=path)
+
+    # 7. Hash the register range and every prior range of the reviewed head.
+    reg_patch, reg_raw = diff_bytes(base_sha, head_sha)
+    if not reg_patch or not reg_raw:
+        return none("empty-diff", review_path=path)
+    reg_hash = _diff_hash(reg_patch, reg_raw)
+    matched: "list[str]" = []
+    resolvable = 0
+    for rng in sorted(by_range):
+        prior_base = rng.split("..")[0]
+        rc, out = git(["rev-parse", "--verify", "--quiet", f"{prior_base}^{{commit}}"])
+        if rc != 0 or out != prior_base:
+            continue  # a base that is not a commit here cannot match; not a tool error
+        resolvable += 1
+        patch, raw = diff_bytes(prior_base, original_head)
+        if patch and raw and _diff_hash(patch, raw) == reg_hash:
+            matched.append(rng)
+    if not resolvable:
+        return none("no-prior-commit", review_path=path, register_sha256=reg_hash)
+    if not matched:
+        return none("content-differs", review_path=path, register_sha256=reg_hash)
+    bound = sorted(r for rng in matched for r in (x.name for x in by_range[rng]))
+    # A non-approving report of the current head outside the bound set (e.g. a merge-delta
+    # review) must not be silently superseded (SR-2, CWE-863).
+    for r in reports:
+        if (
+            r.name not in bound
+            and r.reviewed_range.endswith(f"..{head_sha}")
+            and r.verdict != "approve"
+        ):
+            return none(
+                f"current-head-report-not-approving:{r.name}",
+                review_path=path,
+                register_sha256=reg_hash,
+            )
+    # Legacy accepts only when the lexically latest report is the approving full-range one.
+    # A later non-approving report, whatever its range (`none`/UNCOMMITTED included), must not
+    # be superseded by an earlier bound approve (ARCH-R6-1, CWE-863, #2468): it FAILs both the
+    # exact-set path and legacy REQ-W-08, so the binding must not be more permissive.
+    for r in sorted(reports, key=lambda x: x.name):
+        if r.name not in bound and r.name > bound[-1] and r.verdict != "approve":
+            return none(
+                f"later-report-not-approving:{r.name}",
+                review_path=path,
+                register_sha256=reg_hash,
+            )
+    verdicts = {x.name: x.verdict for rng in matched for x in by_range[rng]}
+    return ReviewBinding(
+        "bound",
+        f"step diff byte-identical to prior reviewed range(s): {len(matched)}",
+        register_range=register_range,
+        prior_range=matched[0],
+        review_path=path,
+        register_sha256=reg_hash,
+        prior_sha256=reg_hash,
+        bound_reports=tuple(bound),
+        verdicts=verdicts,
+    )
+
+
+def format_review_binding(res: ReviewBinding) -> "list[str]":
+    """The stdout block of ``review-binding``. Only REASON passes through ``_one_line``:
+    report names fullmatched the strict name regex and verdicts ``[a-z_]{1,32}``, and
+    ``_one_line`` would silently truncate a long list (TD-2402 [ARCH-R1])."""
+
+    def val(text: str) -> str:
+        return text or "-"
+
+    return [
+        f"BINDING={res.binding}",
+        f"REASON={_one_line(res.reason)}",
+        f"REGISTER_RANGE={_one_line(val(res.register_range))}",
+        f"PRIOR_RANGE={_one_line(val(res.prior_range))}",
+        f"REVIEW_PATH={val(res.review_path)}",
+        f"REGISTER_DIFF_SHA256={val(res.register_sha256)}",
+        f"PRIOR_DIFF_SHA256={val(res.prior_sha256)}",
+        f"EXACT_REPORTS={val(','.join(res.exact_reports))}",
+        f"BOUND_REPORTS={val(','.join(res.bound_reports))}",
+        "BOUND_VERDICTS="
+        + val(",".join(f"{n}:{res.verdicts[n]}" for n in res.bound_reports if n in res.verdicts)),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1910,6 +2451,16 @@ def _non_negative_int(value: str) -> int:
     return number
 
 
+def _print_review_binding(res: ReviewBinding) -> int:
+    """Print the review-binding block; exit 2 when the computation errored (the cause
+    also goes to stderr), otherwise 0 (a decision, ``bound`` or ``none``)."""
+    print("\n".join(format_review_binding(res)))
+    if res.error:
+        print(f"readopt: {_one_line(res.reason)}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         description="Re-adoption mechanics for stalled worker branches (#2126)"
@@ -1921,6 +2472,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     rp.add_argument("--original-head", required=True)
     rp.add_argument("--merged-head", required=True)
     rp.add_argument("--base", default="origin/main")
+
+    rb = sub.add_parser("review-binding", help="#2402: content binding for a delta re-adoption")
+    rb.add_argument("--step", required=True)
+    rb.add_argument("--base-sha", required=True)
+    rb.add_argument("--head-sha", required=True)
+    rb.add_argument("--original-head", required=True)
 
     rl = sub.add_parser("reap-landed", help="D-8: delete landed recorded branches")
     rl.add_argument("--dry-run", action="store_true")
@@ -1972,6 +2529,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     git = make_git(repo)
 
     try:
+        if args.cmd == "review-binding":
+            return _print_review_binding(
+                compute_review_binding(
+                    repo, args.step, args.base_sha, args.head_sha, args.original_head
+                )
+            )
         if args.cmd == "review-path":
             for ref in (args.original_head, args.merged_head, args.base):
                 if not re.fullmatch(r"[A-Za-z0-9._/@^~+-]+", ref) or ref.startswith("-"):
@@ -2020,9 +2583,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except GitError as exc:
         print(f"readopt: {_one_line(exc)}", file=sys.stderr)
         return 2
-    except Exception as exc:  # review-path must fail closed (caller treats rc!=0 as full)
-        if args.cmd != "review-path":
+    except Exception as exc:  # review-path/-binding must fail closed (caller treats rc!=0 as none)
+        if args.cmd not in ("review-path", "review-binding"):
             raise
+        if args.cmd == "review-binding":
+            return _print_review_binding(_binding_error(f"unexpected: {_one_line(exc)}"))
         print(f"readopt: unexpected error: {_one_line(exc)}", file=sys.stderr)
         return 2
 

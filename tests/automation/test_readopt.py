@@ -5,11 +5,14 @@ behaviour; the GitHub PR lookup is injected so no test touches the network.
 """
 
 import base64
+import dataclasses
 import os
 import re
+import signal
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,8 +39,7 @@ def commit(repo: Path, name: str, text: str, msg: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def make_repo(tmp_path: Path) -> Path:
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
     work = tmp_path / "work"
@@ -50,6 +52,11 @@ def repo(tmp_path: Path) -> Path:
     git(work, "push", "-q", "origin", "main")
     git(work, "fetch", "-q", "origin")
     return work
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    return make_repo(tmp_path)
 
 
 def write_record(repo: Path, branch: str, age_secs: int = 3600) -> Path:
@@ -3993,6 +4000,1127 @@ def test_reap_remote_local_copy_written_prints_no_warn(repo, capsys):
     assert not any(ln.startswith("WARN: local archive ref not written") for ln in out)
 
 
+# --- #2402: review-binding (SPEC-219 BC-219-6) -----------------------------
+
+
+def _report_dir(repo: Path) -> Path:
+    return repo / ".claudetmp" / "second-review"
+
+
+def write_report(repo: Path, name: str, verdict: str, rng: str, chunks=None) -> Path:
+    """A report in the real header format: key lines, then a ``## `` line, then a body whose
+    own ``verdict:`` line must be ignored."""
+    d = _report_dir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    head = f"# Second review\n\nverdict: {verdict}\nreviewed_range: {rng}\n"
+    if chunks is not None:
+        head += f"chunks: {chunks}\n"
+    (d / name).write_text(head + "\n## Findings\n\nverdict: ignored\n")
+    return d / name
+
+
+def rname(i: int, step: str = "1") -> str:
+    return f"step{step}-20261118T06{i:02d}00Z.md"
+
+
+def _bind_scenario(
+    repo: Path,
+    *,
+    branch_text="work\n",
+    main_file="b.txt",
+    main_text="new\n",
+    extra_commit=False,
+    merge_msg_file=None,
+):
+    """Branch worker-1-x edits a.txt; main then moves on; main is merged into the branch.
+    ``fork`` is the old main, ``base`` the merged (new) main: the register range is
+    base..merged and the originally reviewed range fork..original."""
+    git(repo, "checkout", "-q", "-b", "worker-1-x", "main")
+    fork = git(repo, "rev-parse", "main")
+    commit(repo, "a.txt", branch_text, "work")
+    if extra_commit:
+        commit(repo, "c.txt", "c\n", "more work")
+    original = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    advance_main(repo, main_file, main_text)
+    base = git(repo, "rev-parse", "origin/main")
+    git(repo, "checkout", "-q", "worker-1-x")
+    if merge_msg_file is not None:
+        git(repo, "merge", "-q", "--no-ff", "-F", str(merge_msg_file), "origin/main")
+    else:
+        git(repo, "merge", "-q", "--no-edit", "origin/main", check=False)
+    if git(repo, "diff", "--name-only", "--diff-filter=U"):
+        git(repo, "checkout", "--ours", "--", "a.txt")
+        git(repo, "add", "a.txt")
+        git(repo, "commit", "-q", "--no-edit")
+    merged = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    return SimpleNamespace(fork=fork, original=original, base=base, merged=merged)
+
+
+def bind(repo, sc, step="1", **kw):
+    args = dict(base=sc.base, head=sc.merged, original=sc.original)
+    args.update({k: kw.pop(k) for k in list(kw) if k in args})
+    return readopt.compute_review_binding(
+        repo, step, args["base"], args["head"], args["original"], **kw
+    )
+
+
+def run_binding_cli(repo, sc, capsys, *, step="1", base=None, head=None, original=None):
+    rc = readopt.main(
+        [
+            "--repo",
+            str(repo),
+            "review-binding",
+            "--step",
+            step,
+            "--base-sha",
+            base or sc.base,
+            "--head-sha",
+            head or sc.merged,
+            "--original-head",
+            original or sc.original,
+        ]
+    )
+    out = capsys.readouterr().out
+    return rc, out, dict(ln.split("=", 1) for ln in out.splitlines())
+
+
+def _force_delta(monkeypatch):
+    monkeypatch.setattr(readopt, "compute_review_path", lambda *a, **k: ("delta", "forced"))
+
+
+def test_b1_identical_single_report_is_bound(repo, capsys):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    res = bind(repo, sc)
+    assert res.binding == "bound" and not res.error
+    assert res.register_sha256 == res.prior_sha256 != "-"
+    assert res.bound_reports == (rname(1),)
+    assert res.prior_range == f"{sc.fork}..{sc.original}"
+    assert res.review_path == "delta"
+    rc, out, kv = run_binding_cli(repo, sc, capsys)
+    assert rc == 0
+    assert [ln.split("=")[0] for ln in out.splitlines()] == [
+        "BINDING",
+        "REASON",
+        "REGISTER_RANGE",
+        "PRIOR_RANGE",
+        "REVIEW_PATH",
+        "REGISTER_DIFF_SHA256",
+        "PRIOR_DIFF_SHA256",
+        "EXACT_REPORTS",
+        "BOUND_REPORTS",
+        "BOUND_VERDICTS",
+    ]
+    assert kv["BINDING"] == "bound"
+    assert kv["REGISTER_RANGE"] == f"{sc.base}..{sc.merged}"
+    assert kv["EXACT_REPORTS"] == "-"
+    assert kv["BOUND_REPORTS"] == rname(1)
+    assert kv["BOUND_VERDICTS"] == f"{rname(1)}:approve"
+    assert kv["REGISTER_DIFF_SHA256"] == kv["PRIOR_DIFF_SHA256"]
+
+
+def test_b2_four_reports_mixed_verdicts_all_bound_unchanged(repo):
+    sc = _bind_scenario(repo)
+    verdicts = ["approve", "request_changes", "approve", "request_changes"]
+    for i, v in enumerate(verdicts):
+        write_report(repo, rname(i), v, f"{sc.fork}..{sc.original}")
+    res = bind(repo, sc)
+    assert res.binding == "bound"
+    assert res.bound_reports == tuple(rname(i) for i in range(4))
+    assert res.verdicts == {rname(i): v for i, v in enumerate(verdicts)}
+
+
+def test_b3_one_byte_change_after_merge_is_none(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    git(repo, "checkout", "-q", "worker-1-x")
+    head2 = commit(repo, "a.txt", "work!\n", "amend reviewed file")
+    git(repo, "checkout", "-q", "main")
+    res = bind(repo, sc, head=head2)
+    assert res.binding == "none" and res.reason.startswith("review-path full")
+
+
+def test_b3_variant_content_differs_asserted_directly(repo, monkeypatch):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    git(repo, "checkout", "-q", "worker-1-x")
+    head2 = commit(repo, "a.txt", "work!\n", "amend reviewed file")
+    git(repo, "checkout", "-q", "main")
+    _force_delta(monkeypatch)
+    res = bind(repo, sc, head=head2)
+    assert (res.binding, res.reason) == ("none", "content-differs")
+    assert res.register_sha256 != "-" and res.prior_sha256 == "-"
+
+
+def test_b4_merge_touching_reviewed_file_is_none(repo):
+    lines = [f"{i}\n" for i in range(1, 10)]
+    sc = _bind_scenario(
+        repo,
+        branch_text="".join(["edited\n"] + lines[1:]),
+        main_file="a.txt",
+        main_text="".join(lines[:-1] + ["main edit\n"]),
+    )
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    res = bind(repo, sc)
+    assert res.binding == "none" and res.reason.startswith("review-path full")
+    assert res.review_path == "full" and not res.error
+
+
+def test_b5_commit_added_after_binding_voids_it(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    assert bind(repo, sc).binding == "bound"
+    git(repo, "checkout", "-q", "worker-1-x")
+    head2 = commit(repo, "d.txt", "d\n", "late commit")
+    git(repo, "checkout", "-q", "main")
+    assert bind(repo, sc, head=head2).binding == "none"
+
+
+def test_b6_conflicted_merge_is_none(repo):
+    sc = _bind_scenario(repo, branch_text="work\n", main_file="a.txt", main_text="main\n")
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    res = bind(repo, sc)
+    assert res.binding == "none" and "conflicts" in res.reason
+
+
+def test_b7_exact_range_report_beats_binding(repo, capsys):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    write_report(repo, rname(2), "request_changes", f"{sc.base}..{sc.merged}")
+    res = bind(repo, sc)
+    assert res.binding == "none" and not res.error
+    assert res.exact_reports == (rname(2),)
+    assert res.verdicts == {rname(2): "request_changes"}
+    rc, _, kv = run_binding_cli(repo, sc, capsys)
+    assert rc == 0 and kv["EXACT_REPORTS"] == rname(2) and kv["BINDING"] == "none"
+    assert kv["BOUND_VERDICTS"] == "-"
+
+
+def test_b8_no_prior_report(repo):
+    sc = _bind_scenario(repo)
+    assert bind(repo, sc).reason == "no-prior-report"
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.fork}")
+    assert bind(repo, sc).reason == "no-prior-report"
+
+
+def test_b9_chunks_structure(repo):
+    sc = _bind_scenario(repo)
+    rng = f"{sc.fork}..{sc.original}"
+    report = write_report(repo, rname(1), "approve", rng, chunks=3)
+    assert bind(repo, sc).reason == f"chunks-dir-missing:{rname(1)}"
+    chunk_dir = Path(f"{report}.chunks")
+    chunk_dir.mkdir()
+    assert bind(repo, sc).reason == f"chunk-manifest-invalid:{rname(1)}"
+    (chunk_dir / "chunk-manifest.json").write_text(
+        '{"schema": "hos-chunk-manifest/1", "chunks": [1]}'
+    )
+    assert bind(repo, sc).reason == f"chunk-manifest-invalid:{rname(1)}"
+    (chunk_dir / "chunk-manifest.json").write_text(
+        '{"schema": "hos-chunk-manifest/1", "chunks": [1, 2, 3]}'
+    )
+    assert bind(repo, sc).binding == "bound"
+
+
+def test_b9_chunks_count_not_an_integer(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}", chunks="many")
+    assert bind(repo, sc).reason == f"chunk-manifest-invalid:{rname(1)}"
+
+
+def test_b10_git_failures_are_errors(repo, capsys, monkeypatch):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    res = bind(repo, sc, git=lambda args: (124, ""))
+    assert res.error and res.binding == "none" and res.reason.startswith("error:")
+
+    def boom(args):
+        raise OSError("disk gone")
+
+    res = bind(repo, sc, git=boom)
+    assert res.error and res.binding == "none"
+
+    def exec_timeout(self, args):
+        raise readopt._BindingTimeout("git timed out")
+
+    monkeypatch.setattr(readopt._Hardened, "exec", exec_timeout)
+    rc, _, kv = run_binding_cli(repo, sc, capsys)
+    assert rc == 2 and kv["BINDING"] == "none" and kv["REASON"].startswith("error: timeout")
+
+
+def test_b10_cli_unexpected_exception_still_prints_block(repo, capsys, monkeypatch):
+    sc = _bind_scenario(repo)
+
+    def explode(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(readopt, "compute_review_binding", explode)
+    rc, _, kv = run_binding_cli(repo, sc, capsys)
+    assert rc == 2 and kv["BINDING"] == "none"
+
+
+def test_b10_make_git_timeout_returns_124(repo, monkeypatch):
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired("git", 1)
+
+    monkeypatch.setattr(readopt.subprocess, "run", slow)
+    assert readopt.make_git(repo, timeout=1)(["status"]) == (124, "")
+
+
+def test_b11_option_like_value_is_an_argparse_usage_error(repo):
+    # argparse rejects it before dispatch: exit 2 and no block (callers treat that as none).
+    with pytest.raises(SystemExit) as exc:
+        readopt.main(
+            ["--repo", str(repo), "review-binding", "--step", "1", "--base-sha", "--output=x"]
+            + ["--head-sha", "a" * 40, "--original-head", "b" * 40]
+        )
+    assert exc.value.code == 2
+
+
+def test_b11_invalid_args_exit_2(repo, capsys):
+    sc = _bind_scenario(repo)
+    for kw in (
+        {"base": sc.base[:7]},
+        {"original": sc.original.upper()},
+        {"step": "bad step"},
+        {"step": "x" * 33},
+        {"base": "0" * 40},
+    ):
+        rc, _, kv = run_binding_cli(repo, sc, capsys, **kw)
+        assert rc == 2 and kv["BINDING"] == "none", kw
+
+
+def test_b12_fix_delta_report_beside_full_range_report(repo):
+    sc = _bind_scenario(repo, extra_commit=True)
+    parent = git(repo, "rev-parse", f"{sc.original}~1")
+    write_report(repo, rname(1), "approve", f"{parent}..{sc.original}")
+    write_report(repo, rname(2), "approve", f"{sc.fork}..{sc.original}")
+    res = bind(repo, sc)
+    assert res.binding == "bound"
+    assert res.bound_reports == (rname(2),)
+
+
+def test_b12_two_nonmatching_ranges_content_differs(repo):
+    sc = _bind_scenario(repo, extra_commit=True)
+    write_report(
+        repo, rname(1), "approve", f"{git(repo, 'rev-parse', sc.original + '~1')}..{sc.original}"
+    )
+    write_report(
+        repo, rname(2), "approve", f"{git(repo, 'rev-parse', sc.fork + '~1')}..{sc.original}"
+    )
+    res = bind(repo, sc)
+    assert (res.binding, res.reason) == ("none", "content-differs")
+
+
+def test_b12_nine_prior_ranges_is_too_many(repo):
+    sc = _bind_scenario(repo)
+    for i in range(9):
+        write_report(repo, rname(i), "approve", f"{i:040x}..{sc.original}")
+    assert bind(repo, sc).reason == "too-many-prior-ranges"
+
+
+def test_b13_symlinked_report_is_none(repo, tmp_path):
+    sc = _bind_scenario(repo)
+    real = write_report(repo, "elsewhere.txt", "approve", f"{sc.fork}..{sc.original}")
+    (_report_dir(repo) / rname(1)).symlink_to(real)
+    assert bind(repo, sc).reason == "report-not-regular"
+
+
+def test_b13_duplicate_header_key_is_none(repo):
+    sc = _bind_scenario(repo)
+    path = write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    path.write_text(
+        path.read_text().replace("reviewed_range:", "verdict: error\nreviewed_range:", 1)
+    )
+    assert bind(repo, sc).reason == f"report-unparseable:{rname(1)}"
+
+
+def test_b13_missing_key_and_bad_utf8_are_unparseable(repo):
+    sc = _bind_scenario(repo)
+    path = write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    path.write_text("verdict: approve\n")
+    assert bind(repo, sc).reason == f"report-unparseable:{rname(1)}"
+    path.write_bytes(b"verdict: approve\nreviewed_range: \xff\xfe\n")
+    assert bind(repo, sc).reason == f"report-unparseable:{rname(1)}"
+
+
+def test_b14_step_name_is_strict(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1, "2151"), "approve", f"{sc.fork}..{sc.original}")
+    # Would be an exact-range report (=> none) if a glob counted it for step 2151.
+    write_report(repo, "step2151-s2-20261118T060100Z.md", "approve", f"{sc.base}..{sc.merged}")
+    res = bind(repo, sc, step="2151")
+    assert res.binding == "bound" and res.bound_reports == (rname(1, "2151"),)
+
+
+def test_b15_dash_diff_attribute_blob_change_is_content_differs(repo, monkeypatch):
+    commit(repo, ".gitattributes", "a.txt -diff\n", "mark a.txt -diff")
+    git(repo, "push", "-q", "origin", "main")
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    git(repo, "checkout", "-q", "worker-1-x")
+    head2 = commit(repo, "a.txt", "work2\n", "change a -diff blob")
+    git(repo, "checkout", "-q", "main")
+    _force_delta(monkeypatch)
+    assert bind(repo, sc, head=head2).reason == "content-differs"
+
+
+def test_b16_authority_mode_flags_are_a_subset_of_the_derivation_flags():
+    root = Path(__file__).resolve().parents[2]
+    script = (root / "scripts" / "run_second_review.sh").read_text()
+    for needle in (
+        "core.attributesFile=/dev/null",
+        "GIT_CONFIG_NOSYSTEM=1",
+        "diff --no-ext-diff --no-textconv --no-color",
+    ):
+        assert needle in script
+    assert "core.attributesFile=/dev/null" in readopt._SR_PRE
+    assert readopt._SR_ENV_SET["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert readopt._SR_ENV_SET["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert readopt._SR_ENV_SET["GIT_NO_REPLACE_OBJECTS"] == "1"
+    assert readopt._SR_PATCH_ARGS[:4] == ["diff", "--no-ext-diff", "--no-textconv", "--no-color"]
+    for extra in ("--ignore-submodules=none", "--no-relative"):
+        assert extra in readopt._SR_PATCH_ARGS and extra in readopt._SR_RAW_ARGS
+    assert "--raw" in readopt._SR_RAW_ARGS and "--no-abbrev" in readopt._SR_RAW_ARGS
+
+
+# The fail-closed anchor (AC6/R10), defined once. Every caller of `readopt review-binding`
+# must say that anything but a parsed exit-0 `BINDING=bound` is not a binding. The text
+# is matched only in the window AFTER the file's first mention of the primitive, so an
+# unrelated earlier "Anything else" in a long agent file cannot satisfy it.
+_B17_PRIMITIVE = re.compile(r"readopt review-binding|compute_review_binding")
+_B17_FAIL_CLOSED = re.compile(r"Anything else|Any other result|not reproduced")
+_B17_WINDOW = 3000
+
+
+@pytest.mark.parametrize(
+    "relpath",
+    [
+        ".claude/agents/worker.md",
+        ".claude/agents/oversight-evaluator.md",
+        "scripts/automation/lib/pr_readiness.py",
+    ],
+)
+def test_b17_every_caller_names_the_primitive_and_fails_closed(relpath):
+    root = Path(__file__).resolve().parents[2]
+    text = (root / relpath).read_text()
+    first = _B17_PRIMITIVE.search(text)
+    assert first, f"{relpath} does not name readopt review-binding / compute_review_binding"
+    window = text[first.start() : first.start() + _B17_WINDOW]
+    assert _B17_FAIL_CLOSED.search(window), f"{relpath}: no fail-closed anchor after first mention"
+
+
+def test_b18_twenty_reports_listed_untruncated(repo, capsys):
+    sc = _bind_scenario(repo)
+    for i in range(20):
+        write_report(repo, rname(i), "approve", f"{sc.fork}..{sc.original}")
+    rc, _, kv = run_binding_cli(repo, sc, capsys)
+    assert rc == 0 and kv["BINDING"] == "bound"
+    assert kv["BOUND_REPORTS"].split(",") == [rname(i) for i in range(20)]
+    assert len(kv["BOUND_REPORTS"]) > 300
+    assert len(kv["BOUND_VERDICTS"].split(",")) == 20
+
+
+def test_b18_sixty_five_reports_is_too_many(repo):
+    sc = _bind_scenario(repo)
+    for i in range(65):
+        write_report(repo, rname(i), "approve", f"{sc.fork}..{sc.original}")
+    assert bind(repo, sc).reason == "too-many-reports"
+
+
+@pytest.mark.parametrize("evil", ["approve\rBINDING=bound", "approve BINDING=bound", "Approve"])
+def test_b18_verdict_value_must_be_a_plain_token(repo, evil):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), evil, f"{sc.fork}..{sc.original}")
+    assert bind(repo, sc).reason == f"report-unparseable:{rname(1)}"
+
+
+def test_b19_ignore_submodules_config_cannot_hide_a_gitlink(repo, monkeypatch):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    git(repo, "checkout", "-q", "worker-1-x")
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},sub")
+    git(repo, "commit", "-q", "-m", "bump gitlink")
+    head2 = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "config", "diff.ignoreSubmodules", "all")
+    # Precondition: plain git with this config sees no difference.
+    assert git(repo, "diff", "--raw", "--no-abbrev", sc.base, head2) == git(
+        repo, "diff", "--raw", "--no-abbrev", sc.fork, sc.original
+    )
+    _force_delta(monkeypatch)
+    assert bind(repo, sc, head=head2).reason == "content-differs"
+
+
+def test_b19_replace_ref_cannot_substitute_the_head(repo, monkeypatch):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    git(repo, "checkout", "-q", "worker-1-x")
+    head2 = commit(repo, "d.txt", "d\n", "extra")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "replace", "-f", head2, sc.merged)
+    assert git(repo, "diff", "--raw", "--no-abbrev", sc.base, head2) == git(
+        repo, "diff", "--raw", "--no-abbrev", sc.fork, sc.original
+    )
+    _force_delta(monkeypatch)
+    assert bind(repo, sc, head=head2).reason == "content-differs"
+
+
+def test_b19_relative_config_in_subdirectory_cannot_filter_paths(repo, monkeypatch):
+    sc = _bind_scenario(repo)
+    sub = repo / "sub"
+    sub.mkdir()
+    write_report(sub, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    git(repo, "checkout", "-q", "worker-1-x")
+    head2 = commit(repo, "d.txt", "d\n", "extra")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "config", "diff.relative", "true")
+    _force_delta(monkeypatch)
+    res = bind(sub, sc, head=head2)
+    assert (res.binding, res.reason) == ("none", "content-differs")
+
+
+def test_b19_inherited_git_env_is_dropped(repo, tmp_path, monkeypatch):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "nowhere"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "nowhere-index"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(tmp_path / "nowhere-objects"))
+    env = readopt._sr_env()
+    assert not {"GIT_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"} & set(env)
+    assert env["LC_ALL"] == "C" and env["GIT_NO_REPLACE_OBJECTS"] == "1"
+    assert bind(repo, sc).binding == "bound"
+
+
+def test_b19_shallow_and_grafts_fail_closed(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    grafts = repo / ".git" / "info" / "grafts"
+    grafts.parent.mkdir(exist_ok=True)
+    grafts.write_text("")
+    assert bind(repo, sc).reason == "grafts-present"
+    grafts.unlink()
+    (repo / ".git" / "shallow").write_text(sc.fork + "\n")
+    assert bind(repo, sc).reason == "shallow-repo"
+
+
+def test_b20_squash_after_merge_is_a_decision_not_an_error(repo, capsys):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    squash = git(repo, "commit-tree", f"{sc.merged}^{{tree}}", "-p", sc.base, "-m", "squash")
+    rc, _, kv = run_binding_cli(repo, sc, capsys, head=squash)
+    assert rc == 0
+    assert kv["BINDING"] == "none" and kv["REASON"] == "original-head-not-ancestor"
+
+
+def test_b20_trailered_no_ff_merge_is_bound(repo, tmp_path):
+    msg = tmp_path / "msg.txt"
+    msg.write_text("merge main\n\nAI-Model: x\nAI-Risk: HIGH\n")
+    sc = _bind_scenario(repo, merge_msg_file=msg)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    assert bind(repo, sc).binding == "bound"
+
+
+class _Proc:
+    """Stand-in for subprocess.Popen: ``stdout`` is the process itself."""
+
+    def __init__(self, data=b"", endless=False):
+        self.data, self.endless = data, endless
+        self.returncode = None
+        self.read_total = 0
+        self.killed = False
+        self.stdout = self
+
+    def read(self, n):
+        self.read_total += n
+        if self.endless:
+            return b"x" * n
+        out, self.data = self.data[:n], self.data[n:]
+        return out
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+    def wait(self):
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+    def poll(self):
+        return self.returncode
+
+    def close(self):
+        pass
+
+
+class _Timer:
+    intervals: list = []
+
+    def __init__(self, interval, fn):
+        _Timer.intervals.append(interval)
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        pass
+
+
+def test_b21_per_call_timeout_is_min_of_30_and_remaining(repo, monkeypatch):
+    _Timer.intervals = []
+    monkeypatch.setattr(readopt.threading, "Timer", _Timer)
+    monkeypatch.setattr(readopt.subprocess, "Popen", lambda *a, **k: _Proc())
+    ticks = iter([0, 0, 70, 95])
+    hardened = readopt._Hardened(repo, lambda: next(ticks))
+    hardened.exec(["status"])
+    hardened.exec(["status"])
+    assert _Timer.intervals == [30, 20]
+    with pytest.raises(readopt._BindingTimeout):
+        hardened.exec(["status"])
+
+
+def test_b21_exhausted_deadline_is_exit_2_before_any_spawn(repo, monkeypatch):
+    sc = _bind_scenario(repo)
+
+    def no_spawn(*a, **k):
+        raise AssertionError("git was spawned after the deadline")
+
+    monkeypatch.setattr(readopt.subprocess, "Popen", no_spawn)
+    ticks = iter([0, 100])
+    res = bind(repo, sc, clock=lambda: next(ticks))
+    assert res.error and res.reason.startswith("error: timeout")
+
+
+def test_b21_output_above_cap_is_diff_too_large_without_buffering_it_all(repo, monkeypatch):
+    sc = _bind_scenario(repo)
+    proc = _Proc(endless=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(readopt, "BINDING_MAX_BYTES", 1000)
+        patch.setattr(readopt.subprocess, "Popen", lambda *a, **k: proc)
+        with pytest.raises(readopt._OutputTooLarge):
+            readopt._Hardened(repo, time.monotonic).exec(["diff"])
+    assert proc.killed and proc.read_total <= 1001
+
+    def too_big(self, args):
+        raise readopt._OutputTooLarge("big")
+
+    monkeypatch.setattr(readopt._Hardened, "exec", too_big)
+    res = bind(repo, sc)
+    assert (res.binding, res.reason, res.error) == ("none", "diff-too-large", False)
+
+
+def test_b22_register_base_not_an_ancestor_or_older_main(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    older = bind(repo, sc, base=sc.fork)
+    assert older.binding == "none" and older.reason.startswith("review-path full")
+    advance_main(repo, "b.txt", "newer main\n")
+    newer = git(repo, "rev-parse", "origin/main")
+    res = bind(repo, sc, base=newer)
+    assert (res.binding, res.reason) == ("none", "base-not-ancestor")
+
+
+def test_main_reraise_still_applies_to_other_commands(repo, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(readopt, "reap_landed", boom)
+    with pytest.raises(RuntimeError):
+        readopt.main(["--repo", str(repo), "reap-landed"])
+
+
+# --- #2402 review follow-ups: fail-closed branches of the hardened runner --------------
+
+
+class _FiringTimer(_Timer):
+    """A timer that expires the instant it starts, as if the deadline hit mid-read."""
+
+    def __init__(self, interval, fn):
+        super().__init__(interval, fn)
+        self.fn = fn
+
+    def start(self):
+        self.fn()
+
+
+class _ReadErrorProc(_Proc):
+    def read(self, n):
+        raise OSError("read failed")
+
+
+def test_exec_missing_stdout_pipe_is_a_git_error_and_kills_the_process(repo, monkeypatch):
+    proc = _Proc()
+    proc.stdout = None
+    monkeypatch.setattr(readopt.subprocess, "Popen", lambda *a, **k: proc)
+    with pytest.raises(readopt.GitError, match="stdout pipe unavailable"):
+        readopt._Hardened(repo, time.monotonic).exec(["status"])
+    assert proc.killed
+
+
+def test_exec_failed_timer_start_still_kills_the_process(repo, monkeypatch):
+    class _BrokenTimer(_Timer):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    proc = _Proc(endless=True)
+    monkeypatch.setattr(readopt.threading, "Timer", _BrokenTimer)
+    monkeypatch.setattr(readopt.subprocess, "Popen", lambda *a, **k: proc)
+    with pytest.raises(RuntimeError):
+        readopt._Hardened(repo, time.monotonic).exec(["status"])
+    assert proc.killed
+
+
+def test_exec_timer_firing_mid_read_is_a_timeout(repo, monkeypatch):
+    proc = _Proc(data=b"abc")
+    monkeypatch.setattr(readopt.threading, "Timer", _FiringTimer)
+    monkeypatch.setattr(readopt.subprocess, "Popen", lambda *a, **k: proc)
+    with pytest.raises(readopt._BindingTimeout, match="git timed out"):
+        readopt._Hardened(repo, time.monotonic).exec(["status"])
+    assert proc.killed
+
+
+def test_exec_kills_a_still_running_process_on_read_error(repo, monkeypatch):
+    proc = _ReadErrorProc()
+    monkeypatch.setattr(readopt.threading, "Timer", _Timer)
+    monkeypatch.setattr(readopt.subprocess, "Popen", lambda *a, **k: proc)
+    with pytest.raises(OSError):
+        readopt._Hardened(repo, time.monotonic).exec(["status"])
+    assert proc.killed and proc.returncode == -9
+
+
+def test_hardened_git_runner_injects_neutral_flags_after_diff(repo, monkeypatch):
+    argvs = []
+
+    def popen(argv, **kw):
+        argvs.append(argv)
+        return _Proc(data=b"out\n")
+
+    monkeypatch.setattr(readopt.threading, "Timer", _Timer)
+    monkeypatch.setattr(readopt.subprocess, "Popen", popen)
+    hardened = readopt._Hardened(repo, time.monotonic)
+    assert hardened.git(["diff", "--name-only", "a", "b"]) == (0, "out")
+    assert hardened.git(["rev-parse", "HEAD"]) == (0, "out")
+    diff_argv, other_argv = argvs
+    at = diff_argv.index("diff")
+    assert diff_argv[at + 1 : at + 3] == ["--no-relative", "--ignore-submodules=none"]
+    assert diff_argv[at + 3 :] == ["--name-only", "a", "b"]
+    assert "--ignore-submodules=none" not in other_argv
+    assert "core.attributesFile=/dev/null" in diff_argv
+
+
+def test_diff_bytes_nonzero_rc_is_a_binding_error(repo, monkeypatch):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    _force_delta(monkeypatch)
+    real = readopt._Hardened.exec
+
+    def failing_diff(self, args):
+        if args and args[0] == "diff":
+            return 128, b""
+        return real(self, args)
+
+    monkeypatch.setattr(readopt._Hardened, "exec", failing_diff)
+    res = bind(repo, sc)
+    assert res.error and res.binding == "none"
+    assert "git diff failed" in res.reason
+
+
+@pytest.mark.parametrize(
+    "variant", ["manifest-is-a-directory", "chunks-zero", "chunks-dir-is-a-file"]
+)
+def test_b9_manifest_and_count_variants(repo, variant):
+    sc = _bind_scenario(repo)
+    rng = f"{sc.fork}..{sc.original}"
+    if variant == "chunks-zero":
+        write_report(repo, rname(1), "approve", rng, chunks=0)
+        expected = f"chunk-manifest-invalid:{rname(1)}"
+    else:
+        report = write_report(repo, rname(1), "approve", rng, chunks=3)
+        chunk_dir = Path(f"{report}.chunks")
+        if variant == "manifest-is-a-directory":
+            (chunk_dir / "chunk-manifest.json").mkdir(parents=True)
+            expected = f"chunk-manifest-invalid:{rname(1)}"
+        else:
+            chunk_dir.write_text("not a directory")
+            expected = f"chunks-dir-missing:{rname(1)}"
+    res = bind(repo, sc)
+    assert (res.binding, res.reason, res.error) == ("none", expected, False)
+
+
+def test_binding_unexpected_exception_is_an_internal_error(repo, monkeypatch):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(readopt, "compute_review_path", boom)
+    res = bind(repo, sc)
+    assert res.error and res.binding == "none"
+    assert res.reason == "error: internal: RuntimeError"
+
+
+def test_merge_base_unexpected_rc_is_an_error(repo, capsys):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    real = readopt.make_git(repo)
+
+    def git_runner(args):
+        if list(args[:2]) == ["merge-base", "--is-ancestor"]:
+            return 128, ""
+        return real(args)
+
+    res = bind(repo, sc, git=git_runner)
+    assert res.error and "rc=128" in res.reason
+
+
+def test_empty_register_range_diff_is_none_empty_diff(repo, monkeypatch):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    _force_delta(monkeypatch)
+    res = bind(repo, sc, diff_bytes=lambda a, b: (b"", b""))
+    assert (res.binding, res.reason, res.error) == ("none", "empty-diff", False)
+
+
+def test_b13b_symlinked_second_review_dir_is_none(repo, tmp_path):
+    sc = _bind_scenario(repo)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / rname(1)).write_text(f"verdict: approve\nreviewed_range: {sc.fork}..{sc.original}\n")
+    (repo / ".claudetmp").mkdir(exist_ok=True)
+    _report_dir(repo).symlink_to(outside, target_is_directory=True)
+    assert bind(repo, sc).reason == "report-not-regular"
+
+
+def test_b13c_symlinked_claudetmp_is_none(repo, tmp_path):
+    sc = _bind_scenario(repo)
+    outside = tmp_path / "outside-tmp"
+    (outside / "second-review").mkdir(parents=True)
+    (outside / "second-review" / rname(1)).write_text(
+        f"verdict: approve\nreviewed_range: {sc.fork}..{sc.original}\n"
+    )
+    (repo / ".claudetmp").symlink_to(outside, target_is_directory=True)
+    assert bind(repo, sc).reason == "report-not-regular"
+
+
+# --- #2402 ARCH-R3: list_step_reports, the single enumerator (TD 2.2a, B23) --------------
+
+
+def test_b23_missing_dir_is_accepted_empty_set(repo):
+    res = readopt.list_step_reports(repo, "1")
+    assert (res.reports, res.reason) == ((), None)
+
+
+def test_b23_lists_strict_names_sorted_and_ignores_siblings(repo):
+    write_report(repo, rname(2), "approve", "a..b")
+    write_report(repo, rname(1), "request_changes", "c..d")
+    write_report(repo, "step1-s2-20261118T060100Z.md", "approve", "e..f")
+    res = readopt.list_step_reports(repo, "1")
+    assert res.reason is None
+    assert [r.name for r in res.reports] == [rname(1), rname(2)]
+    assert res.reports[0].verdict == "request_changes"
+
+
+def test_b23_each_report_is_opened_exactly_once(repo, monkeypatch):
+    target = write_report(repo, rname(1), "approve", "a..b")
+    real_open = os.open
+    opened = []
+
+    def counting_open(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(target):
+            opened.append(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counting_open)
+    res = readopt.list_step_reports(repo, "1")
+    assert res.reason is None
+    assert res.reports[0].verdict == "approve"
+    assert len(opened) == 1
+
+
+def test_b23_result_is_frozen(repo):
+    res = readopt.list_step_reports(repo, "1")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        res.reason = "x"  # type: ignore[misc]
+
+
+def test_b23_invalid_step(repo):
+    res = readopt.list_step_reports(repo, "../x")
+    assert (res.reports, res.reason) == ((), "invalid-step")
+
+
+def test_b23_directory_member_is_not_regular(repo):
+    write_report(repo, rname(1), "approve", "a..b")
+    (_report_dir(repo) / rname(2)).mkdir()
+    res = readopt.list_step_reports(repo, "1")
+    assert (res.reports, res.reason) == ((), "report-not-regular")
+
+
+def test_b23_symlink_member_is_not_regular(repo, tmp_path):
+    real = tmp_path / "real.md"
+    real.write_text("verdict: approve\nreviewed_range: a..b\n")
+    _report_dir(repo).mkdir(parents=True)
+    (_report_dir(repo) / rname(1)).symlink_to(real)
+    assert readopt.list_step_reports(repo, "1").reason == "report-not-regular"
+
+
+def test_b23_symlinked_dirs_are_rejected(repo, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / ".claudetmp").mkdir()
+    _report_dir(repo).symlink_to(outside, target_is_directory=True)
+    assert readopt.list_step_reports(repo, "1").reason == "report-not-regular"
+    _report_dir(repo).unlink()
+    (repo / ".claudetmp").rmdir()
+    (repo / ".claudetmp").symlink_to(tmp_path, target_is_directory=True)
+    assert readopt.list_step_reports(repo, "1").reason == "report-not-regular"
+
+
+def test_b23_cap_is_64(repo):
+    d = _report_dir(repo)
+    d.mkdir(parents=True)
+    for i in range(65):
+        (d / f"step1-20261118T{i:06d}Z.md").write_text("verdict: approve\nreviewed_range: a..b\n")
+    res = readopt.list_step_reports(repo, "1")
+    assert (res.reports, res.reason) == ((), "too-many-reports")
+
+
+def test_b23_unparseable_member(repo):
+    write_report(repo, rname(1), "approve", "a..b")
+    write_report(repo, rname(2), "approve", "a..b").write_text("no header\n")
+    res = readopt.list_step_reports(repo, "1")
+    assert (res.reports, res.reason) == ((), f"report-unparseable:{rname(2)}")
+
+
+def test_b23_fifo_member_is_rejected_without_blocking(repo):
+    _report_dir(repo).mkdir(parents=True)
+    os.mkfifo(_report_dir(repo) / rname(1))
+    assert readopt.list_step_reports(repo, "1").reason == "report-not-regular"
+
+
+def test_b23_never_raises_on_oserror(repo, monkeypatch):
+    write_report(repo, rname(1), "approve", "a..b")
+
+    def boom(*a, **k):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(readopt.os, "listdir", boom)
+    res = readopt.list_step_reports(repo, "1")
+    assert (res.reports, res.reason) == ((), "report-unreadable")
+
+
+def test_b23_compute_review_binding_uses_helper_rejection(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    (_report_dir(repo) / rname(2)).mkdir()
+    res = bind(repo, sc)
+    assert (res.binding, res.reason, res.error) == ("none", "report-not-regular", False)
+
+
+def test_b23_pr_readiness_bound_branch_uses_helper_only():
+    src = Path(readopt.__file__).parent.joinpath("lib", "pr_readiness.py").read_text()
+    start = src.index("def _check_exact_report_set")
+    body = src[start : src.index("\ndef ", start + 1)]
+    assert "list_step_reports(" not in body  # #2468: the caller enumerates once, then passes it
+    caller_start = src.index("def _check_second_review(")
+    assert "list_step_reports(" in src[caller_start : src.index("\ndef ", caller_start + 1)]
+    for banned in (
+        "iterdir",
+        "glob(",
+        "listdir",
+        "_parse_report_header",
+        "_parse_report_bytes",
+        "_read_report_checked",
+        "report_name_re",
+    ):
+        assert banned not in body
+    assert "import _parse_report_header" not in src
+    assert "import _parse_report_bytes" not in src
+    assert "import _read_report_checked" not in src
+    assert "report_name_re" not in src
+
+
+# --- #2402 SR-2: second-review round 2 hardening --------------------------------------------
+
+
+def test_b24_non_approving_current_head_report_outside_bound_set_is_none(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    write_report(repo, rname(2), "request_changes", f"{sc.original}..{sc.merged}")
+    res = bind(repo, sc)
+    assert (res.binding, res.error) == ("none", False)
+    assert res.reason == f"current-head-report-not-approving:{rname(2)}"
+
+
+def test_b24_approving_current_head_report_stays_superseded(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    write_report(repo, rname(2), "approve", f"{sc.original}..{sc.merged}")
+    res = bind(repo, sc)
+    assert res.binding == "bound" and res.bound_reports == (rname(1),)
+
+
+def test_b25_header_cut_at_limit_without_section_break_is_unparseable(repo):
+    pad = "x" * readopt._REPORT_HEADER_LIMIT
+    body = f"verdict: approve\nreviewed_range: {'a' * 40}..{'b' * 40}\n# {pad}\n"
+    path = _report_dir(repo)
+    path.mkdir(parents=True)
+    (path / rname(1)).write_text(body + "chunks: 10\n")
+    res = readopt.list_step_reports(repo, "1")
+    assert (res.reports, res.reason) == ((), f"report-unparseable:{rname(1)}")
+
+
+def test_b25_section_break_inside_limit_is_still_parsed_with_large_body(repo):
+    write_report(repo, rname(1), "approve", "a..b").write_text(
+        "verdict: approve\nreviewed_range: a..b\n\n## Findings\n"
+        + "y" * (2 * readopt._REPORT_HEADER_LIMIT)
+    )
+    res = readopt.list_step_reports(repo, "1")
+    assert res.reason is None and res.reports[0].verdict == "approve"
+
+
+def test_b29_exact_limit_untruncated_report_with_split_utf8_is_rejected():
+    head = b"verdict: approve\nreviewed_range: a..b\n\n## Findings\n"
+    tail = b"\xe2\x82"  # incomplete 3-byte sequence
+    data = head + b"x" * (readopt._REPORT_HEADER_LIMIT - len(head) - len(tail)) + tail
+    assert len(data) == readopt._REPORT_HEADER_LIMIT
+    assert readopt._parse_report_bytes(data, "r.md") is None
+    # Same bytes plus one more makes the read truncated, so the split character is tolerated.
+    assert readopt._parse_report_bytes(data + b"\x82", "r.md") is not None
+
+
+def test_b26_non_regular_chunk_manifest_is_still_rejected(repo):
+    sc = _bind_scenario(repo)
+    name = rname(1)
+    write_report(repo, name, "approve", f"{sc.fork}..{sc.original}", chunks=2)
+    chunk_dir = _report_dir(repo) / f"{name}.chunks"
+    chunk_dir.mkdir()
+    os.mkfifo(chunk_dir / "chunk-manifest.json")
+    res = bind(repo, sc)
+    assert res.binding == "none" and res.reason == f"chunk-manifest-invalid:{name}"
+
+
+def test_b26_chunk_manifest_swapped_to_fifo_after_lstat_is_rejected_and_fd_closed(
+    repo, monkeypatch
+):
+    sc = _bind_scenario(repo)
+    name = rname(1)
+    write_report(repo, name, "approve", f"{sc.fork}..{sc.original}", chunks=2)
+    chunk_dir = _report_dir(repo) / f"{name}.chunks"
+    chunk_dir.mkdir()
+    manifest = chunk_dir / "chunk-manifest.json"
+    manifest.write_text("{}")
+    real_lstat, real_open = os.lstat, os.open
+    opened: "list[int]" = []
+
+    def swapping_lstat(path, *a, **k):
+        result = real_lstat(path, *a, **k)
+        if os.fspath(path) == os.fspath(manifest):
+            manifest.unlink()
+            os.mkfifo(manifest)
+        return result
+
+    def recording_open(path, *a, **k):
+        fd = real_open(path, *a, **k)
+        if os.fspath(path) == os.fspath(manifest):
+            opened.append(fd)
+        return fd
+
+    def on_alarm(signum, frame):
+        raise AssertionError("manifest open or read blocked on the swapped-in FIFO")
+
+    monkeypatch.setattr(readopt.os, "lstat", swapping_lstat)
+    monkeypatch.setattr(readopt.os, "open", recording_open)
+    old_handler = signal.signal(signal.SIGALRM, on_alarm)
+    signal.alarm(10)
+    try:
+        res = readopt._chunk_problem(
+            _report_dir(repo), readopt._Report(name, "approve", "a..b", "2")
+        )
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
+    assert res == f"chunk-manifest-invalid:{name}"
+    assert len(opened) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened[0])  # EBADF: the descriptor was closed
+
+
+def test_b27_unresolvable_prior_base_is_skipped_not_an_error(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{'1' * 40}..{sc.original}")
+    res = bind(repo, sc)
+    assert (res.binding, res.error, res.reason) == ("none", False, "no-prior-commit")
+
+
+def test_b27_unresolvable_base_range_does_not_hide_a_matching_range(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{'1' * 40}..{sc.original}")
+    write_report(repo, rname(2), "approve", f"{sc.fork}..{sc.original}")
+    res = bind(repo, sc)
+    assert res.binding == "bound" and res.bound_reports == (rname(2),)
+
+
+# --- #2402 ARCH-R6-1: a later non-approving report must not be superseded ---------------------
+
+
+def _fix_delta(sc):
+    """A full-SHA range at the reviewed head whose content differs from the step diff."""
+    return f"{sc.base}..{sc.original}"
+
+
+def test_b28a_later_non_approving_fix_delta_report_at_original_head_is_none(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    write_report(repo, rname(2), "request_changes", _fix_delta(sc))
+    res = bind(repo, sc)
+    assert (res.binding, res.error) == ("none", False)
+    assert res.reason == f"later-report-not-approving:{rname(2)}"
+
+
+def test_b28b_earlier_non_approving_fix_delta_report_stays_bound(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "request_changes", _fix_delta(sc))
+    write_report(repo, rname(2), "approve", f"{sc.fork}..{sc.original}")
+    res = bind(repo, sc)
+    assert res.binding == "bound" and res.bound_reports == (rname(2),)
+
+
+@pytest.mark.parametrize("rng", ["none", "UNCOMMITTED"])
+def test_b28c_later_non_approving_report_without_a_full_sha_range_is_none(repo, rng):
+    # #2468: no range filter; matches the exact-set path and legacy REQ-W-08 (SR-4).
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    write_report(repo, rname(2), "error", rng)
+    res = bind(repo, sc)
+    assert (res.binding, res.error) == ("none", False)
+    assert res.reason == f"later-report-not-approving:{rname(2)}"
+
+
+def test_b28c_later_approving_report_with_range_none_stays_bound(repo):
+    sc = _bind_scenario(repo)
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    write_report(repo, rname(2), "approve", "none")
+    res = bind(repo, sc)
+    assert res.binding == "bound" and res.bound_reports == (rname(1),)
+
+
+def test_make_git_timeout_records_window_error_only_while_empty(repo, monkeypatch):
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired("git", 1)
+
+    run = readopt.make_git(repo, timeout=1)
+    monkeypatch.setattr(readopt.subprocess, "run", boom)
+    assert run(["status"]) == (124, "")
+    assert run.first_error == "error: git timed out"  # type: ignore[attr-defined]
+    assert run.window_error == "error: git timed out"  # type: ignore[attr-defined]
+    run.window_error = "fatal: earlier"  # type: ignore[attr-defined]
+    run(["status"])
+    assert run.window_error == "fatal: earlier"  # type: ignore[attr-defined]
+
+
 # --- #2401: per-branch archive cause, dry-run guard, shallow count --------------------------
 
 
@@ -4093,3 +5221,16 @@ def test_prune_shallow_count_excludes_current_when_others_doomed(repo, capsys, m
     assert failed == ["worker-51-b"]
     monkeypatch.setattr(readopt, "make_git", lambda r: run)
     assert readopt.main(["--repo", str(repo), "prune-attempts", "--issue", "51"]) == 3
+
+
+def test_b28d_non_approving_report_between_bound_reports_does_not_block_binding(repo):
+    # ARCH-R6-1 compares against the LAST bound report, not the first.
+    sc = _bind_scenario(repo)
+    other = f"{'1' * 40}..{'2' * 40}"
+    write_report(repo, rname(1), "approve", f"{sc.fork}..{sc.original}")
+    write_report(repo, rname(2), "request_changes", other)
+    write_report(repo, rname(3), "approve", f"{sc.fork}..{sc.original}")
+    write_report(repo, rname(4), "approve", other)
+    res = bind(repo, sc)
+    assert res.binding == "bound", res.reason
+    assert res.bound_reports == (rname(1), rname(3))

@@ -497,7 +497,12 @@ show a completed review is an orphan, not a stalled branch: re-run the full chai
    fresh from the design. Do not adopt it.
 3. **Adopt.** `bash bootstrap/create_branch.sh --issue <N> --slug <slug> --from <stalled-branch>`,
    then merge `origin/main` and resolve conflicts. A conflict resolved in a reviewed file is
-   stated in the register.
+   stated in the register. Make the merge commit carry the full trailer block
+   (`git merge --no-ff -F <msg-file>`, one contiguous trailer block), so REQ-W-10 passes
+   without a squash. Never squash or reword after the merge on a delta re-adoption: a squash
+   makes the reviewed head a non-ancestor and voids the binding (step 5). If
+   `git rev-list --count origin/main..HEAD` is above 10 after the merge, the PR-size limit
+   forces a squash anyway: take the `full` path.
 4. **Gates and validators always re-run** on the merged head (`run_gates.sh` on the changed
    files, `run_validators.sh --diff origin/main...HEAD`).
 5. **Choose the AI re-review path (D-7)** with
@@ -505,10 +510,17 @@ show a completed review is an orphan, not a stalled branch: re-run the full chai
    `full` (the merge from main touched a file in the reviewed set, commits were added
    beyond the reviewed head, the merge had conflicts, or the merged tree differs from an
    independent `git merge-tree` of the reviewed head and `origin/main`) → the full review
-   chain plus second review; `delta` → the
-   oversight-evaluator plus a delta second review only. Anything other than exit 0 with a
-   parsed `REVIEW_PATH=` line means `full`. The
-   register records the path taken and its `REASON=` line, pinned to the new head.
+   chain plus a full-range second review. Anything other than exit 0 with a parsed
+   `REVIEW_PATH=` line means `full`. On `delta`, **run no vendor second review**; instead run
+   `python3 -m scripts.automation.readopt review-binding --step <N> --base-sha <base> --head-sha <HEAD sha40> --original-head <reviewed-head sha40>`,
+   where `<base>` is the same `--base-sha` you will pass to `pr_readiness`. Exit 0 with
+   exactly one output line that is, in full, `BINDING=bound` (a whole-line match) means the prior review set is bound to the new range (SPEC-219 BC-219-6):
+   proceed to the oversight-evaluator. Anything else (`none`, a non-zero exit, unparseable
+   output) means `full`. Do not squash after this step: a squash voids the binding. Record a
+   `## readopt-binding` register entry (contract §3) copied from the output, whatever the
+   result, pinned to the new head. The register also records the path taken and its
+   `REASON=` line, pinned to the new head. Never compute a diff or hash yourself: the
+   evaluator and REQ-W-08 re-run the binding and ignore your recorded values.
 6. **Submit** with `submit_pr.sh --closes <N>`. The PR body names the original build date, the
    original reviewed head, and the re-review path. If a superseded PR is still open for the
    same issue, close it first (#1781 ruling).

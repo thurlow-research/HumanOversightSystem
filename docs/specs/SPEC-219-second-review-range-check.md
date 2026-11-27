@@ -181,6 +181,7 @@ verdict (`approve`, `request_changes`, `unparseable`), also verify the range:
    | `approve` | `UNCOMMITTED` | COMPLIANCE FAIL — dirty-worktree second review; see below. |
    | `approve` | `none` | COMPLIANCE WARN — no-diff-content sentinel; see below. |
    | `approve` | present, mismatched | COMPLIANCE FAIL — range mismatch; see below. |
+   | approve / request_changes / unparseable | present, mismatched, BC-219-6 bound | Treat as match for the bound set; COMPLIANCE NOTE |
    | `approve` | present, matching | Pass silently. |
    | `request_changes` | (same rules as `approve` above, row for row) | Same as `approve`. |
    | `unparseable` | (same rules as `approve` above, row for row) | Same as `approve`. |
@@ -199,6 +200,10 @@ verdict (`approve`, `request_changes`, `unparseable`), also verify the range:
    commit set than this step. Re-run `run_second_review.sh` scoped to the correct
    range." A mismatched range means the `approve` verdict was issued against commits
    that are not this step's diff; accepting it would defeat the independence requirement.
+
+### Amendment 2026-11-20 (built 2026-11-26) — BC-219-6 re-adoption content binding (#2402)
+
+**BC-219-6.** A `reviewed_range` that does not match the register range is still a COMPLIANCE FAIL, except where `readopt review-binding`, **run by the evaluator** against the register range it established, exits 0 with `BINDING=bound`. In that case the bound report set is treated as matching, and a COMPLIANCE NOTE names both ranges and both SHA-256 values. `bound` requires all of the following: no report matches the register range exactly; `readopt review-path` re-derived as `delta` for the recorded original head and the register head and base; the reports whose range head is the original head are grouped by range, and every report of every range whose step diff is byte-identical to that of the register range is bound as a whole set. "Byte-identical" means SHA-256 over the config-neutral patch and `--raw --no-abbrev` bytes, derived with user and system config and `core.attributesFile` neutralised (in-tree `.gitattributes` still affects the patch bytes; the raw blob IDs keep the identity proof intact), replace objects disabled, submodule changes forced visible and inherited `GIT_*` environment dropped. A binding never changes how a verdict is handled. It is pinned to the register `head_sha`. Hashes or `bound` values recorded in the register are never inputs. Outside D-7 delta re-adoption the exact-match rule is unchanged.
 
 ---
 
