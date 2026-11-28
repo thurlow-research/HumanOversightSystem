@@ -969,3 +969,57 @@ def test_trailing_newline_values_are_rejected_by_every_pattern(tmp_path, capsys)
     path = good.dir / "chunk-manifest.json"
     path.write_text(json.dumps(m))
     assert _main(capsys, "list-chunks", "--manifest", str(path))[0] == 2
+
+
+# ── unit-test authority round 1: boundary pins for surviving mutants (#2014) ──
+
+
+def test_plan_n_equal_to_the_cap_passes_and_one_below_exits_4(tmp_path, capsys):
+    diff = _diff([(f"f{i:02d}.txt", 10_000) for i in range(40)])
+    free = _plan_pack(tmp_path, capsys, diff, max_chunks=32, out="free")
+    assert free.rc == 0, free.err
+    n = len(free.manifest["chunks"])
+    assert n >= 3
+    at_cap = _plan_pack(tmp_path, capsys, diff, max_chunks=n, out="at")
+    assert at_cap.rc == 0, at_cap.err
+    below = _plan_pack(tmp_path, capsys, diff, max_chunks=n - 1, out="below")
+    assert below.rc == 4
+    assert "chunk_cap_exceeded" in below.err
+
+
+def test_reserve_bytes_shrink_the_budget_so_no_prompt_exceeds_max_minus_reserve(tmp_path, capsys):
+    diff = _diff([("a.txt", 500), ("b.txt", 500)])
+    whole = _plan_pack(tmp_path, capsys, diff, out="whole")
+    assert whole.rc == 0 and len(whole.manifest["chunks"]) == 1
+    size = whole.manifest["chunks"][0]["prompt_bytes"]
+    # The single-chunk prompt fits under max_bytes but not under max_bytes - reserve.
+    tight = _plan_pack(tmp_path, capsys, diff, max_bytes=size + 10, reserve=100, out="tight")
+    assert tight.rc in (0, 3), tight.err
+    if tight.rc == 0:
+        assert len(tight.manifest["chunks"]) >= 2
+        for c in tight.manifest["chunks"]:
+            assert c["prompt_bytes"] <= size + 10 - 100
+
+
+def test_pack_bins_accepts_a_piece_that_exactly_fills_the_budget():
+    def piece(idx: int, n: int):
+        return cl.Piece(idx, f"f{idx}", "body", 1, 1, b"x" * n)
+
+    assert len(cl._pack_bins([piece(0, 5), piece(1, 5)], 10)) == 1
+    assert len(cl._pack_bins([piece(0, 5), piece(1, 6)], 10)) == 2
+    assert len(cl._pack_bins([piece(0, 10)], 10)) == 1
+
+
+@pytest.mark.parametrize("bad_nonce", ["ABCDEF0123456789", "abc", "0123456789abcdeg"])
+def test_plan_rejects_a_malformed_marker_nonce_even_when_the_template_uses_it(
+    tmp_path, capsys, bad_nonce
+):
+    plan = _plan_pack(
+        tmp_path,
+        capsys,
+        _diff([("a.txt", 10)]),
+        nonce=bad_nonce,
+        template=_pack_template(nonce=bad_nonce),
+    )
+    assert plan.rc == 2
+    assert "--marker-nonce" in plan.err
