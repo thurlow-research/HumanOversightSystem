@@ -38,7 +38,7 @@ def _main(capsys, *argv: str) -> tuple[int, str, str]:
     try:
         rc = cl.main(list(argv))
     except SystemExit as exc:  # argparse usage errors
-        rc = int(exc.code)
+        rc = exc.code if isinstance(exc.code, int) else 1
     cap = capsys.readouterr()
     return rc, cap.out, cap.err
 
