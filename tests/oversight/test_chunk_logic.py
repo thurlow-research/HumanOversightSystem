@@ -156,6 +156,7 @@ def _record(capsys, results: Path, plan: Planned, cid: str, outcome: str, **kw) 
         "record-result",
         *("--results", str(results), "--chunk-id", cid, "--lane", kw.pop("lane", "agy")),
         *("--vendor", "agy", "--outcome", outcome, "--detail", "d", "--prompt-file", str(prompt)),
+        *("--consumption-status", kw.pop("status", "unverified")),
     )
     return rc
 
@@ -1158,9 +1159,7 @@ def test_split_reserves_the_outline_of_every_unit_that_splits_and_every_prompt_f
     assert a["whole"] is False
 
 
-def test_outline_larger_than_the_unit_budget_exits_3_as_fixed_context_too_large(
-    tmp_path, capsys
-):
+def test_outline_larger_than_the_unit_budget_exits_3_as_fixed_context_too_large(tmp_path, capsys):
     refs = _write_units(tmp_path, "refs", {"A.md": _outline_heavy_md(2_000)})
     tgts = _write_units(tmp_path, "tgts", {"t.md": b"t" * 1_000})
     plan = _plan_grid(
@@ -1192,3 +1191,47 @@ def test_record_result_refuses_a_non_regular_results_path_that_opens_fine(tmp_pa
     )
     assert rc == 2
     assert "not a regular file" in err
+
+
+# ── consumption_status allowlist and prompt snapshots ─────────────────────────
+
+
+@pytest.mark.parametrize("status", ["", "invalid_usage", "not_consumed", "bogus", "VERIFIED"])
+def test_verify_run_accepts_only_verified_or_unverified_consumption(run3, capsys, status):
+    plan, results = run3
+    _all_ok(capsys, plan, results, skip=("chunk-002",))
+    assert _record(capsys, results, plan, "chunk-002", "ok", status=status) == 0
+    rc, out, _ = _verify(capsys, plan, results, "--allow-unparseable")
+    assert rc == 1 and json.loads(out)["failed"][0]["id"] == "chunk-002"
+
+
+@pytest.mark.parametrize("status", ["verified", "unverified"])
+def test_verify_run_passes_verified_and_unverified_records(run3, capsys, status):
+    plan, results = run3
+    _all_ok(capsys, plan, results, skip=("chunk-002",))
+    assert _record(capsys, results, plan, "chunk-002", "unparseable", status=status) == 0
+    assert _verify(capsys, plan, results, "--allow-unparseable")[0] == 0
+
+
+def test_verify_prompt_compares_a_snapshot_to_the_planned_hash(run3, capsys, tmp_path):
+    plan, _ = run3
+    manifest = str(plan.dir / "chunk-manifest.json")
+    snap = tmp_path / "snap"
+    snap.write_bytes(plan.prompt(2))
+    base = ("verify-prompt", "--manifest", manifest, "--chunk-id", "chunk-002")
+    assert _main(capsys, *base, "--file", str(snap))[0] == 0
+    snap.write_bytes(plan.prompt(2) + b"x")
+    assert _main(capsys, *base, "--file", str(snap))[0] == 1
+    assert (
+        _main(
+            capsys,
+            "verify-prompt",
+            "--manifest",
+            manifest,
+            "--chunk-id",
+            "chunk-099",
+            "--file",
+            str(snap),
+        )[0]
+        == 2
+    )

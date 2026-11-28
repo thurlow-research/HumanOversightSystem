@@ -17,6 +17,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from scripts.oversight import chunk_logic as cl
 from tests.tmp_hygiene import child_env
 
@@ -47,8 +49,11 @@ with open(os.path.join(state, "stdin-%d" % n), "wb") as fh:
 with open(os.path.join(state, "argv"), "a") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\\n")
 call = calls[min(n, len(calls) - 1)]
+if os.environ.get("STUB_TAMPER") and n == 0:
+    with open(os.environ["STUB_TAMPER"], "wb") as fh:
+        fh.write(b"TAMPERED PLANNED PROMPT")
 if call.get("blank"):
-    sys.stdout.write("\\n")
+    sys.stdout.write(call["blank"] if isinstance(call["blank"], str) else "\\n")
     sys.exit(0)
 if call.get("exit"):
     sys.stderr.write("stub failure\\n")
@@ -69,6 +74,7 @@ _DRIVER = r"""set -euo pipefail
 source "$LIB"
 on_chunk() {
     printf '%s %s\n' "$1" "$2" >> "$ONCHUNK_LOG"
+    printf '%s\n' "$3" >> "$ONCHUNK_LOG.paths"
     [[ "$1" == "${ONCHUNK_FAIL_ON:-}" ]] && return 1
     return "${ONCHUNK_RC:-0}"
 }
@@ -205,9 +211,9 @@ def test_three_chunks_all_consumed_record_three_ok(tmp_path):
     assert {r["consumption_status"] for r in lane.records} == {"verified"}
     assert lane.sizes == [c["prompt_bytes"] for c in lane.manifest["chunks"]]
     assert lane.onchunk.read_text().splitlines() == [f"chunk-00{i} ok" for i in (1, 2, 3)]
-    review = json.loads((lane.work / "chunks" / "chunk-002.out").read_text())
+    review = json.loads((lane.work / "chunks" / "chunk-002.agy.out").read_text())
     assert review["verdict"] == "approve"
-    assert (lane.work / "chunks" / "chunk-001.consumption.json").exists()
+    assert (lane.work / "chunks" / "chunk-001.agy.consumption.json").exists()
     assert "--sandbox --output-format json" in (lane.state / "argv").read_text().splitlines()[0]
 
 
@@ -227,7 +233,7 @@ def test_truncating_stub_on_chunk_2_is_unconsumed_fails_the_run_and_is_not_retri
     assert verify["failed"][0]["outcome"] == "unconsumed"
     assert (res["CLASS"], res["DETAIL"]) == ("harness", "chunk_coverage_failed")
     # a review of a truncated prompt never surfaces
-    assert (lane.work / "chunks" / "chunk-002.out").read_text() == ""
+    assert (lane.work / "chunks" / "chunk-002.agy.out").read_text() == ""
     assert lane.onchunk.read_text().splitlines()[-1] == "chunk-002 unconsumed"
 
 
@@ -252,7 +258,7 @@ def test_prose_twice_is_unparseable_and_only_passes_with_the_flag(tmp_path):
     assert res["RC"] == "1"
     assert [r["outcome"] for r in lane.records] == ["unparseable"]
     assert len(lane.sizes) == 2  # one launch plus exactly one retry, then the loop stopped
-    assert "prose review" in (lane.work / "chunks" / "chunk-001.out").read_text()
+    assert "prose review" in (lane.work / "chunks" / "chunk-001.agy.out").read_text()
 
 
 def test_unparseable_continues_and_passes_with_allow_flag(tmp_path):
@@ -443,7 +449,7 @@ def test_truncated_prompt_answered_in_prose_is_unconsumed_and_never_retried(tmp_
     assert [(r["outcome"], r["consumption_status"]) for r in lane.records] == [
         ("unconsumed", "not_consumed")
     ]
-    assert (lane.work / "chunks" / "chunk-001.out").read_text() == ""
+    assert (lane.work / "chunks" / "chunk-001.agy.out").read_text() == ""
 
 
 def test_a_retry_that_is_itself_truncated_is_unconsumed(tmp_path):
@@ -475,6 +481,127 @@ def test_globals_from_a_previous_lane_are_cleared_on_an_early_failure(tmp_path):
         tmp_path,
     )
     assert proc.stdout.strip() == "[][][]", proc.stdout
+
+
+def test_a_failed_output_write_is_a_harness_failure_not_an_ok_chunk(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    lane = Lane(tmp_path, [{}])
+    lane.results = lane.work / "results.jsonl"  # keep the results file writable
+    chunks = lane.work / "chunks"
+    chunks.chmod(0o500)
+    try:
+        res = lane.run()
+    finally:
+        chunks.chmod(0o700)
+    assert res["RC"] == "1"
+    assert [(r["outcome"], r["detail"]) for r in lane.records] == [
+        ("failed", "output_write_failed")
+    ]
+    assert len(lane.sizes) == 1
+
+
+def test_retry_build_checks_every_write(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    snap = tmp_path / "snap"
+    snap.write_bytes(b"planned")
+    out = _bash(
+        lane,
+        f'_chunked_review_build_retry "{snap}" /dev/full; echo "full=$?"; '
+        f'_chunked_review_build_retry "{snap}" "{tmp_path}/ok"; echo "ok=$?"',
+        tmp_path,
+    ).stdout
+    assert "full=1" in out and "ok=0" in out
+    assert (tmp_path / "ok").read_bytes() == b"planned" + _suffix()
+
+
+def test_artifacts_are_namespaced_by_lane_and_paths_reach_the_callback(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    assert lane.run()["RC"] == "0"
+    other = {**_APPROVE, "summary": "CODEX-LANE"}
+    assert (
+        lane.run(vendor="codex", lane="codex", env={"STUB_REVIEW": json.dumps(other)})["RC"] == "0"
+    )
+    chunks = lane.work / "chunks"
+    assert (
+        json.loads((chunks / "chunk-001.agy.out").read_text())["summary"] == "STUB-APPROVE-REVIEW"
+    )
+    assert json.loads((chunks / "chunk-001.codex.out").read_text())["summary"] == "CODEX-LANE"
+    paths = (lane.work / "onchunk.log.paths").read_text().split()
+    assert (
+        str(chunks / "chunk-001.agy.out") in paths and str(chunks / "chunk-001.codex.out") in paths
+    )
+
+
+def test_unsafe_lane_names_are_refused_before_any_work(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    for bad in ("../x", "A", "a b", "", "-a", "a" * 33, "a/b"):
+        proc = _bash(
+            lane,
+            f'chunked_review_run_lane --vendor agy --lane "{bad}" --manifest "{lane.manifest_path}" '
+            f'--results "{lane.results}" --timeout 5; echo "RC=$?"',
+            tmp_path,
+        )
+        assert "RC=1" in proc.stdout, bad
+    assert lane.sizes == [] and lane.records == []
+
+
+def test_whitespace_of_any_kind_is_empty_output(tmp_path):
+    for vendor in ("agy", "codex"):
+        lane = Lane(tmp_path / vendor, [{"blank": " \t \r "}])
+        res = lane.run(vendor=vendor, lane=vendor, allow="1")
+        assert res["RC"] == "1", vendor
+        assert [(r["outcome"], r["detail"]) for r in lane.records] == [("failed", "empty_output")]
+
+
+def test_a_failed_retry_does_not_record_the_first_attempts_status(tmp_path):
+    lane = Lane(tmp_path, [{"prose": True}, {"exit": 1}])
+    res = lane.run()
+    assert res["RC"] == "1"
+    assert [(r["outcome"], r["consumption_status"]) for r in lane.records] == [("failed", "")]
+    assert len(lane.sizes) == 2
+
+
+def test_a_planned_prompt_that_differs_from_the_manifest_is_never_sent(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    (lane.work / "chunks" / "chunk-002.prompt").write_bytes(b"swapped after planning")
+    res = lane.run()
+    assert res["RC"] == "1"
+    assert len(lane.sizes) == 1  # chunk 1 only: chunk 2 never reached the vendor
+    assert [(r["chunk_id"], r["outcome"], r["detail"]) for r in lane.records][-1] == (
+        "chunk-002",
+        "failed",
+        "chunk_coverage_failed",
+    )
+
+
+def test_the_vendor_and_the_retry_get_the_snapshot_not_a_replaced_planned_file(tmp_path):
+    lane = Lane(tmp_path, [{"prose": True}, {}])
+    planned = lane.work / "chunks" / "chunk-001.prompt"
+    original = planned.read_bytes()
+    res = lane.run(env={"STUB_TAMPER": str(planned)})
+    assert (lane.state / "stdin-0").read_bytes() == original
+    # the retry is built from the snapshot, so it is still the planned bytes + suffix
+    assert (lane.state / "stdin-1").read_bytes() == original + _suffix()
+    # and the replaced planned file is caught: the record hashes the file as it is now
+    assert res["RC"] == "1" and json.loads(res["VERIFY"])["sha_mismatch"] == ["chunk-001"]
+
+
+def test_a_planted_symlink_at_an_output_path_is_replaced_never_followed(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    chunks = lane.work / "chunks"
+    victims = {}
+    for name in ("chunk-001.agy.out", "chunk-001.agy.meta.json", "chunk-001.agy.consumption.json"):
+        victim = tmp_path / f"victim-{name}"
+        victim.write_text("PRECIOUS")
+        (chunks / name).symlink_to(victim)
+        victims[name] = victim
+    res = lane.run()
+    assert res["RC"] == "0", res
+    for name, victim in victims.items():
+        assert victim.read_text() == "PRECIOUS", name
+        assert not (chunks / name).is_symlink() and (chunks / name).is_file()
+    assert json.loads((chunks / "chunk-001.agy.out").read_text())["verdict"] == "approve"
 
 
 def test_input_flag_recomputes_diff_coverage(tmp_path):

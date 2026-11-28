@@ -19,8 +19,10 @@
 #       [--on-chunk my_fn] [--input "$dir/input.diff"] [-- extra vendor flags (codex only)]
 #
 # `my_fn <chunk_id> <outcome> <review_file> <consumption_file>` runs after each chunk's result is
-# recorded; the caller writes its report section from it. Each chunk's output also stays in
-# `<manifest dir>/<chunk_id>.out`.
+# recorded; the caller writes its report section from it. The lane name must match
+# ^[a-z0-9][a-z0-9_-]{0,31}$. Each chunk's output also stays in
+# `<manifest dir>/<chunk_id>.<lane>.out` (artifacts are namespaced by lane, because the
+# manifest and results file are shared across lanes).
 #
 # Contract of chunked_review_run_lane:
 #   - chunks run SEQUENTIALLY (shared agy quota; deterministic order);
@@ -64,6 +66,51 @@ chunked_review_reserve_bytes() {
     printf '\n'
 }
 
+# _chunked_review_blank <text> — true when the text is empty or only whitespace.
+_chunked_review_blank() {
+    [[ -z "${1//[[:space:]]/}" ]]
+}
+
+# _chunked_review_write_failed — a local write failed: that is a harness fault, never a review.
+_chunked_review_write_failed() {
+    VENDOR_INVOKE_CLASS="harness"
+    VENDOR_INVOKE_DETAIL="output_write_failed"
+    _chunked_review_failure_outcome
+}
+
+# _chunked_review_publish <src> <dest> — move a finished private file into place. rename(2)
+# replaces a symlink planted at <dest> instead of following it, and a directory is refused.
+# The temp lives beside <dest> so the rename stays on one filesystem.
+_chunked_review_publish() {
+    local src="$1" dest="$2" tmp
+    if [[ -d "$dest" && ! -L "$dest" ]]; then
+        return 1
+    fi
+    tmp=$(mktemp "$dest.XXXXXX") || return 1
+    if cat "$src" > "$tmp" && [[ "$(wc -c < "$tmp")" -eq "$(wc -c < "$src")" ]] \
+        && mv -f "$tmp" "$dest"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# _chunked_review_put <content> <file> — write text to a private file, checking the write
+# (errexit is suppressed in the callers, so a failed redirect would otherwise go unseen).
+_chunked_review_put() {
+    printf '%s' "$1" > "$2" && [[ "$(wc -c < "$2")" -eq "$(printf '%s' "$1" | wc -c)" ]]
+}
+
+# _chunked_review_build_retry <snapshot> <dest> — the planned bytes plus the reinforce suffix, in
+# a file of its own (the planned prompt is never rewritten, AR-8). Every write is checked and the
+# result must be exactly planned + reserve bytes.
+_chunked_review_build_retry() {
+    local snapshot="$1" dest="$2"
+    cat "$snapshot" > "$dest" || return 1
+    printf '%s' "$CHUNKED_REVIEW_REINFORCE_SUFFIX" >> "$dest" || return 1
+    [[ "$(wc -c < "$dest")" -eq $(($(wc -c < "$snapshot") + $(chunked_review_reserve_bytes))) ]]
+}
+
 # _chunked_review_salvage <raw_text> <metadata_file|""> — print the salvaged review JSON and
 # return 0, or print nothing and return 1. A metadata file always gets the envelope metadata
 # (`{}` when there was none), including when raw is empty, so a stale file is never read later.
@@ -97,8 +144,10 @@ _chunked_review_failure_outcome() {
 # LAST vendor_invoke attempt. Returns 0 (verified/unverified; status stored) or 1 with the outcome
 # set: `unconsumed` for a real not_consumed/invalid_usage verdict, `consumption_check_failed` when
 # the checker itself crashed. A not_consumed result REPLACES any salvaged review. Never retried.
+# The status is cleared first, so a failed check never leaves an earlier attempt's value behind.
 _chunked_review_check_consumption() {
     local metadata_file="$1" consumption_file="$2"
+    CHUNKED_REVIEW_CONSUMPTION_STATUS=""
     if ! python3 "$_CHUNKED_REVIEW_REVIEW_LOGIC" consumption \
         --prompt-bytes "$VENDOR_INVOKE_BYTES" --metadata-file "$metadata_file" \
         --max-bytes-per-token "${SECOND_REVIEW_MAX_BYTES_PER_TOKEN:-}" > "$consumption_file"; then
@@ -123,17 +172,11 @@ _chunked_review_check_consumption() {
     return 0
 }
 
-# chunked_review_agy_chunk <prompt_file> <timeout_sec> <review_out> <metadata_file> <consumption_file>
-# One agy chunk: launch, salvage, ONE retry if agy answered in prose, then the #1718 consumption
-# check on the last attempt. Sets CHUNKED_REVIEW_OUTCOME and CHUNKED_REVIEW_CONSUMPTION_STATUS.
-# Writes the review text to <review_out>: the salvaged JSON for `ok`, the raw prose for
-# `unparseable`, nothing for a failed or unconsumed chunk. Returns 0 only for `ok`.
-chunked_review_agy_chunk() {
+# _chunked_review_agy_attempts <prompt_file> <timeout_sec> <review_out> <metadata_file> <consumption_file>
+# The agy body, writing only to the (private) paths it is given. See chunked_review_agy_chunk.
+_chunked_review_agy_attempts() {
     local prompt_file="$1" timeout_sec="$2" review_out="$3" metadata_file="$4" consumption_file="$5"
     local stdout_file raw clean retry_file
-    CHUNKED_REVIEW_OUTCOME=""
-    CHUNKED_REVIEW_CONSUMPTION_STATUS=""
-    : > "$review_out"
     stdout_file=$(vendor_invoke_tmpfile)
 
     # --sandbox: a review must never write to the tree (HOS#113). STDIN, not argv (#1683).
@@ -142,6 +185,7 @@ chunked_review_agy_chunk() {
     else
         raw=""
     fi
+    _chunked_review_blank "$raw" && raw=""
     clean=$(_chunked_review_salvage "$raw" "$metadata_file") || clean=""
 
     if [[ -z "$raw" ]]; then
@@ -155,14 +199,18 @@ chunked_review_agy_chunk() {
     # Retry only when agy answered with something that did not parse (prose). A failed
     # invocation will not be fixed by asking more firmly. The retry is checked again below.
     if [[ -z "$clean" ]]; then
+        CHUNKED_REVIEW_CONSUMPTION_STATUS=""  # attempt 1's status must not describe attempt 2
         retry_file=$(vendor_invoke_tmpfile)
-        cat "$prompt_file" > "$retry_file"
-        printf '%s' "$CHUNKED_REVIEW_REINFORCE_SUFFIX" >> "$retry_file"
+        if ! _chunked_review_build_retry "$prompt_file" "$retry_file"; then
+            _chunked_review_write_failed
+            return 1
+        fi
         if vendor_invoke agy "$timeout_sec" "$retry_file" "$stdout_file" --sandbox --output-format json; then
             raw=$(cat "$stdout_file")
         else
             raw=""
         fi
+        _chunked_review_blank "$raw" && raw=""
         clean=$(_chunked_review_salvage "$raw" "$metadata_file") || clean=""
         if [[ -z "$raw" ]]; then
             _chunked_review_failure_outcome
@@ -172,14 +220,54 @@ chunked_review_agy_chunk() {
     fi
 
     if [[ -n "$clean" ]]; then
-        printf '%s\n' "$clean" > "$review_out"
+        if ! _chunked_review_put "$clean"$'\n' "$review_out"; then
+            _chunked_review_write_failed
+            return 1
+        fi
         CHUNKED_REVIEW_OUTCOME="ok"
         return 0
     fi
     # Responded, but no JSON could be salvaged even after the retry: preserve the prose.
-    printf '%s\n' "$raw" > "$review_out"
+    if ! _chunked_review_put "$raw"$'\n' "$review_out"; then
+        _chunked_review_write_failed
+        return 1
+    fi
     CHUNKED_REVIEW_OUTCOME="unparseable"
     return 1
+}
+
+# _chunked_review_publish_all <src dest>... — publish private files; any
+# failure turns the chunk into a harness `failed` (never leave `ok` with a missing artifact).
+_chunked_review_publish_all() {
+    while (($# >= 2)); do
+        if ! _chunked_review_publish "$1" "$2"; then
+            _chunked_review_write_failed
+            return 1
+        fi
+        shift 2
+    done
+}
+
+# chunked_review_agy_chunk <prompt_file> <timeout_sec> <review_out> <metadata_file> <consumption_file>
+# One agy chunk: launch, consumption check, salvage, ONE retry if agy answered in prose (checked
+# again), per #1718. Sets CHUNKED_REVIEW_OUTCOME and CHUNKED_REVIEW_CONSUMPTION_STATUS. Writes the
+# review text to <review_out>: the salvaged JSON for `ok`, the raw prose for `unparseable`,
+# nothing for a failed or unconsumed chunk. Returns 0 only for `ok`.
+#
+# Every artifact is built in a private temp file and renamed into place at the end, so a symlink
+# planted at a predictable output path is replaced, never followed.
+chunked_review_agy_chunk() {
+    local prompt_file="$1" timeout_sec="$2" review_out="$3" metadata_file="$4" consumption_file="$5"
+    local t_review t_meta t_cons rc=0
+    CHUNKED_REVIEW_OUTCOME=""
+    CHUNKED_REVIEW_CONSUMPTION_STATUS=""
+    t_review=$(vendor_invoke_tmpfile)
+    t_meta=$(vendor_invoke_tmpfile)
+    t_cons=$(vendor_invoke_tmpfile)
+    _chunked_review_agy_attempts "$prompt_file" "$timeout_sec" "$t_review" "$t_meta" "$t_cons" || rc=$?
+    _chunked_review_publish_all "$t_review" "$review_out" "$t_meta" "$metadata_file" \
+        "$t_cons" "$consumption_file" || return 1
+    return "$rc"
 }
 
 # chunked_review_codex_chunk <prompt_file> <timeout_sec> <review_out> [vendor flags...]
@@ -188,30 +276,39 @@ chunked_review_agy_chunk() {
 chunked_review_codex_chunk() {
     local prompt_file="$1" timeout_sec="$2" review_out="$3"
     shift 3
-    local stdout_file raw clean
+    local stdout_file raw clean t_review
     CHUNKED_REVIEW_OUTCOME=""
     CHUNKED_REVIEW_CONSUMPTION_STATUS=""
-    : > "$review_out"
+    t_review=$(vendor_invoke_tmpfile)
     stdout_file=$(vendor_invoke_tmpfile)
     if ! vendor_invoke codex "$timeout_sec" "$prompt_file" "$stdout_file" "$@"; then
         _chunked_review_failure_outcome
+        _chunked_review_publish_all "$t_review" "$review_out" || return 1
         return 1
     fi
     raw=$(cat "$stdout_file")
-    if [[ -z "$raw" ]]; then
+    if _chunked_review_blank "$raw"; then
         _chunked_review_failure_outcome
+        _chunked_review_publish_all "$t_review" "$review_out" || return 1
         return 1
     fi
     CHUNKED_REVIEW_CONSUMPTION_STATUS="unverified"
     clean=$(_chunked_review_salvage "$raw" "") || clean=""
+    local rc=0
     if [[ -n "$clean" ]]; then
-        printf '%s\n' "$clean" > "$review_out"
+        _chunked_review_put "$clean"$'\n' "$t_review" || rc=1
         CHUNKED_REVIEW_OUTCOME="ok"
-        return 0
+    else
+        _chunked_review_put "$raw"$'\n' "$t_review" || rc=1
+        CHUNKED_REVIEW_OUTCOME="unparseable"
     fi
-    printf '%s\n' "$raw" > "$review_out"
-    CHUNKED_REVIEW_OUTCOME="unparseable"
-    return 1
+    if ((rc != 0)); then
+        _chunked_review_write_failed
+        _chunked_review_publish_all "$t_review" "$review_out" || return 1
+        return 1
+    fi
+    _chunked_review_publish_all "$t_review" "$review_out" || return 1
+    [[ "$CHUNKED_REVIEW_OUTCOME" == "ok" ]]
 }
 
 _chunked_review_coverage_failure() {
@@ -222,8 +319,8 @@ _chunked_review_coverage_failure() {
 # chunked_review_run_lane --vendor agy|codex --lane L --manifest M --results R --timeout S
 #     [--allow-unparseable] [--on-chunk FN] [--input FILE] [-- vendor flags for codex]
 chunked_review_run_lane() {
-    # Per-chunk .out/.meta.json/.consumption.json hold review text: create them 0600, and put the
-    # caller's umask back on every return path.
+    # Per-chunk artifacts hold review text: create them 0600, and put the caller's umask back
+    # on every return path.
     local old_umask rc=0
     old_umask=$(umask)
     umask 077
@@ -262,14 +359,15 @@ _chunked_review_run_lane() {
             *) echo "chunked_review_run_lane: unknown argument: $1" >&2; _chunked_review_coverage_failure; return 1 ;;
         esac
     done
-    if [[ -z "$lane" || -z "$manifest" || -z "$results" || ! "$timeout_sec" =~ ^[1-9][0-9]*$ ]] \
+    if [[ -z "$manifest" || -z "$results" || ! "$timeout_sec" =~ ^[1-9][0-9]*$ ]] \
+        || [[ ! "$lane" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
         || [[ "$vendor" != "agy" && "$vendor" != "codex" ]]; then
-        echo "chunked_review_run_lane: --vendor agy|codex, --lane, --manifest, --results, --timeout (a positive integer; 0 would mean no timeout) are required" >&2
+        echo "chunked_review_run_lane: --vendor agy|codex, --lane ([a-z0-9][a-z0-9_-]{0,31}), --manifest, --results, --timeout (a positive integer; 0 would mean no timeout) are required" >&2
         _chunked_review_coverage_failure
         return 1
     fi
 
-    local listing dir cid prompt out meta cons detail
+    local listing dir cid prompt out meta cons detail snapshot
     local loop_failed=0
     if ! listing=$(python3 "$_CHUNKED_REVIEW_LOGIC" list-chunks --manifest "$manifest"); then
         _chunked_review_coverage_failure
@@ -280,19 +378,35 @@ _chunked_review_run_lane() {
     # fd 3, so a callback or vendor stub that reads stdin cannot consume the chunk listing.
     while IFS=$'\t' read -r cid prompt <&3; do
         [[ -n "$cid" ]] || continue
-        out="$dir/$cid.out"
-        meta="$dir/$cid.meta.json"
-        cons="$dir/$cid.consumption.json"
-        if [[ "$vendor" == "agy" ]]; then
-            chunked_review_agy_chunk "$prompt" "$timeout_sec" "$out" "$meta" "$cons" || true
+        out="$dir/$cid.$lane.out"
+        meta="$dir/$cid.$lane.meta.json"
+        cons="$dir/$cid.$lane.consumption.json"
+
+        # One private snapshot of the planned prompt, hashed against the manifest, is what the
+        # vendor receives (and what any retry is built from): the bytes reviewed are then the
+        # bytes planned even if the planned file is replaced after this point.
+        snapshot=$(vendor_invoke_tmpfile)
+        if cp "$prompt" "$snapshot" \
+            && python3 "$_CHUNKED_REVIEW_LOGIC" verify-prompt --manifest "$manifest" \
+                --chunk-id "$cid" --file "$snapshot"; then
+            if [[ "$vendor" == "agy" ]]; then
+                chunked_review_agy_chunk "$snapshot" "$timeout_sec" "$out" "$meta" "$cons" || true
+            else
+                chunked_review_codex_chunk "$snapshot" "$timeout_sec" "$out" ${extra[@]+"${extra[@]}"} || true
+                _chunked_review_put '{}' "$snapshot.cons" \
+                    && _chunked_review_publish "$snapshot.cons" "$cons" || _chunked_review_write_failed
+            fi
         else
-            chunked_review_codex_chunk "$prompt" "$timeout_sec" "$out" ${extra[@]+"${extra[@]}"} || true
-            printf '{}\n' > "$cons"
+            _chunked_review_coverage_failure
+            CHUNKED_REVIEW_OUTCOME="failed"
+            CHUNKED_REVIEW_CONSUMPTION_STATUS=""
+            _chunked_review_put "" "$snapshot.out" && _chunked_review_publish "$snapshot.out" "$out" || true
         fi
         case "$CHUNKED_REVIEW_OUTCOME" in
             ok|unparseable) detail="$CHUNKED_REVIEW_OUTCOME" ;;
             *) detail="${VENDOR_INVOKE_DETAIL:-$CHUNKED_REVIEW_OUTCOME}" ;;
         esac
+        # Hashes the PLANNED file (AR-8): it must equal the snapshot, or verify-run flags it.
         if ! python3 "$_CHUNKED_REVIEW_LOGIC" record-result --results "$results" --chunk-id "$cid" \
             --lane "$lane" --vendor "$vendor" --outcome "$CHUNKED_REVIEW_OUTCOME" --detail "$detail" \
             --prompt-file "$prompt" --consumption-status "$CHUNKED_REVIEW_CONSUMPTION_STATUS"; then

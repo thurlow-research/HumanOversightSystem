@@ -1428,6 +1428,18 @@ pair or fixed context, and 4 over the chunk cap. It never truncates or samples.
 - `--units` files must be regular files. A symlink is refused (it could ship an unintended target
   to a vendor) and so is a FIFO or directory (a FIFO would hang the plan). The open uses
   `O_NOFOLLOW|O_NONBLOCK` and re-checks with `fstat`, so the check cannot be raced.
+- The lane loop sends the vendor a private snapshot of each planned prompt, after
+  `chunk_logic.py verify-prompt` has matched it to the manifest hash, and builds any retry from
+  that snapshot. `record-result` still hashes the planned file, so a file replaced after planning
+  fails the gate as a hash mismatch.
+- Per-chunk artifacts are named `<chunk_id>.<lane>.out|meta.json|consumption.json`, because the
+  manifest and results file are shared across lanes. A lane name must match
+  `^[a-z0-9][a-z0-9_-]{0,31}$`. Each artifact is built in a private temp file and renamed into
+  place, which replaces a planted symlink instead of following it. A failed write is a harness
+  `failed` chunk (`output_write_failed`), never an `ok` one.
+- `verify-run` accepts an `ok` or `unparseable` record only if its `consumption_status` is
+  `verified` or `unverified` (an allowlist; codex records are `unverified`). Whitespace-only
+  vendor output of any kind is `failed` with detail `empty_output`.
 
 **Two TD points resolved in code, recorded here.** (1) A unit's size counts its rendered header
 line plus a newline, not `len(header) + len(content)` as §4.3 words it, because the header is

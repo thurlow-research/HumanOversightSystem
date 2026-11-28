@@ -15,6 +15,7 @@ Subcommands (the shell does only launch; every decision is made here, #314):
   verify-run   fail-closed coverage gate: exit 0 only if every manifest chunk has exactly one
                acceptable record with the planned prompt hash
   list-chunks  print "<id><TAB><prompt path>" per chunk for the shell lane loop
+  verify-prompt  exit 1 unless a private snapshot of a chunk prompt matches the planned hash
 
 PURITY: `plan_chunks` and the helpers it uses take and return plain values. Only the CLI shims
 read or write files. Everything is computed before anything is written, so a non-zero exit from
@@ -52,6 +53,7 @@ from scripts.oversight.panel_logic import _parse_sections, _split_lines  # noqa:
 
 MANIFEST_SCHEMA = "hos-chunk-manifest/1"
 MANIFEST_NAME = "chunk-manifest.json"
+_CONSUMED_STATUSES = ("verified", "unverified")
 OUTCOMES = ("ok", "unparseable", "refused", "failed", "unconsumed", "consumption_check_failed")
 
 EXIT_OK = 0
@@ -946,9 +948,11 @@ def verify_results(
             duplicate.append(cid)
         else:
             rec = recs[0]
-            # Cross-check: an `ok` record claiming truncation is still a failure.
-            truncated = rec.get("consumption_status") == "not_consumed"
-            if rec.get("outcome") not in ok_outcomes or truncated:
+            # Allowlist, not denylist: an accepted record must say the prompt was consumed or that
+            # consumption could not be measured. not_consumed, invalid_usage, empty or an
+            # unknown value all fail, so a lane loop that mislabels a chunk cannot pass the gate.
+            consumed = rec.get("consumption_status") in _CONSUMED_STATUSES
+            if rec.get("outcome") not in ok_outcomes or not consumed:
                 failed.append(
                     {"id": cid, "outcome": rec.get("outcome"), "detail": rec.get("detail")}
                 )
@@ -1002,6 +1006,18 @@ def _cmd_verify_run(args: argparse.Namespace) -> int:
         return EXIT_OK
     print(json.dumps(result, sort_keys=True))
     return EXIT_COVERAGE
+
+
+def _cmd_verify_prompt(args: argparse.Namespace) -> int:
+    """Hash a private snapshot of a planned prompt against the manifest (fail closed, exit 1)."""
+    manifest = _load_manifest(args.manifest)
+    chunk = next((c for c in manifest["chunks"] if c["id"] == args.chunk_id), None)
+    if chunk is None:
+        raise _fail(f"manifest has no chunk {_quote(args.chunk_id)}")
+    if _sha(_read_bytes(args.file, "prompt snapshot")) != chunk["prompt_sha256"]:
+        print(f"chunk_logic: prompt for {args.chunk_id} differs from the plan", file=sys.stderr)
+        return EXIT_COVERAGE
+    return EXIT_OK
 
 
 def _cmd_list_chunks(args: argparse.Namespace) -> int:
@@ -1069,6 +1085,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-unparseable", action="store_true")
     p.add_argument("--input", default="")
     p.set_defaults(func=_cmd_verify_run)
+
+    p = sub.add_parser("verify-prompt", help="check a prompt snapshot against the manifest hash")
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--chunk-id", required=True)
+    p.add_argument("--file", required=True)
+    p.set_defaults(func=_cmd_verify_prompt)
 
     p = sub.add_parser("list-chunks", help="print '<id><TAB><prompt path>' per chunk")
     p.add_argument("--manifest", required=True)
