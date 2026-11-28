@@ -199,6 +199,17 @@ _chunked_review_coverage_failure() {
 # chunked_review_run_lane --vendor agy|codex --lane L --manifest M --results R --timeout S
 #     [--allow-unparseable] [--on-chunk FN] [--input FILE] [-- vendor flags for codex]
 chunked_review_run_lane() {
+    # Per-chunk .out/.meta.json/.consumption.json hold review text: create them 0600, and put the
+    # caller's umask back on every return path.
+    local old_umask rc=0
+    old_umask=$(umask)
+    umask 077
+    _chunked_review_run_lane "$@" || rc=$?
+    umask "$old_umask"
+    return "$rc"
+}
+
+_chunked_review_run_lane() {
     local vendor="" lane="" manifest="" results="" timeout_sec="" on_chunk="" input=""
     local allow=0
     local extra=()
@@ -216,9 +227,9 @@ chunked_review_run_lane() {
             *) echo "chunked_review_run_lane: unknown argument: $1" >&2; _chunked_review_coverage_failure; return 1 ;;
         esac
     done
-    if [[ -z "$lane" || -z "$manifest" || -z "$results" || ! "$timeout_sec" =~ ^[0-9]+$ ]] \
+    if [[ -z "$lane" || -z "$manifest" || -z "$results" || ! "$timeout_sec" =~ ^[1-9][0-9]*$ ]] \
         || [[ "$vendor" != "agy" && "$vendor" != "codex" ]]; then
-        echo "chunked_review_run_lane: --vendor agy|codex, --lane, --manifest, --results, --timeout are required" >&2
+        echo "chunked_review_run_lane: --vendor agy|codex, --lane, --manifest, --results, --timeout (a positive integer; 0 would mean no timeout) are required" >&2
         _chunked_review_coverage_failure
         return 1
     fi

@@ -889,8 +889,13 @@ def _cmd_record_result(args: argparse.Namespace) -> int:
     }
     line = (json.dumps(record, sort_keys=True) + "\n").encode()
     try:
-        fd = os.open(args.results, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        # O_NOFOLLOW refuses a symlink; O_NONBLOCK makes a FIFO fail the open (ENXIO) instead of
+        # blocking; fstat refuses anything else that is not a regular file.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(args.results, flags, 0o600)
         with os.fdopen(fd, "wb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise _fail(f"results path {_quote(args.results)} is not a regular file")
             fh.write(line)
     except OSError as exc:
         raise _fail(f"cannot append to {_quote(args.results)}: {type(exc).__name__}")

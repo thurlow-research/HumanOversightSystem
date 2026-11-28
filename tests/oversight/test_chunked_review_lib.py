@@ -337,6 +337,65 @@ def test_unconsumed_and_failed_check_records_carry_the_consumption_status(tmp_pa
     assert cl.verify_results(manifest, [rec], "agy", False)["failed"][0]["id"] == "chunk-001"
 
 
+def test_timeout_must_be_a_positive_integer(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    # the driver hard-codes --timeout 30, so call the function directly
+    for bad in ("0", "00", "-1", "1.5", "", "abc"):
+        proc = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'source "{_LIB}"; chunked_review_run_lane --vendor agy --lane agy '
+                f'--manifest "{lane.manifest_path}" --results "{lane.results}" --timeout "{bad}"; '
+                'echo "RC=$? DETAIL=$VENDOR_INVOKE_DETAIL"',
+            ],
+            env=child_env(
+                {"PATH": f"{lane.stub}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path)}
+            ),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert "RC=1 DETAIL=chunk_coverage_failed" in proc.stdout, (bad, proc.stdout, proc.stderr)
+        assert "positive integer" in proc.stderr
+    assert lane.sizes == [] and lane.records == []
+
+
+def test_chunk_files_are_created_0600_and_the_callers_umask_is_restored(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'umask 022; source "{_LIB}"; chunked_review_run_lane --vendor agy --lane agy '
+            f'--manifest "{lane.manifest_path}" --results "{lane.results}" --timeout 30; '
+            'echo "RC=$? UMASK=$(umask)"',
+        ],
+        env=child_env(
+            {
+                "PATH": f"{lane.stub}{os.pathsep}{os.environ['PATH']}",
+                "HOME": str(tmp_path),
+                "STUB_STATE": str(lane.state),
+                "STUB_REVIEW": json.dumps(_APPROVE),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "RC=0 UMASK=0022" in proc.stdout, (proc.stdout, proc.stderr)
+    files = [
+        p
+        for p in (lane.work / "chunks").iterdir()
+        if p.suffix in (".out", ".json") or p.name.endswith(".jsonl")
+    ]
+    assert files
+    for path in files:
+        if path.name == "chunk-manifest.json":
+            continue
+        assert oct(path.stat().st_mode & 0o777) == "0o600", path.name
+
+
 def test_input_flag_recomputes_diff_coverage(tmp_path):
     lane = Lane(tmp_path, [{}])
     assert lane.run(input=str(lane.work / "in.diff"))["RC"] == "0"

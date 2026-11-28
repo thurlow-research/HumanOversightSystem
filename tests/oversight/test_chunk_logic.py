@@ -1023,3 +1023,54 @@ def test_plan_rejects_a_malformed_marker_nonce_even_when_the_template_uses_it(
     )
     assert plan.rc == 2
     assert "--marker-nonce" in plan.err
+
+
+# ── record-result results path (symlink / FIFO / mode) ────────────────────────
+
+
+def _record_to(capsys, results: Path, tmp_path: Path) -> int:
+    prompt = tmp_path / "p.prompt"
+    prompt.write_bytes(b"x")
+    return _main(
+        capsys,
+        *("record-result", "--results", str(results), "--chunk-id", "chunk-001", "--lane", "agy"),
+        *("--vendor", "agy", "--outcome", "ok", "--detail", "ok", "--prompt-file", str(prompt)),
+    )[0]
+
+
+def test_record_result_refuses_a_symlinked_results_path(tmp_path, capsys):
+    target = tmp_path / "elsewhere.jsonl"
+    target.write_text("")
+    link = tmp_path / "results.jsonl"
+    link.symlink_to(target)
+    assert _record_to(capsys, link, tmp_path) == 2
+    assert target.read_text() == ""
+
+
+def test_record_result_on_a_fifo_exits_2_without_hanging(tmp_path, capsys):
+    fifo = tmp_path / "results.jsonl"
+    os.mkfifo(fifo)
+    rcs: list[int] = []
+    worker = threading.Thread(
+        target=lambda: rcs.append(_record_to(capsys, fifo, tmp_path)), daemon=True
+    )
+    worker.start()
+    worker.join(5)
+    try:
+        assert not worker.is_alive(), "record-result blocked on a FIFO"
+        assert rcs == [2]
+    finally:
+        if worker.is_alive():
+            fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            os.close(fd)
+            worker.join(5)
+
+
+def test_record_result_creates_the_results_file_0600(tmp_path, capsys):
+    results = tmp_path / "results.jsonl"
+    old = os.umask(0o022)
+    try:
+        assert _record_to(capsys, results, tmp_path) == 0
+    finally:
+        os.umask(old)
+    assert oct(results.stat().st_mode & 0o777) == "0o600"
