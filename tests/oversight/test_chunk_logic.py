@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -899,3 +901,71 @@ def test_cli_subprocess_plan_then_verify_roundtrip(tmp_path):
         check=False,
     )
     assert over.returncode == 4 and not (tmp_path / "o2").exists()
+
+
+# ── caller-named unit files (symlink / FIFO refusal) ──────────────────────────
+
+
+def _one_unit(tmp_path: Path, path: Path) -> Path:
+    units = tmp_path / "u.jsonl"
+    units.write_text(json.dumps({"path": str(path), "header": "h"}) + "\n")
+    return units
+
+
+def test_read_units_refuses_a_symlink(tmp_path):
+    target = tmp_path / "secret.txt"
+    target.write_text("do not ship")
+    link = tmp_path / "link.txt"
+    link.symlink_to(target)
+    with pytest.raises(cl.ChunkError) as exc:
+        cl.read_units(_one_unit(tmp_path, link), "body")
+    assert exc.value.code == 2 and "link.txt" in str(exc.value)
+
+
+def test_read_units_refuses_a_fifo_without_hanging(tmp_path):
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    outcome: list[object] = []
+
+    def attempt() -> None:
+        try:
+            cl.read_units(_one_unit(tmp_path, fifo), "body")
+            outcome.append("read")
+        except cl.ChunkError as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=attempt, daemon=True)
+    worker.start()
+    worker.join(5)
+    try:
+        assert not worker.is_alive(), "read_units blocked on a FIFO"
+        assert isinstance(outcome[0], cl.ChunkError) and "pipe" in str(outcome[0])
+    finally:
+        if worker.is_alive():  # release a blocked opener so the test cannot leak a thread
+            fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            os.close(fd)
+            worker.join(5)
+
+
+def test_read_units_refuses_a_directory(tmp_path):
+    with pytest.raises(cl.ChunkError):
+        cl.read_units(_one_unit(tmp_path, tmp_path), "body")
+
+
+@pytest.mark.parametrize("value", [NONCE + "\n", "ABCDEF0123456789"])
+def test_nonce_must_match_exactly_no_trailing_newline(capsys, value):
+    assert _main(capsys, "markers", "--mode", "pack", "--nonce", value)[0] == 2
+
+
+def test_trailing_newline_values_are_rejected_by_every_pattern(tmp_path, capsys):
+    assert (
+        cl.resolve_max_chunks(6, "3\n")[0] == 6 and "ignoring" in cl.resolve_max_chunks(6, "3\n")[1]
+    )
+    plan = _plan_pack(tmp_path, capsys, _diff([("a.txt", 10)]), nonce=NONCE + "\n")
+    assert plan.rc == 2
+    good = _plan_pack(tmp_path, capsys, _diff([("a.txt", 10)]), out="g")
+    m = good.manifest
+    m["chunks"][0]["prompt"] = "chunk-001.prompt\n"
+    path = good.dir / "chunk-manifest.json"
+    path.write_text(json.dumps(m))
+    assert _main(capsys, "list-chunks", "--manifest", str(path))[0] == 2

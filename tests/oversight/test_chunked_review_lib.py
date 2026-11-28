@@ -64,9 +64,14 @@ sys.stdout.write(json.dumps(env))
 
 _DRIVER = r"""set -euo pipefail
 source "$LIB"
-on_chunk() { printf '%s %s\n' "$1" "$2" >> "$ONCHUNK_LOG"; return "${ONCHUNK_RC:-0}"; }
+on_chunk() {
+    printf '%s %s\n' "$1" "$2" >> "$ONCHUNK_LOG"
+    [[ "$1" == "${ONCHUNK_FAIL_ON:-}" ]] && return 1
+    return "${ONCHUNK_RC:-0}"
+}
+greedy_callback() { cat > /dev/null; printf '%s %s\n' "$1" "$2" >> "$ONCHUNK_LOG"; }
 args=(--vendor "$VENDOR" --lane "$LANE" --manifest "$MANIFEST" --results "$RESULTS" --timeout 30)
-args+=(--on-chunk on_chunk)
+args+=(--on-chunk "${ON_CHUNK_NAME:-on_chunk}")
 [[ -n "${ALLOW:-}" ]] && args+=(--allow-unparseable)
 [[ -n "${INPUT:-}" ]] && args+=(--input "$INPUT")
 rc=0
@@ -295,6 +300,41 @@ def test_on_chunk_failure_stops_the_loop_and_fails_the_lane(tmp_path):
     res = lane.run(onchunk_rc="1")
     assert res["RC"] == "1"
     assert len(lane.records) == 1 and len(lane.sizes) == 1
+
+
+def test_on_chunk_failure_on_the_last_chunk_alone_still_fails_the_lane(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    res = lane.run(onchunk_fail_on="chunk-003")
+    assert res["RC"] == "1"
+    assert (res["CLASS"], res["DETAIL"]) == ("harness", "chunk_coverage_failed")
+    assert [r["outcome"] for r in lane.records] == ["ok"] * 3  # the gate alone would pass
+    assert res["VERIFY"] == ""
+
+
+def test_missing_on_chunk_callback_fails_the_lane(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    res = lane.run(on_chunk_name="no_such_callback")
+    assert res["RC"] == "1" and res["DETAIL"] == "chunk_coverage_failed"
+    assert len(lane.sizes) == 1
+
+
+def test_callback_reading_stdin_cannot_eat_the_chunk_listing(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    res = lane.run(on_chunk_name="greedy_callback")
+    assert res["RC"] == "0"
+    assert [r["outcome"] for r in lane.records] == ["ok"] * 3
+
+
+def test_unconsumed_and_failed_check_records_carry_the_consumption_status(tmp_path):
+    lane = Lane(tmp_path, [{"keep": 200}])
+    lane.run()
+    assert lane.records[0]["outcome"] == "unconsumed"
+    assert lane.records[0]["consumption_status"] == "not_consumed"
+    # and verify-run rejects an `ok` record that says not_consumed
+    rec = {**lane.records[0], "outcome": "ok"}
+    lane.results.write_text(json.dumps(rec) + "\n")
+    manifest = json.loads(lane.manifest_path.read_text())
+    assert cl.verify_results(manifest, [rec], "agy", False)["failed"][0]["id"] == "chunk-001"
 
 
 def test_input_flag_recomputes_diff_coverage(tmp_path):

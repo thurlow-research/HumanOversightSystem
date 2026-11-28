@@ -35,6 +35,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,9 +62,9 @@ EXIT_CAP = 4
 
 _LIST_CAP = 8192  # §4.4: bound on each path list in the preamble
 _CR_STEP = 1024  # §4.3: grid reference-bin capacity search step
-_NONCE_RE = re.compile(r"^[0-9a-f]{8,64}$")
-_PROMPT_NAME_RE = re.compile(r"^chunk-[0-9]{3,}\.prompt$")
-_CAP_ENV_RE = re.compile(r"^[1-9][0-9]*$")
+_NONCE_RE = re.compile(r"[0-9a-f]{8,64}")
+_PROMPT_NAME_RE = re.compile(r"chunk-[0-9]{3,}\.prompt")
+_CAP_ENV_RE = re.compile(r"[1-9][0-9]*")
 _DIFF_PREAMBLE_PATH = "<diff preamble>"
 
 _PREAMBLE_RULES = (
@@ -117,7 +118,7 @@ def resolve_max_chunks(default: int, raw: str | None) -> tuple[int, str]:
     the cap. Anything else (malformed, zero, raising) is ignored with a warning."""
     if raw is None or raw == "":
         return default, ""
-    if _CAP_ENV_RE.match(raw) and len(raw) <= 18 and int(raw) <= default:
+    if _CAP_ENV_RE.fullmatch(raw) and len(raw) <= 18 and int(raw) <= default:
         return int(raw), ""
     shown = json.dumps(raw[:64])
     return default, (
@@ -243,6 +244,22 @@ def diff_units(canonical: bytes) -> list[Unit]:
     return units
 
 
+def _read_regular_file(path: str) -> bytes:
+    """Read a caller-named unit. Symlinks and non-regular files are refused: a FIFO would hang
+    the plan, and a symlink could ship an unintended target to a vendor. O_NOFOLLOW makes the
+    check atomic with the open; O_NONBLOCK stops a FIFO swapped in after the lstat from blocking."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            raise _fail(f"unit {_quote(path)} is not a regular file (symlinks are refused)")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise _fail(f"cannot read unit {_quote(path)}: {type(exc).__name__}")
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise _fail(f"unit {_quote(path)} is not a regular file")
+        return fh.read()
+
+
 def read_units(units_file: Path, axis: str) -> list[Unit]:
     """JSONL {"path", "header"} -> units sorted by path, content read raw from `path`."""
     try:
@@ -269,10 +286,7 @@ def read_units(units_file: Path, axis: str) -> list[Unit]:
         raise _fail(f"units file {_quote(str(units_file))} lists a path twice")
     units: list[Unit] = []
     for path, header in records:
-        try:
-            content = Path(path).read_bytes()
-        except OSError as exc:
-            raise _fail(f"cannot read unit {_quote(path)}: {type(exc).__name__}")
+        content = _read_regular_file(path)
         units.append(Unit(len(units), path, axis, header, content, False))
     return units
 
@@ -764,7 +778,7 @@ def _write_plan(out_dir: Path, plan: Plan, manifest: dict[str, Any]) -> Path:
 
 def _cmd_markers(args: argparse.Namespace) -> int:
     nonce = args.nonce or secrets.token_hex(8)
-    if not _NONCE_RE.match(nonce):
+    if not _NONCE_RE.fullmatch(nonce):
         raise _fail("--nonce must be 8 to 64 lowercase hex digits")
     print(json.dumps({"mode": args.mode, "nonce": nonce, **make_markers(args.mode, nonce)}))
     return EXIT_OK
@@ -778,7 +792,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         args.ref_units or args.target_units or bool(args.diff_file) == bool(args.units)
     ):
         raise _fail("pack mode takes exactly one of --diff-file or --units")
-    if not _NONCE_RE.match(args.marker_nonce):
+    if not _NONCE_RE.fullmatch(args.marker_nonce):
         raise _fail("--marker-nonce must be 8 to 64 lowercase hex digits")
     if args.max_bytes <= 0 or not 0 <= args.reserve_bytes < args.max_bytes:
         raise _fail("--max-bytes must be positive and --reserve-bytes in [0, max-bytes)")
@@ -914,7 +928,9 @@ def verify_results(
             duplicate.append(cid)
         else:
             rec = recs[0]
-            if rec.get("outcome") not in ok_outcomes:
+            # Cross-check: an `ok` record claiming truncation is still a failure.
+            truncated = rec.get("consumption_status") == "not_consumed"
+            if rec.get("outcome") not in ok_outcomes or truncated:
                 failed.append(
                     {"id": cid, "outcome": rec.get("outcome"), "detail": rec.get("detail")}
                 )
@@ -975,7 +991,9 @@ def _cmd_list_chunks(args: argparse.Namespace) -> int:
     base = Path(args.manifest).resolve().parent
     for chunk in manifest["chunks"]:
         name = chunk.get("prompt", "")
-        if not _PROMPT_NAME_RE.match(str(name)) or not re.match(r"^chunk-[0-9]+$", chunk["id"]):
+        if not _PROMPT_NAME_RE.fullmatch(str(name)) or not re.fullmatch(
+            r"chunk-[0-9]+", chunk["id"]
+        ):
             raise _fail(f"manifest chunk {_quote(str(chunk.get('id')))} has an unsafe name")
         print(f"{chunk['id']}\t{base / name}")
     return EXIT_OK

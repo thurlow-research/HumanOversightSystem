@@ -1412,6 +1412,21 @@ lane loop stops at the first chunk its lane does not accept, and the chunks it n
 then show as `missing`. `unconsumed` is never retried. The planner exits 3 for an oversize unit,
 pair or fixed context, and 4 over the chunk cap. It never truncates or samples.
 
+**Additions beyond the TD text, so a later reader can find them.**
+- `P_max` is found by one fixed-point step: outlines are first bounded by every markdown unit on
+  the split axis, the unit budget is computed, then outlines are re-bounded by the units that
+  budget would actually split. The budget only grows, so the bound stays an upper bound.
+- `verify-run` also fails on an `unknown` list: a record for a chunk id the manifest does not
+  hold means the loop ran against a different plan. It also fails an `ok` record whose
+  `consumption_status` is `not_consumed`, as a cross-check on the lane loop.
+- `list-chunks` prints `<id><TAB><prompt path>` so the shell never parses the manifest JSON.
+- `--on-chunk FN` runs after each recorded result so the caller can write its report section. A
+  failing or missing callback fails the lane even on the last chunk, where `verify-run` alone
+  would see a complete record set.
+- `--units` files must be regular files. A symlink is refused (it could ship an unintended target
+  to a vendor) and so is a FIFO or directory (a FIFO would hang the plan). The open uses
+  `O_NOFOLLOW|O_NONBLOCK` and re-checks with `fstat`, so the check cannot be raced.
+
 **Two TD points resolved in code, recorded here.** (1) A unit's size counts its rendered header
 line plus a newline, not `len(header) + len(content)` as §4.3 words it, because the header is
 written as a line. Units from `--units` also get a trailing newline when the file lacks one, so a

@@ -138,6 +138,9 @@ chunked_review_agy_chunk() {
             VENDOR_INVOKE_CLASS="vendor"
             VENDOR_INVOKE_DETAIL="prompt_not_consumed"
             CHUNKED_REVIEW_OUTCOME="unconsumed"
+            CHUNKED_REVIEW_CONSUMPTION_STATUS=$(python3 -c \
+                'import json, sys; print(json.load(open(sys.argv[1]))["status"])' \
+                "$consumption_file" 2>/dev/null) || CHUNKED_REVIEW_CONSUMPTION_STATUS=""
         else
             VENDOR_INVOKE_CLASS="harness"
             VENDOR_INVOKE_DETAIL="consumption_check_failed"
@@ -221,13 +224,15 @@ chunked_review_run_lane() {
     fi
 
     local listing dir cid prompt out meta cons detail
+    local loop_failed=0
     if ! listing=$(python3 "$_CHUNKED_REVIEW_LOGIC" list-chunks --manifest "$manifest"); then
         _chunked_review_coverage_failure
         return 1
     fi
     dir="$(cd "$(dirname "$manifest")" && pwd)"
 
-    while IFS=$'\t' read -r cid prompt; do
+    # fd 3, so a callback or vendor stub that reads stdin cannot consume the chunk listing.
+    while IFS=$'\t' read -r cid prompt <&3; do
         [[ -n "$cid" ]] || continue
         out="$dir/$cid.out"
         meta="$dir/$cid.meta.json"
@@ -245,23 +250,27 @@ chunked_review_run_lane() {
         if ! python3 "$_CHUNKED_REVIEW_LOGIC" record-result --results "$results" --chunk-id "$cid" \
             --lane "$lane" --vendor "$vendor" --outcome "$CHUNKED_REVIEW_OUTCOME" --detail "$detail" \
             --prompt-file "$prompt" --consumption-status "$CHUNKED_REVIEW_CONSUMPTION_STATUS"; then
+            loop_failed=1
             break
         fi
+        # A failed callback (rc 127 for a missing one included) fails the lane even on the last
+        # chunk, where verify-run would otherwise see a complete record set.
         if [[ -n "$on_chunk" ]] && ! "$on_chunk" "$cid" "$CHUNKED_REVIEW_OUTCOME" "$out" "$cons"; then
+            loop_failed=1
             break
         fi
         if [[ "$CHUNKED_REVIEW_OUTCOME" != "ok" ]] \
             && { [[ "$CHUNKED_REVIEW_OUTCOME" != "unparseable" ]] || ((allow == 0)); }; then
             break
         fi
-    done <<< "$listing"
+    done 3<<< "$listing"
 
     local verify=(verify-run --manifest "$manifest" --results "$results" --lane "$lane")
     ((allow == 1)) && verify+=(--allow-unparseable)
     [[ -n "$input" ]] && verify+=(--input "$input")
     local rc=0
     CHUNKED_REVIEW_VERIFY_JSON=$(python3 "$_CHUNKED_REVIEW_LOGIC" "${verify[@]}") || rc=$?
-    if ((rc != 0)); then
+    if ((rc != 0 || loop_failed == 1)); then
         _chunked_review_coverage_failure
         return 1
     fi
