@@ -47,6 +47,9 @@ with open(os.path.join(state, "stdin-%d" % n), "wb") as fh:
 with open(os.path.join(state, "argv"), "a") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\\n")
 call = calls[min(n, len(calls) - 1)]
+if call.get("blank"):
+    sys.stdout.write("\\n")
+    sys.exit(0)
 if call.get("exit"):
     sys.stderr.write("stub failure\\n")
     sys.exit(call["exit"])
@@ -394,6 +397,84 @@ def test_chunk_files_are_created_0600_and_the_callers_umask_is_restored(tmp_path
         if path.name == "chunk-manifest.json":
             continue
         assert oct(path.stat().st_mode & 0o777) == "0o600", path.name
+
+
+def _bash(lane: Lane, script: str, tmp_path: Path, timeout: int = 20):
+    return subprocess.run(
+        ["bash", "-c", f'source "{_LIB}"; {script}'],
+        env=child_env(
+            {"PATH": f"{lane.stub}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path)}
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,  # an unfixed option loop spins forever: fail, do not hang
+    )
+
+
+def test_a_value_flag_as_the_last_argument_fails_closed_instead_of_looping(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    full = f'--manifest "{lane.manifest_path}" --results "{lane.results}" --timeout 5'
+    for flag in (
+        "--vendor",
+        "--lane",
+        "--manifest",
+        "--results",
+        "--timeout",
+        "--on-chunk",
+        "--input",
+    ):
+        proc = _bash(
+            lane,
+            f"chunked_review_run_lane --vendor agy --lane agy {full} {flag}; "
+            'echo "RC=$? DETAIL=$VENDOR_INVOKE_DETAIL"',
+            tmp_path,
+        )
+        assert "RC=1 DETAIL=chunk_coverage_failed" in proc.stdout, (flag, proc.stdout)
+        assert f"{flag} needs a value" in proc.stderr
+    assert lane.sizes == [] and lane.records == []
+
+
+def test_truncated_prompt_answered_in_prose_is_unconsumed_and_never_retried(tmp_path):
+    lane = Lane(tmp_path, [{"keep": 200, "prose": True}])
+    res = lane.run()
+    assert res["RC"] == "1"
+    assert len(lane.sizes) == 1  # exactly one vendor call: the check runs before any retry
+    assert [(r["outcome"], r["consumption_status"]) for r in lane.records] == [
+        ("unconsumed", "not_consumed")
+    ]
+    assert (lane.work / "chunks" / "chunk-001.out").read_text() == ""
+
+
+def test_a_retry_that_is_itself_truncated_is_unconsumed(tmp_path):
+    lane = Lane(tmp_path, [{"prose": True}, {"keep": 200, "prose": True}])
+    res = lane.run()
+    assert res["RC"] == "1"
+    assert len(lane.sizes) == 2  # the first attempt was consumed, so one retry; then it stops
+    assert [r["outcome"] for r in lane.records] == ["unconsumed"]
+
+
+def test_whitespace_only_output_is_a_vendor_failure_not_unparseable(tmp_path):
+    for vendor in ("agy", "codex"):
+        lane = Lane(tmp_path / vendor, [{"blank": True}])
+        res = lane.run(vendor=vendor, lane=vendor, allow="1")  # even with --allow-unparseable
+        assert res["RC"] == "1", vendor
+        assert [(r["outcome"], r["detail"]) for r in lane.records] == [("failed", "empty_output")]
+        assert len(lane.sizes) == 1
+
+
+def test_globals_from_a_previous_lane_are_cleared_on_an_early_failure(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    proc = _bash(
+        lane,
+        "CHUNKED_REVIEW_OUTCOME=stale CHUNKED_REVIEW_CONSUMPTION_STATUS=stale "
+        "CHUNKED_REVIEW_VERIFY_JSON=stale; chunked_review_run_lane --vendor agy --lane agy "
+        "--manifest m --results r --timeout 0; "
+        'echo "[$CHUNKED_REVIEW_OUTCOME][$CHUNKED_REVIEW_CONSUMPTION_STATUS]'
+        '[$CHUNKED_REVIEW_VERIFY_JSON]"',
+        tmp_path,
+    )
+    assert proc.stdout.strip() == "[][][]", proc.stdout
 
 
 def test_input_flag_recomputes_diff_coverage(tmp_path):

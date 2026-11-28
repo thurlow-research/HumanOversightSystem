@@ -80,11 +80,47 @@ _chunked_review_salvage() {
 
 # _chunked_review_failure_outcome — map the last vendor_invoke failure to a chunk outcome.
 _chunked_review_failure_outcome() {
+    # vendor_invoke accepts any non-empty stdout, so whitespace-only output reaches here with
+    # class ok: an answer with no content is a vendor failure, never an unparseable review.
+    if [[ "${VENDOR_INVOKE_CLASS:-}" == "ok" ]]; then
+        VENDOR_INVOKE_CLASS="vendor"
+        VENDOR_INVOKE_DETAIL="empty_output"
+    fi
     if [[ "${VENDOR_INVOKE_DETAIL:-}" == "prompt_too_large" ]]; then
         CHUNKED_REVIEW_OUTCOME="refused"
     else
         CHUNKED_REVIEW_OUTCOME="failed"
     fi
+}
+
+# _chunked_review_check_consumption <metadata_file> <consumption_file> — the #1718 check on the
+# LAST vendor_invoke attempt. Returns 0 (verified/unverified; status stored) or 1 with the outcome
+# set: `unconsumed` for a real not_consumed/invalid_usage verdict, `consumption_check_failed` when
+# the checker itself crashed. A not_consumed result REPLACES any salvaged review. Never retried.
+_chunked_review_check_consumption() {
+    local metadata_file="$1" consumption_file="$2"
+    if ! python3 "$_CHUNKED_REVIEW_REVIEW_LOGIC" consumption \
+        --prompt-bytes "$VENDOR_INVOKE_BYTES" --metadata-file "$metadata_file" \
+        --max-bytes-per-token "${SECOND_REVIEW_MAX_BYTES_PER_TOKEN:-}" > "$consumption_file"; then
+        if python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["status"]' \
+            "$consumption_file" >/dev/null 2>&1; then
+            VENDOR_INVOKE_CLASS="vendor"
+            VENDOR_INVOKE_DETAIL="prompt_not_consumed"
+            CHUNKED_REVIEW_OUTCOME="unconsumed"
+            CHUNKED_REVIEW_CONSUMPTION_STATUS=$(python3 -c \
+                'import json, sys; print(json.load(open(sys.argv[1]))["status"])' \
+                "$consumption_file" 2>/dev/null) || CHUNKED_REVIEW_CONSUMPTION_STATUS=""
+        else
+            VENDOR_INVOKE_CLASS="harness"
+            VENDOR_INVOKE_DETAIL="consumption_check_failed"
+            CHUNKED_REVIEW_OUTCOME="consumption_check_failed"
+        fi
+        return 1
+    fi
+    CHUNKED_REVIEW_CONSUMPTION_STATUS=$(python3 -c \
+        'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' \
+        "$consumption_file" 2>/dev/null) || CHUNKED_REVIEW_CONSUMPTION_STATUS=""
+    return 0
 }
 
 # chunked_review_agy_chunk <prompt_file> <timeout_sec> <review_out> <metadata_file> <consumption_file>
@@ -108,9 +144,17 @@ chunked_review_agy_chunk() {
     fi
     clean=$(_chunked_review_salvage "$raw" "$metadata_file") || clean=""
 
+    if [[ -z "$raw" ]]; then
+        _chunked_review_failure_outcome
+        return 1
+    fi
+    # #1718: check consumption on THIS attempt before anything else, so a truncated prompt is
+    # never retried (a larger prompt would only be truncated again) and its prose is never kept.
+    _chunked_review_check_consumption "$metadata_file" "$consumption_file" || return 1
+
     # Retry only when agy answered with something that did not parse (prose). A failed
-    # invocation will not be fixed by asking more firmly.
-    if [[ -z "$clean" && -n "$raw" ]]; then
+    # invocation will not be fixed by asking more firmly. The retry is checked again below.
+    if [[ -z "$clean" ]]; then
         retry_file=$(vendor_invoke_tmpfile)
         cat "$prompt_file" > "$retry_file"
         printf '%s' "$CHUNKED_REVIEW_REINFORCE_SUFFIX" >> "$retry_file"
@@ -120,37 +164,12 @@ chunked_review_agy_chunk() {
             raw=""
         fi
         clean=$(_chunked_review_salvage "$raw" "$metadata_file") || clean=""
-    fi
-
-    if [[ -z "$raw" ]]; then
-        _chunked_review_failure_outcome
-        return 1
-    fi
-
-    # #1718: a not_consumed result REPLACES the salvaged review — a review of a truncated prompt
-    # must never surface as approve/request_changes/unparseable. Exit 0 = verified/unverified;
-    # non-zero fails closed. No retry.
-    if ! python3 "$_CHUNKED_REVIEW_REVIEW_LOGIC" consumption \
-        --prompt-bytes "$VENDOR_INVOKE_BYTES" --metadata-file "$metadata_file" \
-        --max-bytes-per-token "${SECOND_REVIEW_MAX_BYTES_PER_TOKEN:-}" > "$consumption_file"; then
-        if python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["status"]' \
-            "$consumption_file" >/dev/null 2>&1; then
-            VENDOR_INVOKE_CLASS="vendor"
-            VENDOR_INVOKE_DETAIL="prompt_not_consumed"
-            CHUNKED_REVIEW_OUTCOME="unconsumed"
-            CHUNKED_REVIEW_CONSUMPTION_STATUS=$(python3 -c \
-                'import json, sys; print(json.load(open(sys.argv[1]))["status"])' \
-                "$consumption_file" 2>/dev/null) || CHUNKED_REVIEW_CONSUMPTION_STATUS=""
-        else
-            VENDOR_INVOKE_CLASS="harness"
-            VENDOR_INVOKE_DETAIL="consumption_check_failed"
-            CHUNKED_REVIEW_OUTCOME="consumption_check_failed"
+        if [[ -z "$raw" ]]; then
+            _chunked_review_failure_outcome
+            return 1
         fi
-        return 1
+        _chunked_review_check_consumption "$metadata_file" "$consumption_file" || return 1
     fi
-    CHUNKED_REVIEW_CONSUMPTION_STATUS=$(python3 -c \
-        'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' \
-        "$consumption_file" 2>/dev/null) || CHUNKED_REVIEW_CONSUMPTION_STATUS=""
 
     if [[ -n "$clean" ]]; then
         printf '%s\n' "$clean" > "$review_out"
@@ -179,6 +198,10 @@ chunked_review_codex_chunk() {
         return 1
     fi
     raw=$(cat "$stdout_file")
+    if [[ -z "$raw" ]]; then
+        _chunked_review_failure_outcome
+        return 1
+    fi
     CHUNKED_REVIEW_CONSUMPTION_STATUS="unverified"
     clean=$(_chunked_review_salvage "$raw" "") || clean=""
     if [[ -n "$clean" ]]; then
@@ -213,7 +236,19 @@ _chunked_review_run_lane() {
     local vendor="" lane="" manifest="" results="" timeout_sec="" on_chunk="" input=""
     local allow=0
     local extra=()
+    CHUNKED_REVIEW_OUTCOME=""
+    CHUNKED_REVIEW_CONSUMPTION_STATUS=""
+    CHUNKED_REVIEW_VERIFY_JSON=""
     while (($# > 0)); do
+        case "$1" in
+            --vendor|--lane|--manifest|--results|--timeout|--on-chunk|--input)
+                if (($# < 2)); then
+                    echo "chunked_review_run_lane: $1 needs a value" >&2
+                    _chunked_review_coverage_failure
+                    return 1
+                fi
+                ;;
+        esac
         case "$1" in
             --vendor) vendor="${2:-}"; shift 2 ;;
             --lane) lane="${2:-}"; shift 2 ;;

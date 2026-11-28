@@ -324,29 +324,34 @@ def _fill(segments: list[bytes], names: list[str], values: dict[str, bytes]) -> 
     return b"".join(out)
 
 
-def _collapse(entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+# A list entry is (axis, raw path label, display suffix). Grouping uses the path alone: the suffix
+# (" (part 1/3)") contains a "/" that must never be read as a path separator.
+_Entry = tuple[str, str, str]
+
+
+def _collapse(entries: list[_Entry]) -> list[_Entry]:
     """Replace file paths by 'dir/ (N files)' for the top two directory levels."""
     counts: dict[tuple[str, str], int] = {}
-    for axis, path in entries:
+    for axis, path, _suffix in entries:
         key = (axis, "/".join(path.split("/")[:-1][:2]) or ".")
         counts[key] = counts.get(key, 0) + 1
-    return [(axis, f"{d}/ ({n} files)") for (axis, d), n in counts.items()]
+    return [(axis, f"{d}/ ({n} files)", "") for (axis, d), n in counts.items()]
 
 
-def _render_list(entries: list[tuple[str, str]], grid: bool) -> str:
+def _render_list(entries: list[_Entry], grid: bool) -> str:
     if not entries:
         return "(none)"
     if not grid:
-        return ", ".join(p for _, p in entries)
+        return ", ".join(p + x for _, p, x in entries)
     groups = []
     for axis in ("ref", "target"):
-        paths = [p for a, p in entries if a == axis]
+        paths = [p + x for a, p, x in entries if a == axis]
         if paths:
             groups.append(f"{axis}: " + ", ".join(paths))
     return "; ".join(groups)
 
 
-def _bounded_list(entries: list[tuple[str, str]], grid: bool) -> str:
+def _bounded_list(entries: list[_Entry], grid: bool) -> str:
     """The list text, collapsed when over the cap; exit 3 if still over. Never truncated."""
     text = _render_list(entries, grid)
     if len(text.encode()) <= _LIST_CAP:
@@ -427,7 +432,9 @@ def _choose_grid_bins(
             f"({len(big_t.data)} bytes) exceed the {budget}-byte unit budget",
         )
     best: tuple[tuple[int, int, int], list[list[Piece]], list[list[Piece]]] | None = None
-    for c_ref in range(rmax, budget - tmax + 1, _CR_STEP):
+    top = budget - tmax
+    # The endpoint is always tried: stepping from rmax can skip the one capacity that fits.
+    for c_ref in sorted({*range(rmax, top + 1, _CR_STEP), top}):
         ref_bins = _ffd(refs, c_ref)
         tgt_bins = _ffd(targets, budget - c_ref)
         key = (len(ref_bins) * len(tgt_bins), len(ref_bins), -c_ref)
@@ -529,18 +536,24 @@ def plan_chunks(
             return 0
         return max((len(whole[u.idx].data) for u in units if u.axis != split_axis), default=0)
 
+    # Upward fixed point from "nothing splits": outlines are reserved only for units the current
+    # budget would actually split. Reserving them for every multi-section .md up front would
+    # reject inputs where nothing needs splitting. The candidate set only grows (a smaller
+    # budget splits more), so this terminates, and the final split set is a subset of it.
     p_max = _worst_case_preamble(units, splittable, max_chunks, grid)
-    b0 = unit_budget_up - p_max(list(splittable))
-    if b0 <= 0:
-        raise ChunkError(
-            EXIT_TOO_LARGE,
-            "fixed_context_too_large",
-            f"fixed context plus worst-case preamble leaves no room under {budget}",
-        )
-    # The split set at the final budget is a subset of the set at b0 (budget only grows), so
-    # bounding outlines by that smaller set keeps P_max a true upper bound with no circularity.
-    candidates = [i for i in splittable if len(whole[i].data) > b0 - other_max()]
-    unit_budget = unit_budget_up - p_max(candidates)
+    candidates: list[int] = []
+    while True:
+        unit_budget = unit_budget_up - p_max(candidates)
+        if unit_budget <= 0:
+            raise ChunkError(
+                EXIT_TOO_LARGE,
+                "fixed_context_too_large",
+                f"fixed context plus worst-case preamble leaves no room under {budget}",
+            )
+        wanted = {i for i in splittable if len(whole[i].data) > unit_budget - other_max()}
+        if wanted <= set(candidates):
+            break
+        candidates = sorted(set(candidates) | wanted)
 
     pieces_by_axis: dict[str, list[Piece]] = {a: [] for a in axes}
     split_units: set[int] = set()
@@ -588,7 +601,7 @@ def _worst_case_preamble(
     inventory (a chunk's lists are subsets of it), by the 8,192 B list cap, and outlines by the
     units that could split. Returns a function of the candidate (possibly split) unit ids."""
     by_idx = {u.idx: u for u in units}
-    entries = [(u.axis, _label(u.path)) for u in units]
+    entries: list[_Entry] = [(u.axis, _label(u.path), "") for u in units]
     full = len(_render_list(entries, grid).encode())
     if full > _LIST_CAP:
         _bounded_list(entries, grid)  # exit 3 when even the collapsed inventory cannot fit
@@ -622,15 +635,15 @@ def _preamble_for(
     for p in pieces:
         parts_here.setdefault(p.unit, []).append(p.part)
         totals[p.unit] = p.parts
-    contains: list[tuple[str, str]] = []
+    contains: list[_Entry] = []
     for idx, parts in parts_here.items():
         suffix = ""
         if idx in split_units:
             nums = ",".join(str(x) for x in sorted(parts))
             word = "parts" if len(parts) > 1 else "part"
             suffix = f" ({word} {nums}/{totals[idx]})"
-        contains.append((by_idx[idx].axis, _label(by_idx[idx].path) + suffix))
-    others = [(u.axis, _label(u.path)) for u in units if u.idx not in parts_here]
+        contains.append((by_idx[idx].axis, _label(by_idx[idx].path), suffix))
+    others: list[_Entry] = [(u.axis, _label(u.path), "") for u in units if u.idx not in parts_here]
     outlines = "".join(_outline_block(by_idx[i]) for i in sorted(parts_here) if i in split_units)
     return _preamble_text(
         k, n, _bounded_list(contains, grid), _bounded_list(others, grid), outlines

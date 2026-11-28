@@ -1413,9 +1413,11 @@ then show as `missing`. `unconsumed` is never retried. The planner exits 3 for a
 pair or fixed context, and 4 over the chunk cap. It never truncates or samples.
 
 **Additions beyond the TD text, so a later reader can find them.**
-- `P_max` is found by one fixed-point step: outlines are first bounded by every markdown unit on
-  the split axis, the unit budget is computed, then outlines are re-bounded by the units that
-  budget would actually split. The budget only grows, so the bound stays an upper bound.
+- `P_max` is found by an upward fixed point from "nothing splits": the unit budget is computed
+  with outline space reserved only for the candidate set, the units that budget would split are
+  added, and this repeats until stable. Candidates only grow, so it terminates, and the final
+  split set is a subset of the candidates. Reserving outlines for every multi-section `.md` up
+  front would reject inputs where nothing needs splitting.
 - `verify-run` also fails on an `unknown` list: a record for a chunk id the manifest does not
   hold means the loop ran against a different plan. It also fails an `ok` record whose
   `consumption_status` is `not_consumed`, as a cross-check on the lane loop.

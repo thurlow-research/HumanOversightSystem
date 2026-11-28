@@ -1074,3 +1074,48 @@ def test_record_result_creates_the_results_file_0600(tmp_path, capsys):
     finally:
         os.umask(old)
     assert oct(results.stat().st_mode & 0o777) == "0o600"
+
+
+# ── second-review fixes: split budget, grid endpoint, collapse labels ─────────
+
+
+def test_many_small_multi_heading_docs_that_fit_unsplit_do_not_reserve_outline_space(
+    tmp_path, capsys
+):
+    heads = b"".join(f"## {'h' * 56} {i:02d}\n".encode() + b"body\n" for i in range(20))
+    refs = _write_units(tmp_path, "refs", {f"d{i:03d}.md": heads for i in range(200)})
+    tgts = _write_units(tmp_path, "tgts", {"t.md": b"t" * 3_000})
+    # outlines of all 200 docs would be ~250 KB: more than the whole budget
+    plan = _plan_grid(
+        tmp_path,
+        capsys,
+        refs,
+        tgts,
+        max_bytes=100_000,
+        extra=("--oversize", "split-md-h2", "--split-axis", "ref"),
+    )
+    assert plan.rc == 0, plan.err
+    assert all(u["whole"] for u in plan.manifest["units"])
+    assert len(plan.manifest["chunks"]) > 1
+    assert "Heading outline" not in plan.prompt(1).decode()
+
+
+def test_grid_tries_the_capacity_endpoint_that_stepping_would_skip():
+    # refs 3 x 30k need a 90k bin; with target cap fixed at 10k the endpoint cR = 90_000 is not
+    # on the 1,024 step grid from 30_000 (the nearest step below is 89_392).
+    refs, tgts = _pieces("r", [30_000] * 3), _pieces("t", [10_000])
+    ref_bins, tgt_bins = cl._choose_grid_bins(refs, tgts, 100_000)
+    assert (len(ref_bins), len(tgt_bins)) == (1, 1)
+
+
+def test_collapse_groups_on_the_raw_path_not_the_part_suffix():
+    entries = [
+        ("ref", "docs/guide/AGENTS.md", " (parts 1,2/5)"),
+        ("ref", "docs/guide/OTHER.md", ""),
+        ("target", "agents/a.md", ""),
+    ]
+    assert cl._collapse(entries) == [
+        ("ref", "docs/guide/ (2 files)", ""),
+        ("target", "agents/ (1 files)", ""),
+    ]
+    assert cl._render_list(entries[:1], False) == "docs/guide/AGENTS.md (parts 1,2/5)"
