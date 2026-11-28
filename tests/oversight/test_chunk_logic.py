@@ -1119,3 +1119,76 @@ def test_collapse_groups_on_the_raw_path_not_the_part_suffix():
         ("target", "agents/ (1 files)", ""),
     ]
     assert cl._render_list(entries[:1], False) == "docs/guide/AGENTS.md (parts 1,2/5)"
+
+
+# ── unit-test authority round 2: fixed point and collapse pins (#2014) ────────
+
+
+def _outline_heavy_md(extra_headings: int) -> bytes:
+    heads = b"".join(f"### {'h' * 60} {i:05d}\n".encode() for i in range(extra_headings))
+    return _md(12, 10_000) + heads
+
+
+@pytest.mark.parametrize("b_size", [7_750, 8_000])
+def test_split_reserves_the_outline_of_every_unit_that_splits_and_every_prompt_fits(
+    tmp_path, capsys, b_size
+):
+    # A is split and carries a ~18 KB outline; B sits near the point where the outline
+    # reserve decides whether B splits too. The reserve must be iterated until stable.
+    refs = _write_units(
+        tmp_path,
+        "refs",
+        {
+            "A.md": _md(12, 10_000).replace(b"## Section", b"## " + b"h" * 1_500 + b" S"),
+            "B.md": _md(10, b_size),
+        },
+    )
+    tgts = _write_units(tmp_path, "tgts", {"t.md": b"t" * 1_000})
+    plan = _plan_grid(
+        tmp_path,
+        capsys,
+        refs,
+        tgts,
+        max_bytes=100_000,
+        extra=("--oversize", "split-md-h2", "--split-axis", "ref"),
+    )
+    assert plan.rc == 0, plan.err
+    assert all(c["prompt_bytes"] <= 100_000 for c in plan.manifest["chunks"])
+    a = next(u for u in plan.manifest["units"] if u["path"].endswith("A.md"))
+    assert a["whole"] is False
+
+
+def test_outline_larger_than_the_unit_budget_exits_3_as_fixed_context_too_large(
+    tmp_path, capsys
+):
+    refs = _write_units(tmp_path, "refs", {"A.md": _outline_heavy_md(2_000)})
+    tgts = _write_units(tmp_path, "tgts", {"t.md": b"t" * 1_000})
+    plan = _plan_grid(
+        tmp_path,
+        capsys,
+        refs,
+        tgts,
+        max_bytes=100_000,
+        extra=("--oversize", "split-md-h2", "--split-axis", "ref"),
+    )
+    assert plan.rc == 3
+    assert "fixed_context_too_large" in plan.err
+    assert not plan.dir.exists()
+
+
+def test_collapse_does_not_read_the_part_suffix_slash_as_a_path_separator():
+    entries = [("ref", "c.md", " (part 1/3)"), ("ref", "d.md", " (part 2/3)")]
+    assert cl._collapse(entries) == [("ref", "./ (2 files)", "")]
+
+
+def test_record_result_refuses_a_non_regular_results_path_that_opens_fine(tmp_path, capsys):
+    # /dev/null opens O_WRONLY without error, so only the fstat regular-file check refuses it.
+    prompt = tmp_path / "p.prompt"
+    prompt.write_bytes(b"x")
+    rc, _, err = _main(
+        capsys,
+        *("record-result", "--results", "/dev/null", "--chunk-id", "chunk-001", "--lane", "agy"),
+        *("--vendor", "agy", "--outcome", "ok", "--detail", "ok", "--prompt-file", str(prompt)),
+    )
+    assert rc == 2
+    assert "not a regular file" in err
