@@ -1,0 +1,901 @@
+"""#2014 slice S1a — scripts/oversight/chunk_logic.py (the chunking primitive).
+
+Hermetic: synthetic inputs under tmp_path only, no vendor, no network. Pure planning is driven
+in-process through `chunk_logic.main` (exit codes are the contract, TD §4); one test drives the
+real script as a subprocess. Test names map to the lists in TD §10 and the architect's additions
+(AR-1..AR-8).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from scripts.oversight import chunk_logic as cl
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SCRIPT = _REPO_ROOT / "scripts" / "oversight" / "chunk_logic.py"
+NONCE = "0123456789abcdef"
+P = f"@@HOS_CHUNK_PREAMBLE_{NONCE}@@"
+B = f"@@HOS_CHUNK_BODY_{NONCE}@@"
+R = f"@@HOS_CHUNK_REF_{NONCE}@@"
+T = f"@@HOS_CHUNK_TARGET_{NONCE}@@"
+
+
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _main(capsys, *argv: str) -> tuple[int, str, str]:
+    try:
+        rc = cl.main(list(argv))
+    except SystemExit as exc:  # argparse usage errors
+        rc = int(exc.code)
+    cap = capsys.readouterr()
+    return rc, cap.out, cap.err
+
+
+def _pack_template(fixed: str = "", nonce: str = NONCE) -> bytes:
+    return (
+        f"HEAD\n{fixed}\n@@HOS_CHUNK_PREAMBLE_{nonce}@@## Diff\n```diff\n"
+        f"@@HOS_CHUNK_BODY_{nonce}@@\n```\nTAIL\n"
+    ).encode()
+
+
+def _grid_template(fixed: str = "") -> bytes:
+    return f"HEAD\n{fixed}\n{P}## Refs\n{R}\n## Targets\n{T}\nTAIL\n".encode()
+
+
+def _diff(files: list[tuple[str, int]]) -> bytes:
+    out = b""
+    for name, size in files:
+        out += (
+            f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n+".encode()
+            + b"x" * size
+            + b"\n"
+        )
+    return out
+
+
+class Planned:
+    def __init__(self, rc: int, out: str, err: str, out_dir: Path) -> None:
+        self.rc, self.out, self.err, self.dir = rc, out, err, out_dir
+
+    @property
+    def manifest(self) -> dict:
+        return json.loads((self.dir / "chunk-manifest.json").read_text())
+
+    def prompt(self, n: int) -> bytes:
+        return (self.dir / f"chunk-{n:03d}.prompt").read_bytes()
+
+
+def _plan_pack(
+    tmp_path: Path,
+    capsys,
+    diff: bytes,
+    *,
+    max_bytes: int = 180_000,
+    reserve: int = 0,
+    max_chunks: int = 6,
+    template: bytes | None = None,
+    nonce: str = NONCE,
+    out: str = "out",
+    extra: tuple[str, ...] = (),
+) -> Planned:
+    inp = tmp_path / "in"
+    inp.mkdir(exist_ok=True)
+    (inp / "t").write_bytes(template if template is not None else _pack_template())
+    (inp / "in.diff").write_bytes(diff)
+    rc, o, e = _main(
+        capsys,
+        "plan",
+        *("--mode", "pack", "--template", str(inp / "t"), "--marker-nonce", nonce),
+        *("--max-bytes", str(max_bytes), "--reserve-bytes", str(reserve)),
+        *("--max-chunks", str(max_chunks), "--out-dir", str(tmp_path / out), "--label", "t"),
+        *("--diff-file", str(inp / "in.diff")),
+        *extra,
+    )
+    return Planned(rc, o, e, tmp_path / out)
+
+
+def _write_units(tmp_path: Path, name: str, files: dict[str, bytes], order=None) -> Path:
+    base = tmp_path / f"{name}_files"
+    base.mkdir(exist_ok=True)
+    recs = []
+    for fname, data in files.items():
+        (base / fname).write_bytes(data)
+        recs.append({"path": str(base / fname), "header": f"=== FILE: {fname} ==="})
+    if order is not None:
+        recs = [recs[i] for i in order]
+    jsonl = tmp_path / f"{name}.jsonl"
+    jsonl.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    return jsonl
+
+
+def _plan_grid(
+    tmp_path: Path,
+    capsys,
+    refs: Path,
+    targets: Path,
+    *,
+    max_bytes: int = 180_000,
+    max_chunks: int = 32,
+    out: str = "out",
+    extra: tuple[str, ...] = (),
+    template: bytes | None = None,
+) -> Planned:
+    inp = tmp_path / "in"
+    inp.mkdir(exist_ok=True)
+    (inp / "gt").write_bytes(template if template is not None else _grid_template())
+    rc, o, e = _main(
+        capsys,
+        "plan",
+        *("--mode", "grid", "--template", str(inp / "gt"), "--marker-nonce", NONCE),
+        *("--max-bytes", str(max_bytes), "--max-chunks", str(max_chunks)),
+        *("--out-dir", str(tmp_path / out), "--label", "g"),
+        *("--ref-units", str(refs), "--target-units", str(targets)),
+        *extra,
+    )
+    return Planned(rc, o, e, tmp_path / out)
+
+
+def _record(capsys, results: Path, plan: Planned, cid: str, outcome: str, **kw) -> int:
+    prompt = kw.pop("prompt_file", plan.dir / f"{cid}.prompt")
+    rc, _, _ = _main(
+        capsys,
+        "record-result",
+        *("--results", str(results), "--chunk-id", cid, "--lane", kw.pop("lane", "agy")),
+        *("--vendor", "agy", "--outcome", outcome, "--detail", "d", "--prompt-file", str(prompt)),
+    )
+    return rc
+
+
+def _verify(capsys, plan: Planned, results: Path, *extra: str, lane: str = "agy"):
+    return _main(
+        capsys,
+        "verify-run",
+        *("--manifest", str(plan.dir / "chunk-manifest.json"), "--results", str(results)),
+        *("--lane", lane, *extra),
+    )
+
+
+# ── AR-1: the private panel_logic dependency is pinned ────────────────────────
+
+
+def test_panel_logic_private_names_still_exist():
+    """AR-1: a rename in panel_logic must break loudly here, not silently in a gate."""
+    from scripts.oversight.panel_logic import _file_name, _parse_sections, _split_lines
+
+    lines = _split_lines(b"pre\ndiff --git a/x.py b/x.py\n@@ -1 +1 @@\n+a\n")
+    preamble, sections = _parse_sections(lines)
+    assert preamble == b"pre\n"
+    assert [s["name"] for s in sections] == ["x.py"]
+    assert _file_name(b"diff --git a/x.py b/x.py\n") == "x.py"
+
+
+# ── pack mode ─────────────────────────────────────────────────────────────────
+
+
+def test_pack_400kb_diff_chunks_in_order_with_concat_proof(tmp_path, capsys):
+    files = [(f"f{i:02d}.txt", 10_000) for i in range(40)]
+    diff = _diff(files)
+    plan = _plan_pack(tmp_path, capsys, diff, reserve=1_000)
+    assert plan.rc == 0, plan.err
+    m = plan.manifest
+    assert len(m["chunks"]) >= 3
+    assert json.loads(plan.out)["n"] == len(m["chunks"])
+    for i, c in enumerate(m["chunks"], 1):
+        assert c["prompt_bytes"] <= 180_000 - 1_000
+        assert len(plan.prompt(i)) == c["prompt_bytes"]
+        assert _sha(plan.prompt(i)) == c["prompt_sha256"]
+    # every file in exactly one chunk, and order preserved
+    assert all(len(u["chunks"]) == 1 for u in m["units"])
+    flat = [p["path"] for c in m["chunks"] for p in c["units"]]
+    assert flat == [name for name, _ in files]
+    assert m["coverage"]["equals_input"] is True
+    assert m["coverage"]["concat_sha256"] == m["input_sha256"] == _sha(diff.rstrip(b"\n"))
+    # the from-scratch recomputation agrees
+    assert cl.verify_input_coverage(m, diff) == ""
+
+
+def test_pack_preamble_names_chunk_and_inventory(tmp_path, capsys):
+    plan = _plan_pack(tmp_path, capsys, _diff([(f"f{i}.txt", 90_000) for i in range(3)]))
+    assert plan.rc == 0
+    text = plan.prompt(2).decode()
+    assert "CHUNKED REVIEW: this is chunk 2 of 3 of ONE review. You see only this chunk." in text
+    assert "This chunk contains: f1.txt\n" in text
+    assert "NOT visible to you (reviewed in other chunks): f0.txt, f2.txt\n" in text
+    assert '"cross_chunk": true' in text
+    # the preamble sits where the marker was, directly before the section heading
+    assert text.index("CHUNKED REVIEW") < text.index("## Diff")
+
+
+def test_unit_over_budget_exits_3_and_names_it_and_writes_nothing(tmp_path, capsys):
+    plan = _plan_pack(tmp_path, capsys, _diff([("small.txt", 10), ("big.txt", 200_000)]))
+    assert plan.rc == 3
+    assert "unit_too_large" in plan.err and "big.txt" in plan.err and "200" in plan.err
+    assert not plan.dir.exists()  # atomic: a failed plan leaves no manifest or prompts
+
+
+def test_chunk_cap_exceeded_exits_4_and_names_required_n(tmp_path, capsys):
+    diff = _diff([(f"f{i:02d}.txt", 10_000) for i in range(40)])
+    plan = _plan_pack(tmp_path, capsys, diff, max_chunks=2)
+    assert plan.rc == 4
+    assert "chunk_cap_exceeded" in plan.err and "cap is 2" in plan.err
+    assert not plan.dir.exists()
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        f"x\n{B}\n".encode(),  # preamble marker missing
+        f"x\n{P}\n".encode(),  # body marker missing
+        f"{P}{P}{B}".encode(),  # duplicated preamble marker
+        f"fixed content quoting the body marker {B}\n{P}{B}\n".encode(),  # injected via fixed text
+    ],
+)
+def test_missing_or_duplicated_marker_exits_2(tmp_path, capsys, template):
+    plan = _plan_pack(tmp_path, capsys, _diff([("a.txt", 10)]), template=template)
+    assert plan.rc == 2
+    assert "chunk_plan_failed" in plan.err
+    assert not plan.dir.exists()
+
+
+def test_n1_has_empty_preamble_and_prompt_is_template_with_markers_removed(tmp_path, capsys):
+    diff = _diff([("a.txt", 100), ("b.txt", 100)])
+    template = _pack_template("fixed context")
+    plan = _plan_pack(tmp_path, capsys, diff, template=template)
+    assert plan.rc == 0
+    assert len(plan.manifest["chunks"]) == 1
+    expected = template.replace(P.encode(), b"").replace(B.encode(), diff.rstrip(b"\n"))
+    assert plan.prompt(1) == expected
+
+
+def test_n1_is_chosen_even_when_only_the_preamble_budget_would_not_fit(tmp_path, capsys):
+    """D7: the common path must not be pushed into n=2 by budget reserved for a preamble."""
+    diff = _diff([("a.txt", 50_000), ("b.txt", 50_000)])
+    template = _pack_template()
+    exact = len(template) - len(P) - len(B) + len(diff.rstrip(b"\n"))
+    plan = _plan_pack(tmp_path, capsys, diff, max_bytes=exact)
+    assert plan.rc == 0
+    assert len(plan.manifest["chunks"]) == 1
+    assert _plan_pack(tmp_path, capsys, diff, max_bytes=exact - 1, out="o2").rc == 0
+
+
+def test_trailing_newlines_do_not_change_canonical_input_ar5(tmp_path, capsys):
+    diff = _diff([("a.txt", 100)])
+    a = _plan_pack(tmp_path, capsys, diff, out="a")
+    b = _plan_pack(tmp_path, capsys, diff + b"\n\n", out="b")
+    assert a.manifest["input_sha256"] == b.manifest["input_sha256"]
+    assert a.prompt(1) == b.prompt(1)
+
+
+def test_input_without_diff_header_is_one_unit_ar5(tmp_path, capsys):
+    text = b"just a file body\nsecond line\n"
+    plan = _plan_pack(tmp_path, capsys, text)
+    assert plan.rc == 0
+    units = plan.manifest["units"]
+    assert [u["path"] for u in units] == ["<diff preamble>"]
+    big = _plan_pack(tmp_path, capsys, b"y" * 200_000, out="big")
+    assert big.rc == 3 and "<diff preamble>" in big.err
+
+
+def test_empty_diff_is_a_plan_failure(tmp_path, capsys):
+    assert _plan_pack(tmp_path, capsys, b"\n\n").rc == 2
+
+
+def test_same_input_gives_the_same_manifest(tmp_path, capsys):
+    diff = _diff([(f"f{i:02d}.txt", 10_000) for i in range(30)])
+    a = _plan_pack(tmp_path, capsys, diff, out="a")
+    b = _plan_pack(tmp_path, capsys, diff, out="b")
+    assert a.manifest == b.manifest
+    assert (a.dir / "chunk-manifest.json").read_bytes() == (
+        b.dir / "chunk-manifest.json"
+    ).read_bytes()
+
+
+def test_template_quoting_the_noncelss_marker_text_still_plans_ar4(tmp_path, capsys):
+    fixed = "docs quote @@HOS_CHUNK_PREAMBLE@@ and @@HOS_CHUNK_BODY@@ and @@HOS_CHUNK_REF@@"
+    plan = _plan_pack(tmp_path, capsys, _diff([("a.txt", 10)]), template=_pack_template(fixed))
+    assert plan.rc == 0
+
+
+def test_marker_nonce_mismatch_exits_2_ar4(tmp_path, capsys):
+    plan = _plan_pack(tmp_path, capsys, _diff([("a.txt", 10)]), nonce="fedcba9876543210")
+    assert plan.rc == 2
+
+
+def test_markers_subcommand_emits_fresh_nonce_and_accepts_a_fixed_one(capsys):
+    rc, out, _ = _main(capsys, "markers", "--mode", "grid")
+    first = json.loads(out)
+    assert rc == 0 and len(first["nonce"]) == 16
+    assert first["ref"] == f"@@HOS_CHUNK_REF_{first['nonce']}@@" and "body" not in first
+    _, out2, _ = _main(capsys, "markers", "--mode", "grid")
+    assert json.loads(out2)["nonce"] != first["nonce"]
+    _, out3, _ = _main(capsys, "markers", "--mode", "pack", "--nonce", NONCE)
+    assert json.loads(out3)["body"] == B
+    assert _main(capsys, "markers", "--mode", "pack", "--nonce", "NOT-HEX")[0] == 2
+
+
+def test_non_empty_out_dir_exits_2_but_an_empty_one_is_fine(tmp_path, capsys):
+    (tmp_path / "out").mkdir()
+    assert _plan_pack(tmp_path, capsys, _diff([("a.txt", 10)])).rc == 0
+    again = _plan_pack(tmp_path, capsys, _diff([("a.txt", 10)]))
+    assert again.rc == 2 and "must not exist or must be empty" in again.err
+
+
+def test_units_mode_sorts_by_path_whatever_the_input_order(tmp_path, capsys):
+    files = {f"u{i}.txt": bytes([65 + i]) * 3_000 for i in range(5)}
+    template = _pack_template()
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "t").write_bytes(template)
+    manifests = []
+    for name, order in (("a", [0, 1, 2, 3, 4]), ("b", [4, 2, 0, 3, 1])):
+        units = _write_units(tmp_path, "u", files, order)
+        rc, _, err = _main(
+            capsys,
+            *("plan", "--mode", "pack", "--template", str(tmp_path / "in" / "t")),
+            *("--marker-nonce", NONCE, "--max-bytes", "9000", "--max-chunks", "6"),
+            *("--out-dir", str(tmp_path / name), "--label", "u", "--units", str(units)),
+        )
+        assert rc == 0, err
+        manifests.append(json.loads((tmp_path / name / "chunk-manifest.json").read_text()))
+    assert manifests[0] == manifests[1]
+    paths = [u["path"] for u in manifests[0]["units"]]
+    assert paths == sorted(paths)
+    # header line, then content, each unit on its own line
+    first = (tmp_path / "a" / "chunk-001.prompt").read_text()
+    assert "=== FILE: u0.txt ===\nAAAA" in first
+
+
+def test_p_max_with_40_units_and_32_chunks_is_within_the_inventory_bound_ar7():
+    units = [cl.Unit(i, f"dir/file_{i:02d}.md", "body", "", b"x", True) for i in range(40)]
+    p_max = cl._worst_case_preamble(units, {}, 32, False)([])
+    assert p_max <= 8192
+
+
+def _tree_units(tmp_path: Path, rels: list[str], size: int) -> Path:
+    """Unit paths are relative to tmp_path (the caller chdirs there), so directories group."""
+    recs = []
+    for rel in rels:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"c" * size)
+        recs.append({"path": rel, "header": ""})
+    units = tmp_path / "units.jsonl"
+    units.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    return units
+
+
+def _plan_units(tmp_path: Path, capsys, units: Path, max_bytes: int):
+    (tmp_path / "t").write_bytes(_pack_template())
+    return _main(
+        capsys,
+        *("plan", "--mode", "pack", "--template", str(tmp_path / "t"), "--marker-nonce", NONCE),
+        *("--max-bytes", str(max_bytes), "--max-chunks", "32", "--out-dir", str(tmp_path / "o")),
+        *("--label", "c", "--units", str(units)),
+    )
+
+
+def test_inventory_over_the_list_cap_collapses_to_directories(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rels = [f"tree/d{d}/s{s}/{'n' * 60}_{d}_{s}.txt" for d in range(5) for s in range(40)]
+    rc, _, err = _plan_units(tmp_path, capsys, _tree_units(tmp_path, rels, 400), 60_000)
+    assert rc == 0, err
+    m = json.loads((tmp_path / "o" / "chunk-manifest.json").read_text())
+    assert len(m["chunks"]) > 1
+    for i, c in enumerate(m["chunks"], 1):
+        text = (tmp_path / "o" / f"chunk-{i:03d}.prompt").read_text()
+        assert c["prompt_bytes"] <= 60_000
+        for line in text.splitlines():
+            if line.startswith(("This chunk contains: ", "Also in this review")):
+                assert len(line.split(": ", 1)[1].encode()) <= 8192
+    first = (tmp_path / "o" / "chunk-001.prompt").read_text()
+    assert "tree/d" in first and " files)" in first
+
+
+def test_inventory_still_too_large_after_collapse_exits_3(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rels = [f"directory_{i:04d}/x/f.txt" for i in range(700)]
+    rc, _, err = _plan_units(tmp_path, capsys, _tree_units(tmp_path, rels, 20), 9_000)
+    assert rc == 3 and "fixed_context_too_large" in err
+    assert not (tmp_path / "o").exists()
+
+
+def test_fixed_context_over_budget_exits_3(tmp_path, capsys):
+    plan = _plan_pack(
+        tmp_path,
+        capsys,
+        _diff([("a.txt", 5_000)]),
+        max_bytes=2_000,
+        template=_pack_template("z" * 3_000),
+    )
+    assert plan.rc == 3 and "fixed_context_too_large" in plan.err
+
+
+# ── env cap rules (#1718 D3) ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("raw", ["9", "abc", "0", "-1", "3.5", "99999999999999999999"])
+def test_resolve_max_chunks_ignores_raising_or_malformed_values_with_a_warning(raw):
+    value, warning = cl.resolve_max_chunks(6, raw)
+    assert value == 6 and "ignoring" in warning
+
+
+@pytest.mark.parametrize("raw", [None, ""])
+def test_resolve_max_chunks_default_is_silent(raw):
+    assert cl.resolve_max_chunks(6, raw) == (6, "")
+
+
+def test_resolve_max_chunks_honours_lowering():
+    assert cl.resolve_max_chunks(6, "3") == (3, "")
+    assert cl.resolve_max_chunks(6, "6") == (6, "")
+
+
+def test_cli_override_raising_warns_and_lowering_takes_effect(tmp_path, capsys):
+    diff = _diff([(f"f{i:02d}.txt", 10_000) for i in range(40)])
+    raised = _plan_pack(tmp_path, capsys, diff, extra=("--max-chunks-override", "50"), out="r")
+    assert raised.rc == 0 and "ignoring max-chunks override" in raised.err
+    assert raised.manifest["max_chunks"] == 6
+    lowered = _plan_pack(tmp_path, capsys, diff, extra=("--max-chunks-override", "2"), out="l")
+    assert lowered.rc == 4
+
+
+# ── grid mode ─────────────────────────────────────────────────────────────────
+
+
+def _pair_coverage(manifest: dict) -> dict[tuple[str, str], int]:
+    seen: dict[tuple[str, str], int] = {}
+    for c in manifest["chunks"]:
+        refs = [p["path"] for p in c["units"] if p["axis"] == "ref"]
+        tgts = [p["path"] for p in c["units"] if p["axis"] == "target"]
+        for r in refs:
+            for t in tgts:
+                seen[(r, t)] = seen.get((r, t), 0) + 1
+    return seen
+
+
+def test_grid_covers_every_pair_exactly_once(tmp_path, capsys):
+    refs = _write_units(tmp_path, "refs", {f"r{i}.md": b"r" * 40_000 for i in range(4)})
+    tgts = _write_units(tmp_path, "tgts", {f"t{i}.md": b"t" * 40_000 for i in range(6)})
+    plan = _plan_grid(tmp_path, capsys, refs, tgts)
+    assert plan.rc == 0, plan.err
+    m = plan.manifest
+    assert len(m["chunks"]) > 1
+    seen = _pair_coverage(m)
+    assert len(seen) == 4 * 6 and set(seen.values()) == {1}
+    assert m["coverage"] == {"pairs": 24, "pairs_covered": 24, "each_pair_once": True}
+    for c in m["chunks"]:
+        assert c["prompt_bytes"] <= 180_000
+
+
+def test_grid_preamble_groups_the_inventory_by_axis(tmp_path, capsys):
+    refs = _write_units(tmp_path, "refs", {"r0.md": b"r" * 70_000, "r1.md": b"r" * 70_000})
+    tgts = _write_units(tmp_path, "tgts", {"t0.md": b"t" * 70_000})
+    plan = _plan_grid(tmp_path, capsys, refs, tgts)
+    assert plan.rc == 0
+    text = plan.prompt(1).decode()
+    assert "This chunk contains: ref: " in text and "; target: " in text
+    assert "NOT visible to you (reviewed in other chunks): ref: " in text
+
+
+def test_grid_infeasible_pair_exits_3_naming_both_units(tmp_path, capsys):
+    refs = _write_units(tmp_path, "refs", {"huge_ref.md": b"r" * 100_000})
+    tgts = _write_units(tmp_path, "tgts", {"huge_target.py": b"t" * 90_000})
+    plan = _plan_grid(tmp_path, capsys, refs, tgts)
+    assert plan.rc == 3
+    assert "unit_pair_too_large" in plan.err
+    assert "huge_ref.md" in plan.err and "huge_target.py" in plan.err
+    assert not plan.dir.exists()
+
+
+def test_grid_is_deterministic_and_independent_of_input_order_ar3(tmp_path, capsys):
+    ref_files = {f"r{i}.md": bytes([97 + i]) * (20_000 + 3_000 * i) for i in range(5)}
+    tgt_files = {f"t{i}.md": bytes([65 + i]) * (15_000 + 7_000 * i) for i in range(7)}
+    manifests = []
+    for name, ro, to in (("a", None, None), ("b", [4, 1, 3, 0, 2], [6, 5, 4, 3, 2, 1, 0])):
+        refs = _write_units(tmp_path, "refs", ref_files, ro)
+        tgts = _write_units(tmp_path, "tgts", tgt_files, to)
+        plan = _plan_grid(tmp_path, capsys, refs, tgts, out=name)
+        assert plan.rc == 0, plan.err
+        manifests.append(plan.manifest)
+    assert manifests[0] == manifests[1]
+
+
+def _pieces(axis: str, sizes: list[int]) -> list[cl.Piece]:
+    return [cl.Piece(i, f"{axis}{i}", axis, 1, 1, b"x" * s) for i, s in enumerate(sizes)]
+
+
+def test_grid_prefers_the_larger_reference_capacity_on_a_tie_ar3():
+    # n = 2 for every cR in 10_000..~50_000. A small cR leaves the targets 70k+ (45k+25k share a
+    # bin); the largest cR that still gives n = 2 leaves them 50k (the 45k piece sits alone).
+    refs, tgts = _pieces("r", [10_000]), _pieces("t", [45_000, 25_000, 25_000])
+    ref_bins, tgt_bins = cl._choose_grid_bins(refs, tgts, 100_000)
+    assert len(ref_bins) * len(tgt_bins) == 2
+    big = next(b for b in tgt_bins if any(len(p.data) == 45_000 for p in b))
+    assert len(big) == 1
+
+
+def test_grid_prefers_fewer_reference_bins_when_the_total_ties_ar3():
+    # cR < 60k: 2 ref bins x 1 target bin; cR >= 60k: 1 ref bin x 2 target bins. Same n.
+    refs, tgts = _pieces("r", [30_000, 30_000]), _pieces("t", [30_000, 30_000])
+    ref_bins, tgt_bins = cl._choose_grid_bins(refs, tgts, 100_000)
+    assert len(ref_bins) * len(tgt_bins) == 2
+    assert (len(ref_bins), len(tgt_bins)) == (1, 2)
+
+
+# ── split-md-h2 ───────────────────────────────────────────────────────────────
+
+_MD_FENCED = (
+    b"# Title\n\nintro\n\n## A\ntext\n```\n## not a cut\n```\n## B\nmore\n    ```\n## still fenced\n"
+    b"    ```\n## C\nend"
+)
+
+
+def test_split_md_h2_recombines_byte_exact_and_ignores_fenced_headings():
+    parts = cl.split_md_h2(_MD_FENCED)
+    assert b"".join(parts) == _MD_FENCED
+    assert [p.split(b"\n", 1)[0] for p in parts] == [b"# Title", b"## A", b"## B", b"## C"]
+    assert b"## not a cut" in parts[1] and b"## still fenced" in parts[2]
+
+
+def test_split_md_h2_starting_on_a_heading_has_no_empty_first_part():
+    parts = cl.split_md_h2(b"## A\nx\n## B\ny\n")
+    assert parts == [b"## A\nx\n", b"## B\ny\n"]
+    assert cl.split_md_h2(b"no headings\n") == [b"no headings\n"]
+
+
+def test_heading_outline_skips_fenced_lines():
+    outline = cl.heading_outline(_MD_FENCED)
+    assert outline.splitlines() == ["# Title", "## A", "## B", "## C"]
+
+
+def _md(sections: int, size: int) -> bytes:
+    return b"# Doc\n" + b"".join(
+        f"## Section {i}\n".encode() + b"s" * size + b"\n" for i in range(sections)
+    )
+
+
+def _split_case(tmp_path, capsys, md: bytes, name: str) -> Planned:
+    refs = _write_units(tmp_path, f"refs_{name}", {"AGENTS.md": md, "other.md": b"o" * 30_000})
+    tgts = _write_units(tmp_path, f"tgts_{name}", {"t.md": b"t" * 30_000})
+    return _plan_grid(
+        tmp_path,
+        capsys,
+        refs,
+        tgts,
+        max_bytes=100_000,
+        out=name,
+        extra=("--oversize", "split-md-h2", "--split-axis", "ref"),
+    )
+
+
+def test_split_fires_only_when_the_unit_exceeds_budget_minus_largest_other_unit(tmp_path, capsys):
+    kept = _split_case(tmp_path, capsys, _md(3, 20_000), "kept")  # 60 KB <= B - tmax
+    assert kept.rc == 0, kept.err
+    agents = next(u for u in kept.manifest["units"] if u["path"].endswith("AGENTS.md"))
+    assert agents["whole"] is True and agents["parts"] == 1
+    assert "Heading outline" not in kept.prompt(1).decode()
+
+    split = _split_case(tmp_path, capsys, _md(4, 20_000), "split")  # 80 KB > B - tmax
+    assert split.rc == 0, split.err
+    agents = next(u for u in split.manifest["units"] if u["path"].endswith("AGENTS.md"))
+    assert agents["whole"] is False and agents["parts"] == 5
+    assert len(agents["chunks"]) >= 2
+    seen = _pair_coverage(split.manifest)
+    ref_pieces = {
+        (p["path"], p["part"])
+        for c in split.manifest["chunks"]
+        for p in c["units"]
+        if p["axis"] == "ref"
+    }
+    tgt = next(u["path"] for u in split.manifest["units"] if u["axis"] == "target")
+    assert all(seen[((path, part)[0], tgt)] >= 1 for path, part in ref_pieces)
+
+
+def test_split_chunks_carry_part_labels_and_the_heading_outline(tmp_path, capsys):
+    split = _split_case(tmp_path, capsys, _md(4, 20_000), "outline")
+    assert split.rc == 0
+    texts = [split.prompt(i + 1).decode() for i in range(len(split.manifest["chunks"]))]
+    holders = [t for t in texts if "AGENTS.md (part" in t or "AGENTS.md (parts" in t]
+    assert holders and all("Heading outline of" in t and "## Section 3" in t for t in holders)
+    assert any("(part 1/5)" in t or "(parts 1" in t for t in texts)
+
+
+def test_split_part_still_over_capacity_exits_3(tmp_path, capsys):
+    refs = _write_units(tmp_path, "refs", {"BIG.md": _md(1, 150_000)})
+    tgts = _write_units(tmp_path, "tgts", {"t.md": b"t" * 10_000})
+    plan = _plan_grid(
+        tmp_path,
+        capsys,
+        refs,
+        tgts,
+        max_bytes=100_000,
+        extra=("--oversize", "split-md-h2", "--split-axis", "ref"),
+    )
+    assert plan.rc == 3 and "unit_pair_too_large" in plan.err and "BIG.md" in plan.err
+
+
+def test_pack_split_part_over_capacity_names_the_part(tmp_path, capsys):
+    md = tmp_path / "BIG.md"
+    md.write_bytes(_md(1, 150_000))
+    units = tmp_path / "u.jsonl"
+    units.write_text(json.dumps({"path": str(md), "header": "h"}) + "\n")
+    (tmp_path / "t").write_bytes(_pack_template())
+    rc, _, err = _main(
+        capsys,
+        *("plan", "--mode", "pack", "--template", str(tmp_path / "t"), "--marker-nonce", NONCE),
+        *("--max-bytes", "100000", "--max-chunks", "6", "--out-dir", str(tmp_path / "o")),
+        *("--label", "x", "--units", str(units), "--oversize", "split-md-h2"),
+    )
+    assert rc == 3 and "unit_too_large" in err and "part 2/2" in err and "BIG.md" in err
+
+
+def test_oversize_without_split_flag_never_splits(tmp_path, capsys):
+    refs = _write_units(tmp_path, "refs", {"AGENTS.md": _md(4, 20_000), "o.md": b"o" * 30_000})
+    tgts = _write_units(tmp_path, "tgts", {"t.md": b"t" * 30_000})
+    plan = _plan_grid(tmp_path, capsys, refs, tgts, max_bytes=100_000)
+    assert plan.rc == 3 and "unit_pair_too_large" in plan.err
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ("--oversize", "split-md-h2"),  # grid needs an axis
+        ("--split-axis", "ref"),  # axis without the mode
+    ],
+)
+def test_split_flag_misuse_exits_2(tmp_path, capsys, extra):
+    refs = _write_units(tmp_path, "refs", {"a.md": b"a"})
+    tgts = _write_units(tmp_path, "tgts", {"b.md": b"b"})
+    assert _plan_grid(tmp_path, capsys, refs, tgts, extra=extra).rc == 2
+
+
+def test_mode_and_input_flag_mismatches_exit_2(tmp_path, capsys):
+    refs = _write_units(tmp_path, "refs", {"a.md": b"a"})
+    (tmp_path / "t").write_bytes(_pack_template())
+    rc, _, _ = _main(
+        capsys,
+        *("plan", "--mode", "pack", "--template", str(tmp_path / "t"), "--marker-nonce", NONCE),
+        *("--max-bytes", "9999", "--max-chunks", "2", "--out-dir", str(tmp_path / "o")),
+        *("--label", "x", "--ref-units", str(refs)),
+    )
+    assert rc == 2
+
+
+# ── record-result (AR-8) ──────────────────────────────────────────────────────
+
+
+def test_record_result_hashes_the_file_and_ignores_any_hash_on_argv(tmp_path, capsys):
+    prompt = tmp_path / "chunk-001.prompt"
+    prompt.write_bytes(b"planned bytes")
+    results = tmp_path / "results.jsonl"
+    rc, _, _ = _main(
+        capsys,
+        *("record-result", "--results", str(results), "--chunk-id", "chunk-001"),
+        *("--lane", "agy", "--vendor", "agy", "--outcome", "ok", "--detail", "ok"),
+        *("--prompt-file", str(prompt), "--consumption-status", "verified"),
+        *("--prompt-sha256", "deadbeef"),
+    )
+    assert rc == 0
+    rec = json.loads(results.read_text())
+    assert rec["prompt_sha256"] == _sha(b"planned bytes") and rec["prompt_bytes"] == 13
+    assert rec["consumption_status"] == "verified" and rec["outcome"] == "ok"
+
+
+def test_record_result_rejects_an_unknown_outcome_or_missing_file(tmp_path, capsys):
+    prompt = tmp_path / "p"
+    prompt.write_bytes(b"x")
+    base = ("record-result", "--results", str(tmp_path / "r"), "--chunk-id", "c", "--lane", "agy")
+    base += ("--vendor", "agy", "--detail", "d")
+    assert _main(capsys, *base, "--outcome", "great", "--prompt-file", str(prompt))[0] == 2
+    assert _main(capsys, *base, "--outcome", "ok", "--prompt-file", str(tmp_path / "nope"))[0] == 2
+    assert not (tmp_path / "r").exists()
+
+
+def test_record_result_appends_one_line_per_call(tmp_path, capsys):
+    plan = _plan_pack(tmp_path, capsys, _diff([(f"f{i}.txt", 90_000) for i in range(3)]))
+    results = tmp_path / "res.jsonl"
+    for cid in ("chunk-001", "chunk-002"):
+        assert _record(capsys, results, plan, cid, "ok") == 0
+    assert len(results.read_text().splitlines()) == 2
+
+
+# ── verify-run ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def run3(tmp_path, capsys):
+    plan = _plan_pack(tmp_path, capsys, _diff([(f"f{i}.txt", 90_000) for i in range(3)]))
+    assert plan.rc == 0 and len(plan.manifest["chunks"]) == 3
+    return plan, tmp_path / "results.jsonl"
+
+
+def _all_ok(capsys, plan, results, skip=()):
+    for cid in ("chunk-001", "chunk-002", "chunk-003"):
+        if cid not in skip:
+            assert _record(capsys, results, plan, cid, "ok") == 0
+
+
+def test_verify_run_all_ok_exits_0(run3, capsys):
+    plan, results = run3
+    _all_ok(capsys, plan, results)
+    rc, out, _ = _verify(capsys, plan, results)
+    assert rc == 0 and out == ""
+
+
+def test_verify_run_missing_chunk_exits_1(run3, capsys):
+    plan, results = run3
+    _all_ok(capsys, plan, results, skip=("chunk-003",))
+    rc, out, _ = _verify(capsys, plan, results)
+    assert rc == 1 and json.loads(out)["missing"] == ["chunk-003"]
+
+
+def test_verify_run_without_any_results_file_content_exits_1(run3, capsys):
+    plan, results = run3
+    results.write_text("")
+    rc, out, _ = _verify(capsys, plan, results)
+    assert rc == 1 and len(json.loads(out)["missing"]) == 3
+
+
+def test_verify_run_duplicate_record_exits_1_even_when_both_ok(run3, capsys):
+    plan, results = run3
+    _all_ok(capsys, plan, results)
+    assert _record(capsys, results, plan, "chunk-002", "ok") == 0
+    rc, out, _ = _verify(capsys, plan, results)
+    assert rc == 1 and json.loads(out)["duplicate"] == ["chunk-002"]
+
+
+@pytest.mark.parametrize("outcome", ["refused", "failed", "unconsumed", "consumption_check_failed"])
+def test_verify_run_bad_outcome_exits_1(run3, capsys, outcome):
+    plan, results = run3
+    _all_ok(capsys, plan, results, skip=("chunk-002",))
+    assert _record(capsys, results, plan, "chunk-002", outcome) == 0
+    rc, out, _ = _verify(capsys, plan, results, "--allow-unparseable")
+    assert rc == 1
+    assert json.loads(out)["failed"] == [{"id": "chunk-002", "outcome": outcome, "detail": "d"}]
+
+
+def test_verify_run_sha_mismatch_exits_1(run3, capsys, tmp_path):
+    plan, results = run3
+    _all_ok(capsys, plan, results, skip=("chunk-001",))
+    other = tmp_path / "other.prompt"
+    other.write_bytes(plan.prompt(1) + b"!")  # e.g. a retry that overwrote the planned file
+    assert _record(capsys, results, plan, "chunk-001", "ok", prompt_file=other) == 0
+    rc, out, _ = _verify(capsys, plan, results)
+    assert rc == 1 and json.loads(out)["sha_mismatch"] == ["chunk-001"]
+
+
+def test_verify_run_unparseable_needs_the_flag(run3, capsys):
+    plan, results = run3
+    _all_ok(capsys, plan, results, skip=("chunk-002",))
+    assert _record(capsys, results, plan, "chunk-002", "unparseable") == 0
+    assert _verify(capsys, plan, results)[0] == 1
+    assert _verify(capsys, plan, results, "--allow-unparseable")[0] == 0
+
+
+def test_verify_run_only_reads_the_named_lane_and_flags_unknown_chunks(run3, capsys):
+    plan, results = run3
+    _all_ok(capsys, plan, results)
+    assert _record(capsys, results, plan, "chunk-001", "failed", lane="codex") == 0
+    assert _verify(capsys, plan, results)[0] == 0
+    assert _verify(capsys, plan, results, lane="codex")[0] == 1
+    stray = plan.dir / "chunk-001.prompt"
+    assert _record(capsys, results, plan, "chunk-099", "ok", prompt_file=stray) == 0
+    rc, out, _ = _verify(capsys, plan, results)
+    assert rc == 1 and json.loads(out)["unknown"] == ["chunk-099"]
+
+
+def test_verify_run_input_recomputes_the_coverage_proof(run3, capsys, tmp_path):
+    plan, results = run3
+    _all_ok(capsys, plan, results)
+    diff = _diff([(f"f{i}.txt", 90_000) for i in range(3)])
+    good = tmp_path / "good.diff"
+    good.write_bytes(diff + b"\n")
+    assert _verify(capsys, plan, results, "--input", str(good))[0] == 0
+    bad = tmp_path / "bad.diff"
+    bad.write_bytes(diff.replace(b"xxx", b"xxy", 1))
+    rc, out, _ = _verify(capsys, plan, results, "--input", str(bad))
+    assert rc == 1 and "input_sha256" in json.loads(out)["coverage"]
+
+
+def test_verify_input_coverage_catches_a_tampered_manifest(tmp_path, capsys):
+    diff = _diff([(f"f{i}.txt", 90_000) for i in range(3)])
+    plan = _plan_pack(tmp_path, capsys, diff)
+    m = plan.manifest
+    m["chunks"][0], m["chunks"][1] = m["chunks"][1], m["chunks"][0]
+    assert "in order" in cl.verify_input_coverage(m, diff)
+    m2 = plan.manifest
+    m2["chunks"][2]["units"] = []
+    assert cl.verify_input_coverage(m2, diff) != ""
+    grid = plan.manifest
+    grid["input_kind"] = "grid"
+    assert "only defined for diff" in cl.verify_input_coverage(grid, diff)
+
+
+def test_verify_run_crash_exits_2_never_0(tmp_path, capsys):
+    (tmp_path / "m.json").write_text("{not json")
+    (tmp_path / "r").write_text("")
+    rc, _, err = _main(
+        capsys,
+        *("verify-run", "--manifest", str(tmp_path / "m.json"), "--results", str(tmp_path / "r")),
+        *("--lane", "agy"),
+    )
+    assert rc == 2 and "chunk_plan_failed" in err
+    (tmp_path / "m2.json").write_text('{"schema": "wrong"}')
+    rc, _, _ = _main(
+        capsys,
+        *("verify-run", "--manifest", str(tmp_path / "m2.json"), "--results", str(tmp_path / "r")),
+        *("--lane", "agy"),
+    )
+    assert rc == 2
+
+
+def test_verify_run_corrupt_results_line_exits_2(run3, capsys):
+    plan, results = run3
+    results.write_text("not json\n")
+    assert _verify(capsys, plan, results)[0] == 2
+
+
+def test_list_chunks_prints_ids_and_planned_prompt_paths(run3, capsys):
+    plan, _ = run3
+    rc, out, _ = _main(capsys, "list-chunks", "--manifest", str(plan.dir / "chunk-manifest.json"))
+    assert rc == 0
+    rows = [line.split("\t") for line in out.splitlines()]
+    assert [r[0] for r in rows] == ["chunk-001", "chunk-002", "chunk-003"]
+    assert all(Path(r[1]).read_bytes() == plan.prompt(i + 1) for i, r in enumerate(rows))
+
+
+def test_list_chunks_rejects_an_unsafe_prompt_name(run3, capsys):
+    plan, _ = run3
+    m = plan.manifest
+    m["chunks"][0]["prompt"] = "../../etc/passwd"
+    path = plan.dir / "chunk-manifest.json"
+    path.write_text(json.dumps(m))
+    assert _main(capsys, "list-chunks", "--manifest", str(path))[0] == 2
+
+
+# ── the real script, as a subprocess ──────────────────────────────────────────
+
+
+def test_cli_subprocess_plan_then_verify_roundtrip(tmp_path):
+    (tmp_path / "t").write_bytes(_pack_template())
+    (tmp_path / "d").write_bytes(_diff([(f"f{i}.txt", 90_000) for i in range(3)]))
+    plan = subprocess.run(
+        [sys.executable, str(_SCRIPT), "plan", "--mode", "pack"]
+        + ["--template", str(tmp_path / "t"), "--marker-nonce", NONCE, "--max-bytes", "180000"]
+        + ["--max-chunks", "6", "--out-dir", str(tmp_path / "o"), "--label", "s"]
+        + ["--diff-file", str(tmp_path / "d")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert plan.returncode == 0, plan.stderr
+    assert json.loads(plan.stdout)["n"] == 3
+    verify = subprocess.run(
+        [sys.executable, str(_SCRIPT), "verify-run", "--lane", "agy"]
+        + ["--manifest", str(tmp_path / "o" / "chunk-manifest.json")]
+        + ["--results", str(tmp_path / "none.jsonl")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert verify.returncode == 2  # unreadable results are a crash, never a pass
+    over = subprocess.run(
+        [sys.executable, str(_SCRIPT), "plan", "--mode", "pack"]
+        + ["--template", str(tmp_path / "t"), "--marker-nonce", NONCE, "--max-bytes", "180000"]
+        + ["--max-chunks", "1", "--out-dir", str(tmp_path / "o2"), "--label", "s"]
+        + ["--diff-file", str(tmp_path / "d")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert over.returncode == 4 and not (tmp_path / "o2").exists()
