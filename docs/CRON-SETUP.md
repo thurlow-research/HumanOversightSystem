@@ -270,18 +270,21 @@ Values are read literally (no `$HOME`/`~` expansion); use absolute paths.
 
 ```ini
 # <project>_<key>=<value>   — keys: config_dir, worker_root, overseer_root, target_release, max_seconds,
-#                           overseer_branch_reap (off | dry-run | on; default dry-run)
+#                           overseer_branch_reap (off | dry-run | on; default dry-run),
+#                           worker_branch_reap (off | dry-run | on; default on)
 hos_config_dir=/path/to/<project>/.config/hos
 hos_worker_root=/path/to/<project>/Worker
 hos_overseer_root=/path/to/<project>/Overseer
 hos_target_release=v0.4.2
 hos_overseer_branch_reap=dry-run
+hos_worker_branch_reap=on
 
 cps_config_dir=/path/to/<other-project>/.config/hos
 cps_worker_root=/path/to/<other-project>/Worker
 cps_overseer_root=/path/to/<other-project>/Overseer
 cps_target_release=v1.0.0
 cps_overseer_branch_reap=off
+cps_worker_branch_reap=off
 ```
 
 Use real absolute paths — this file is not shell-sourced, so `$HOME` is not
@@ -347,14 +350,16 @@ Compare the `REAPED` lines with the dry run's `WOULD-REAP` set, then
 `projects.conf`. The first audited deleting run is the next scheduled overseer cycle that
 reaches the reap; verify it from its `cycle-branch-reap` / `cycle-branch-reap-summary` events.
 
-Related audit events (role `overseer`):
+Related audit events (role `overseer` or `worker`; the worker's are described under
+[Worker branch hygiene](#worker-branch-hygiene-worker_branch_reap)):
 
 | Event | When |
 |---|---|
 | `cycle-branch-reap-dry-run` | Once per dry run: `would_reap`, `would_local`, `would_remote`, `kept`, `aborted`, `items` (capped at 500 chars), `shallow` (`1`: the preview is unreliable). |
 | `cycle-branch-reap-summary` | Once per `on` run: `mode`, `reaped_local`, `reaped_remote`, `kept`, `failed`, `aborted`, `shallow`, `rc` (`-` for a value that was not reported). |
-| `cycle-branch-reap-aborted` | A run aborted or failed (any mode; also role `worker` for `reap-landed`): `mode`, `rc`, `reason` (`shallow-clone`, `git-error`, `listing-failed`, `timeout`, `no-summary` or `rc-<n>`). A WARN is also logged. |
+| `cycle-branch-reap-aborted` | A run aborted or failed (any mode; also role `worker`): `mode`, `rc`, `reason` (`shallow-clone`, `git-error`, `listing-failed`, `timeout`, `no-summary` or `rc-<n>`). A WARN is also logged. The worker's `reap-landed` abort adds `cmd=reap-landed` (always `mode=on`); `reap-orphans` aborts carry no `cmd`. |
 | `cycle-branch-reap-shallow-escalated` | A shallow-clone escalation was attempted: `result` is `filed`, `existing` (an open issue with the exact title was found), `file-failed`, `query-failed` or `no-slug` (nothing is marked, so the next reap retries). |
+| `cycle-branch-reap-remote-skipped` | Worker only: the `reap-orphans` remote phase was skipped (`remote_skipped=1`), so remote `worker-*` heads were not reaped: `mode`. A WARN is also logged. |
 | `cycle-branch-reap-git-error` | More than 3 KEEPs in one run were `git-error` (typically a read-only `.git`): `count`, `threshold`, `cause` (first git stderr line, sanitized, capped). A WARN is also logged. |
 | `cycle-branch-reap-archived` | A recovery ref was written before a delete (#2314): `branch`, `where`, `ref` (`refs/archive/reap/<branch>@<tip12>`), `tip`. |
 | `cycle-branch-reap-archive-failed` | The archive write failed, so the branch was kept (`KEEP reason=archive-failed`): `branch`, `where`, `tip`. A WARN is also logged. A run where every archive fails is inert, not silent. |
@@ -373,6 +378,44 @@ Related audit event (role `worker`, #2351):
 | Event | When |
 |---|---|
 | `cycle-pr-abandoned-draft` | Each cycle, once per open worker draft PR that carries neither `needs-ai` nor `needs-human`: `role`, `project`, `cycle_id`, `pr_num`. Nothing is pending on such a draft, so it is excluded from the in-flight count and the New work directive can read `ALLOWED`; the repeat each cycle is the signal to close it (`.claude/agents/worker.md` "Re-entry after a bounce" step 6). |
+
+### Worker branch hygiene (`worker_branch_reap`)
+
+The worker cycle also runs `readopt.py reap-orphans --max-deletions 25` (#2286), right after
+`reap-landed`. Unlike the overseer's run it has no `--local-only`: it deletes provably orphaned
+**local** branches and merged or closed **remote** `worker-*` heads (including heads GitHub's
+auto-delete skipped). The mode is operator-owned, never set by an agent: `HOS_WORKER_BRANCH_REAP`
+(env) wins over `<project>_worker_branch_reap` (`projects.conf`); the default is **`on`**.
+
+| Value | Effect |
+|---|---|
+| `off` | No reap, no stamp. Use this to pause the worker reap. |
+| `dry-run` | Reports `WOULD-REAP`, deletes nothing, writes one `cycle-branch-reap-dry-run` event per run. |
+| `on` (default) | Deletes, with one `cycle-branch-reap` (or `cycle-branch-reap-failed`) event per branch. |
+
+Any other value is treated as `off` with a WARN and a `cycle-branch-reap-config-invalid` event
+(`role=worker`).
+
+**Why the default is `on`.** The delete set of a real run was human-reviewed on 2026-11-28 and the
+human authorized the unattended wiring with a bound (#2286 ruling A). The only deployment is this
+repo's own Worker clone: the reap is guarded by `scripts/automation/readopt.py`, which is not
+shipped to consumer installs, so a consumer's worker skips it silently. If `scripts/automation/`
+is ever shipped, revisit the default (to `dry-run`) in that change; a test enforces this
+(TD-2286 S2-2).
+
+**Bounds.** At most one run per 6 h per project. The stamp is
+`branch-reap/worker-<project>.last` under the HOS state dir, written after every `dry-run` or `on`
+attempt, failures included. `--max-deletions 25` is one combined budget per run, local branches
+first and remote heads after, so remote heads are reached only once the local backlog drains.
+`reap-landed`'s own per-cycle deletions are separate and unchanged. A run is bounded to 300 s.
+A cycle that exits before the reap block skips it and does not stamp. Set
+`<project>_worker_branch_reap=off` (or `dry-run`) in `projects.conf` to pause the deletes.
+
+**No shallow escalation.** The worker never files an issue for a shallow clone: each run logs a
+`cycle-branch-reap-aborted` event with `reason=shallow-clone` and a WARN instead. When the remote
+phase is skipped (for example the token is unset or `ls-remote` failed), the run logs a WARN and a
+worker-only `cycle-branch-reap-remote-skipped` event (`role`, `mode`), so remote `worker-*` heads
+do not silently stay unreaped.
 
 ### Active target release (`target_release`)
 
