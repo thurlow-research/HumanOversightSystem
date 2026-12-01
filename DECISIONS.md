@@ -1378,3 +1378,74 @@ run on an open PR must show `gate_evaluated_as` equal to the overseer login,
 `gate.autonomous_capable true` and `current_user_can_bypass "never"` for every id in
 `gate.evidence`. The worker cannot produce that run, because it needs the overseer's token.
 S1b merges under the old flow: the human merges it.
+
+## 2026-11-28 — Oversized cross-vendor review input is planned by one primitive and verified fail-closed; S1a ships it with no caller (#2014 S1a)
+
+`vendor_invoke` refuses any agy prompt over 180,000 B (#1718), and no caller could split its
+input, so Phases 3 and 4 of the release validators and any large second-review diff were
+refused outright. #2014 slice S1a adds the missing primitive. It wires **no caller**, so merging
+it changes no behaviour. S1b (the release validators, protected) and S2 (`run_second_review.sh`)
+are separate slices, gated as TD-2014 §13 sets out.
+
+**What shipped.** `scripts/oversight/chunk_logic.py` (stdlib Python, #314) plans chunks, records
+results and verifies a run. `scripts/oversight/lib/chunked_review.sh` is the one sequential
+launch loop. It owns the salvage, single prose retry and #1718 consumption body that
+`run_second_review.sh` holds today, and it exports `chunked_review_reserve_bytes`. The reinforce
+suffix lives only there (AR-8c). Neither file is a protected surface.
+
+**Rulings applied (TD-2014 §13).** The planner measures each rendered prompt file in bytes and
+asserts it is at most `max_bytes - reserve_bytes`, so no chunk can reach `vendor_invoke`
+oversized. Markers carry a per-run nonce (AR-4). Grid axes are packed first-fit-decreasing and
+the reference-bin capacity is searched for the smallest chunk count, then fewest reference bins,
+then the larger capacity (AR-3). The preamble lists the run's unit inventory minus the chunk's
+units (AR-7). A diff is canonicalised by stripping trailing newlines before hashing and
+planning, so a one-chunk run is byte-identical to today's prompt (AR-5). `record-result` hashes
+the planned prompt file itself, and the prose retry writes a separate file, so the recorded
+hash never drifts (AR-8). `panel_logic`'s three private parsing helpers are imported read-only
+and pinned by a test (AR-1).
+
+**Fail-closed rules a later reader should not weaken.** `verify-run` passes only when every
+manifest chunk has exactly one record, outcome `ok` (or `unparseable` for the two callers whose
+output may be prose), and the planned prompt hash. A missing, duplicated, refused, failed,
+unconsumed, hash-mismatched or stray record fails the run, and a crash exits 2, never 0. The
+lane loop stops at the first chunk its lane does not accept, and the chunks it never launched
+then show as `missing`. `unconsumed` is never retried. The planner exits 3 for an oversize unit,
+pair or fixed context, and 4 over the chunk cap. It never truncates or samples.
+
+**Additions beyond the TD text, so a later reader can find them.**
+- `P_max` is found by an upward fixed point from "nothing splits": the unit budget is computed
+  with outline space reserved only for the candidate set, the units that budget would split are
+  added, and this repeats until stable. Candidates only grow, so it terminates, and the final
+  split set is a subset of the candidates. Reserving outlines for every multi-section `.md` up
+  front would reject inputs where nothing needs splitting.
+- `verify-run` also fails on an `unknown` list: a record for a chunk id the manifest does not
+  hold means the loop ran against a different plan. It also fails an `ok` record whose
+  `consumption_status` is `not_consumed`, as a cross-check on the lane loop.
+- `list-chunks` prints `<id><TAB><prompt path>` so the shell never parses the manifest JSON.
+- `--on-chunk FN` runs after each recorded result so the caller can write its report section. A
+  failing or missing callback fails the lane even on the last chunk, where `verify-run` alone
+  would see a complete record set.
+- `--units` files must be regular files. A symlink is refused (it could ship an unintended target
+  to a vendor) and so is a FIFO or directory (a FIFO would hang the plan). The open uses
+  `O_NOFOLLOW|O_NONBLOCK` and re-checks with `fstat`, so the check cannot be raced.
+- The lane loop sends the vendor a private snapshot of each planned prompt, after
+  `chunk_logic.py verify-prompt` has matched it to the manifest hash, and builds any retry from
+  that snapshot. `record-result` still hashes the planned file, so a file replaced after planning
+  fails the gate as a hash mismatch.
+- Per-chunk artifacts are named `<chunk_id>.<lane>.out|meta.json|consumption.json`, because the
+  manifest and results file are shared across lanes. A lane name must match
+  `^[a-z0-9][a-z0-9_-]{0,31}$`. Each artifact is built in a private temp file and renamed into
+  place, which replaces a planted symlink instead of following it. A failed write is a harness
+  `failed` chunk (`output_write_failed`), never an `ok` one.
+- `verify-run` accepts an `ok` or `unparseable` record only if its `consumption_status` is
+  `verified` or `unverified` (an allowlist; codex records are `unverified`). Whitespace-only
+  vendor output of any kind is `failed` with detail `empty_output`.
+
+**Two TD points resolved in code, recorded here.** (1) A unit's size counts its rendered header
+line plus a newline, not `len(header) + len(content)` as §4.3 words it, because the header is
+written as a line. Units from `--units` also get a trailing newline when the file lacks one, so a
+header never runs onto the previous file. Diff sections are never padded. (2) A run that fits in
+one chunk is detected before any budget is held back for a preamble, so the common path is not
+pushed into two chunks by space it would never use (D7). `--max-chunks` takes the reviewed cap and
+`--max-chunks-override` takes the raw env value, so the lower-only rule lives in Python
+(`resolve_max_chunks`), not in the shell.

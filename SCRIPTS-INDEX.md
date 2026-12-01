@@ -152,6 +152,7 @@ excluded.
 - `scripts/oversight/change_classifier.py` — deterministic, independent classification of a diff.
 - `scripts/oversight/changeset_logic.py` — the missing-path classifier (#1759, Ruling I / TD-D15).
 - `scripts/oversight/check_pr_reviewed.sh` — PR-review idempotency precheck (#1524).
+- `scripts/oversight/chunk_logic.py` — plan, record and verify chunked cross-vendor review (#2014, slice S1a).
 - `scripts/oversight/codeowners.py` — CODEOWNERS-derived HUMAN_REQUIRED gate (SPEC-303b).
 - `scripts/oversight/ensure_venv.sh` — Create the oversight pip venv if it does not exist.
 - `scripts/oversight/mcp_policy_logic.py` — MCP approved-list policy (#2197) — the logic behind gates/mcp_policy.sh.
@@ -198,6 +199,7 @@ excluded.
 - `scripts/oversight/lib/audit_log.py` — canonical per-entry audit-record helper (SPEC-888 / TD-888 P1).
 - `scripts/oversight/lib/audit_log.sh` — Bash facade over the canonical Python audit-record helper. (SPEC-888 / TD-888 §2.2, P1)
 - `scripts/oversight/lib/changeset.sh` — shared changeset-resolution library (#1759).
+- `scripts/oversight/lib/chunked_review.sh` — the one launch loop for chunked cross-vendor review (#2014, slice S1a).
 - `scripts/oversight/lib/detect_stack.sh` — repo-marker tool detection + fail-hard preflight (D1, ADR-032).
 - `scripts/oversight/lib/git_depth.py` — shared shallow-clone detector (#1759, Ruling I / TD-D15).
 - `scripts/oversight/lib/resolve_node_tool.sh` — discover-only consumer JS toolchain resolver (D2, ADR-032).
