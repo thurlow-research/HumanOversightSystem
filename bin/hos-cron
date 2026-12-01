@@ -53,6 +53,9 @@
 #                               refuses to sweep (default 268435456 = 256 MiB)
 #   HOS_OVERSEER_BRANCH_REAP    override <project>_overseer_branch_reap (off|dry-run|on;
 #                               default dry-run; overseer-only, local branches; #2287)
+#   HOS_WORKER_BRANCH_REAP      override <project>_worker_branch_reap (off|dry-run|on;
+#                               default on; worker-only, local + remote worker-* heads,
+#                               ≤25/run, ≤1 run per 6 h; #2286)
 #   HOS_DIVERGED_MAIN_MAX_ATTEMPTS  consecutive cycles a diverged local main
 #                               (#996) may fail-close silently before a
 #                               needs-human issue is filed (default 3; #1510)
