@@ -78,15 +78,20 @@ on_chunk() {
     [[ "$1" == "${ONCHUNK_FAIL_ON:-}" ]] && return 1
     return "${ONCHUNK_RC:-0}"
 }
+clobbering_callback() {
+    manifest=x; results=y; out=z; rc=9; lane=q; dir=d; allow=1; loop_failed=1; input=/nope
+    cid=c; prompt=p; vendor=v; extra=e; verify=v; detail=d; snapshot=s; cons=c; meta=m
+    printf '%s %s\n' "$1" "$2" >> "$ONCHUNK_LOG"
+}
 greedy_callback() { cat > /dev/null; printf '%s %s\n' "$1" "$2" >> "$ONCHUNK_LOG"; }
 args=(--vendor "$VENDOR" --lane "$LANE" --manifest "$MANIFEST" --results "$RESULTS" --timeout 30)
 args+=(--on-chunk "${ON_CHUNK_NAME:-on_chunk}")
 [[ -n "${ALLOW:-}" ]] && args+=(--allow-unparseable)
 [[ -n "${INPUT:-}" ]] && args+=(--input "$INPUT")
-rc=0
+drv_rc=0
 # shellcheck disable=SC2086
-chunked_review_run_lane "${args[@]}" ${LANE_TAIL:+-- $LANE_TAIL} || rc=$?
-printf 'RC=%s\nCLASS=%s\nDETAIL=%s\nVERIFY=%s\n' "$rc" "${VENDOR_INVOKE_CLASS:-}" \
+chunked_review_run_lane "${args[@]}" ${LANE_TAIL:+-- $LANE_TAIL} || drv_rc=$?
+printf 'RC=%s\nCLASS=%s\nDETAIL=%s\nVERIFY=%s\n' "$drv_rc" "${VENDOR_INVOKE_CLASS:-}" \
     "${VENDOR_INVOKE_DETAIL:-}" "${CHUNKED_REVIEW_VERIFY_JSON:-}"
 """
 
@@ -538,7 +543,8 @@ def test_unsafe_lane_names_are_refused_before_any_work(tmp_path):
     for bad in ("../x", "A", "a b", "", "-a", "a" * 33, "a/b"):
         proc = _bash(
             lane,
-            f'chunked_review_run_lane --vendor agy --lane "{bad}" --manifest "{lane.manifest_path}" '
+            f'chunked_review_run_lane --vendor agy --lane "{bad}" '
+            f'--manifest "{lane.manifest_path}" '
             f'--results "{lane.results}" --timeout 5; echo "RC=$?"',
             tmp_path,
         )
@@ -698,3 +704,203 @@ def test_lib_can_be_sourced_twice_under_strict_mode(tmp_path):
         check=False,
     )
     assert proc.stdout.strip() == "sourced", proc.stderr
+
+
+def _agy_chunk_direct(lane: Lane, tmp_path: Path, prelude: str) -> tuple[Path, Path, Path]:
+    """Run chunked_review_agy_chunk once, outside the lane loop, after `prelude` (e.g. an
+    override of an internal helper). Returns the published (review, meta, consumption) paths."""
+    prompt = tmp_path / "direct.prompt"
+    prompt.write_bytes(b"x" * 400)
+    review, meta, cons = (tmp_path / n for n in ("d.out", "d.meta.json", "d.cons.json"))
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{_LIB}"; {prelude}\n'
+            f'chunked_review_agy_chunk "{prompt}" 30 "{review}" "{meta}" "{cons}" || true\n'
+            f'printf "%s %s" "$CHUNKED_REVIEW_OUTCOME" "${{VENDOR_INVOKE_DETAIL:-}}"'
+            f' > "{tmp_path}/direct.outcome"',
+        ],
+        env=child_env(
+            {
+                "PATH": f"{lane.stub}{os.pathsep}{os.environ['PATH']}",
+                "HOME": str(tmp_path),
+                "STUB_STATE": str(lane.state),
+                "STUB_REVIEW": json.dumps(_APPROVE),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    return review, meta, cons
+
+
+def test_prose_then_empty_retry_does_not_publish_the_first_attempts_artifacts(tmp_path):
+    lane = Lane(tmp_path, [{"prose": True}, {"blank": True}])
+    _, meta, cons = _agy_chunk_direct(lane, tmp_path, "")
+    assert len(lane.sizes) == 2
+    assert "verified" not in cons.read_text()
+    assert "input_tokens" not in meta.read_text()
+
+
+def test_prose_then_retry_build_failure_does_not_publish_the_first_attempts_artifacts(tmp_path):
+    lane = Lane(tmp_path, [{"prose": True}, {}])
+    _, meta, cons = _agy_chunk_direct(lane, tmp_path, "_chunked_review_build_retry() { return 1; }")
+    assert len(lane.sizes) == 1  # the retry was never launched
+    assert "verified" not in cons.read_text()
+    assert "input_tokens" not in meta.read_text()
+
+
+def test_verify_prompt_failure_publishes_cons_and_leaves_no_sidecar_temps(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    (lane.work / "chunks" / "chunk-001.prompt").write_bytes(b"swapped after planning")
+    (lane.work / "chunks" / "chunk-001.agy.consumption.json").write_text("STALE")
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    (lane.work / "driver.sh").write_text(
+        _DRIVER.replace(
+            'printf \'%s\\n\' "$3" >> "$ONCHUNK_LOG.paths"',
+            'printf \'%s\\n\' "$3" >> "$ONCHUNK_LOG.paths"\n'
+            '    cat "$4" > "$ONCHUNK_LOG.cons"\n'
+            '    find "$TMPDIR" -type f > "$ONCHUNK_LOG.tmpls"',
+            1,
+        )
+    )
+    res = lane.run(env={"TMPDIR": str(tmpdir)})
+    assert res["RC"] == "1" and res["DETAIL"] == "chunk_coverage_failed"
+    assert [(r["outcome"], r["detail"]) for r in lane.records] == [
+        ("failed", "chunk_coverage_failed")
+    ]
+    assert (Path(str(lane.onchunk) + ".cons")).read_text() == "{}"
+    assert (lane.work / "chunks" / "chunk-001.agy.out").read_text() == ""
+    assert (lane.work / "chunks" / "chunk-001.agy.meta.json").read_text() == "{}"
+    # inspected while the callback runs: vendor_invoke's own temp dir is gone after exit
+    names = Path(str(lane.onchunk) + ".tmpls").read_text().split()
+    assert names and not [n for n in names if n.endswith((".out", ".cons"))], names
+
+
+def test_verify_prompt_failure_with_failing_publish_leaves_no_stale_artifacts(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    chunks = lane.work / "chunks"
+    (chunks / "chunk-001.prompt").write_bytes(b"swapped after planning")
+    stale = {n: chunks / f"chunk-001.agy.{n}" for n in ("out", "meta.json", "consumption.json")}
+    for path in stale.values():
+        path.write_text("STALE")
+    (lane.work / "driver.sh").write_text(
+        _DRIVER.replace(
+            'source "$LIB"\n',
+            'source "$LIB"\n_chunked_review_publish() { return 1; }\n',
+            1,
+        ).replace(
+            'printf \'%s\\n\' "$3" >> "$ONCHUNK_LOG.paths"',
+            'printf \'%s\\n\' "$3" >> "$ONCHUNK_LOG.paths"\n'
+            '    ls -A "$(dirname "$4")" > "$ONCHUNK_LOG.ls"',
+            1,
+        )
+    )
+    res = lane.run()
+    assert res["RC"] == "1" and res["DETAIL"] == "chunk_coverage_failed"
+    seen = Path(str(lane.onchunk) + ".ls").read_text().split()
+    assert not [n for n in seen if n.startswith("chunk-001.agy.")], seen
+    assert [(r["outcome"], r["detail"]) for r in lane.records] == [
+        ("failed", "chunk_coverage_failed")
+    ]
+
+
+def test_a_failed_retry_state_reset_aborts_before_the_retry_is_launched(tmp_path):
+    lane = Lane(tmp_path, [{"prose": True}, {}])
+    # `{}` writes succeed until agy has run once, so only the retry-entry reset fails
+    _, meta, cons = _agy_chunk_direct(
+        lane,
+        tmp_path,
+        "_chunked_review_put() { "
+        f'[[ "$1" == \'{{}}\' && -e "{lane.state}/count" ]] && return 1; '
+        'printf \'%s\' "$1" > "$2"; }',
+    )
+    assert len(lane.sizes) == 1  # attempt 1 only: the retry never ran
+    assert (tmp_path / "direct.outcome").read_text() == "failed output_write_failed"
+    assert "verified" not in cons.read_text() and "input_tokens" not in meta.read_text()
+
+
+def test_codex_verify_prompt_failure_publishes_empty_artifacts_and_no_meta(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    chunks = lane.work / "chunks"
+    (chunks / "chunk-001.prompt").write_bytes(b"swapped after planning")
+    (chunks / "chunk-001.codex.consumption.json").write_text("STALE")
+    (chunks / "chunk-001.codex.out").write_text("STALE")
+    res = lane.run(vendor="codex", lane="codex")
+    assert res["RC"] == "1" and res["DETAIL"] == "chunk_coverage_failed"
+    assert (chunks / "chunk-001.codex.out").read_text() == ""
+    assert (chunks / "chunk-001.codex.consumption.json").read_text() == "{}"
+    assert not (chunks / "chunk-001.codex.meta.json").exists()
+
+
+def test_codex_success_leaves_no_consumption_sidecar_temp(tmp_path):
+    lane = Lane(tmp_path, [{}, {}, {}])
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    (lane.work / "driver.sh").write_text(
+        _DRIVER.replace(
+            'printf \'%s\\n\' "$3" >> "$ONCHUNK_LOG.paths"',
+            'printf \'%s\\n\' "$3" >> "$ONCHUNK_LOG.paths"\n'
+            '    find "$TMPDIR" -type f -name "*.cons" >> "$ONCHUNK_LOG.tmpls"',
+            1,
+        )
+    )
+    res = lane.run(vendor="codex", lane="codex", env={"TMPDIR": str(tmpdir)})
+    assert res["RC"] == "0"
+    leftovers = Path(str(lane.onchunk) + ".tmpls")
+    assert not leftovers.exists() or leftovers.read_text().split() == []
+
+
+def test_agy_attempt_one_vendor_failure_publishes_empty_object_consumption(tmp_path):
+    lane = Lane(tmp_path, [{"exit": 1}])
+    _, meta, cons = _agy_chunk_direct(lane, tmp_path, "")
+    assert cons.read_text() == "{}" and meta.read_text() == "{}"
+    assert (tmp_path / "direct.outcome").read_text().startswith("failed")
+
+
+_BAD_CONSUMPTION = [
+    "print('{}')",
+    "print('garbage')",
+    "print('')",
+    'print(\'{"status": "bogus"}\')',
+]
+
+
+@pytest.mark.parametrize("emit", _BAD_CONSUMPTION)
+def test_a_consumption_command_that_exits_0_without_a_valid_status_fails_closed(tmp_path, emit):
+    lane = Lane(tmp_path, [{}])
+    fake = tmp_path / "fake_logic.py"
+    fake.write_text(emit + "\n")
+    out = _bash(
+        lane,
+        f'_CHUNKED_REVIEW_REVIEW_LOGIC="{fake}"; VENDOR_INVOKE_BYTES=100; '
+        f'_chunked_review_check_consumption "{tmp_path}/m" "{tmp_path}/c"; echo "rc=$?"; '
+        'echo "o=$CHUNKED_REVIEW_OUTCOME c=$VENDOR_INVOKE_CLASS d=$VENDOR_INVOKE_DETAIL"',
+        tmp_path,
+    ).stdout
+    assert "rc=1" in out
+    assert "o=consumption_check_failed c=harness d=consumption_check_failed" in out
+
+
+def test_a_callback_using_the_lanes_variable_names_cannot_change_the_run(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    res = lane.run(on_chunk_name="clobbering_callback")
+    assert res["RC"] == "0", res
+    assert [(r["chunk_id"], r["outcome"]) for r in lane.records] == [
+        ("chunk-001", "ok"),
+        ("chunk-002", "ok"),
+        ("chunk-003", "ok"),
+    ]
+    assert len(lane.onchunk.read_text().splitlines()) == 3
+
+
+def test_agy_lane_rejects_extra_vendor_flags(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    res = lane.run(lane_tail="--foo")
+    assert res["RC"] == "1" and res["DETAIL"] == "chunk_coverage_failed"
+    assert "only passed to codex" in res["stderr"]
+    assert lane.sizes == [] and lane.records == []

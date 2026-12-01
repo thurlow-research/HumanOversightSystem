@@ -31,6 +31,7 @@ Exit codes: 0 ok; 1 verify-run coverage failure; 2 usage/I-O/template/internal e
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -248,18 +249,43 @@ def diff_units(canonical: bytes) -> list[Unit]:
 
 def _read_regular_file(path: str) -> bytes:
     """Read a caller-named unit. Symlinks and non-regular files are refused: a FIFO would hang
-    the plan, and a symlink could ship an unintended target to a vendor. O_NOFOLLOW makes the
-    check atomic with the open; O_NONBLOCK stops a FIFO swapped in after the lstat from blocking."""
+    the plan, and a symlink could ship an unintended target to a vendor. The path is walked one
+    component at a time from the cwd's directory fd with O_NOFOLLOW on EVERY component (CWE-59: a
+    symlinked parent directory is as dangerous as a symlinked file), so each check is atomic with
+    its open. O_NONBLOCK stops a FIFO swapped in after the check from blocking the final open."""
+    if "\x00" in path:
+        raise _fail(f"unit {_quote(path)} contains a NUL byte")
+    if path.startswith("/"):
+        raise _fail(f"unit {_quote(path)} must be a repo-relative path")
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise _fail(f"unit {_quote(path)} has an empty, '.' or '..' path component")
+    refused = f"unit {_quote(path)} is not a regular file (symlinks are refused)"
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = -1
+    fd = -1
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            raise _fail(f"unit {_quote(path)} is not a regular file (symlinks are refused)")
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as exc:
-        raise _fail(f"cannot read unit {_quote(path)}: {type(exc).__name__}")
-    with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+        parent = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        for part in parts[:-1]:
+            child = os.open(part, dir_flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        final_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+        fd = os.open(parts[-1], final_flags, dir_fd=parent)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise _fail(f"unit {_quote(path)} is not a regular file")
-        return fh.read()
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1  # fdopen owns it now
+            return fh.read()
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise _fail(refused)
+        raise _fail(f"cannot read unit {_quote(path)}: {type(exc).__name__}")
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if parent >= 0:
+            os.close(parent)
 
 
 def read_units(units_file: Path, axis: str) -> list[Unit]:
@@ -527,6 +553,10 @@ def plan_chunks(
 
     splittable: dict[int, list[bytes]] = {}
     if oversize == "split-md-h2":
+        if split_axis is None:
+            if grid:
+                raise _fail("oversize split-md-h2 in grid mode needs an explicit split_axis")
+            split_axis = "body"  # pack mode has the one axis, as _cmd_plan passes it
         for u in units:
             if u.axis == split_axis and u.path.lower().endswith(".md"):
                 parts = split_md_h2(u.content)
@@ -753,8 +783,19 @@ def _read_bytes(path: str, what: str) -> bytes:
 
 def _write_private(path: Path, data: bytes) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
+    try:
+        try:
+            fh = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh:
+            fh.write(data)
+    except BaseException:
+        # The file exists but the caller never recorded it: remove it here so a failed plan
+        # leaves nothing that blocks the out-dir rmdir.
+        Path(path).unlink(missing_ok=True)
+        raise
 
 
 def _check_out_dir(out_dir: Path) -> None:

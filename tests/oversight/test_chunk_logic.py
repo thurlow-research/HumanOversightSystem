@@ -108,13 +108,21 @@ def _plan_pack(
     return Planned(rc, o, e, tmp_path / out)
 
 
+@pytest.fixture(autouse=True)
+def _cwd_is_tmp_path(tmp_path, monkeypatch):
+    """Unit paths are repo-relative: resolve them against the test's own directory."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _write_units(tmp_path: Path, name: str, files: dict[str, bytes], order=None) -> Path:
     base = tmp_path / f"{name}_files"
     base.mkdir(exist_ok=True)
     recs = []
     for fname, data in files.items():
         (base / fname).write_bytes(data)
-        recs.append({"path": str(base / fname), "header": f"=== FILE: {fname} ==="})
+        recs.append(
+            {"path": str((base / fname).relative_to(tmp_path)), "header": f"=== FILE: {fname} ==="}
+        )
     if order is not None:
         recs = [recs[i] for i in order]
     jsonl = tmp_path / f"{name}.jsonl"
@@ -388,6 +396,12 @@ def _plan_units(tmp_path: Path, capsys, units: Path, max_bytes: int):
     )
 
 
+_INVENTORY_PREFIXES = (
+    "This chunk contains: ",
+    "Also in this review but NOT visible to you (reviewed in other chunks): ",
+)
+
+
 def test_inventory_over_the_list_cap_collapses_to_directories(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     rels = [f"tree/d{d}/s{s}/{'n' * 60}_{d}_{s}.txt" for d in range(5) for s in range(40)]
@@ -398,9 +412,19 @@ def test_inventory_over_the_list_cap_collapses_to_directories(tmp_path, capsys, 
     for i, c in enumerate(m["chunks"], 1):
         text = (tmp_path / "o" / f"chunk-{i:03d}.prompt").read_text()
         assert c["prompt_bytes"] <= 60_000
-        for line in text.splitlines():
-            if line.startswith(("This chunk contains: ", "Also in this review")):
-                assert len(line.split(": ", 1)[1].encode()) <= 8192
+        inventory = [
+            line
+            for line in text.splitlines()
+            if line.startswith(_INVENTORY_PREFIXES)  # the two lines _preamble_text emits
+        ]
+        assert [line.startswith(pre) for pre in _INVENTORY_PREFIXES for line in inventory] == [
+            True,
+            False,
+            False,
+            True,
+        ], "both inventory lines must be present, in order, in every chunk"
+        for line, pre in zip(inventory, _INVENTORY_PREFIXES):
+            assert len(line.removeprefix(pre).encode()) <= 8192
     first = (tmp_path / "o" / "chunk-001.prompt").read_text()
     assert "tree/d" in first and " files)" in first
 
@@ -538,7 +562,8 @@ def test_grid_prefers_fewer_reference_bins_when_the_total_ties_ar3():
 # ── split-md-h2 ───────────────────────────────────────────────────────────────
 
 _MD_FENCED = (
-    b"# Title\n\nintro\n\n## A\ntext\n```\n## not a cut\n```\n## B\nmore\n    ```\n## still fenced\n"
+    b"# Title\n\nintro\n\n## A\ntext\n```\n## not a cut\n```\n## B\nmore\n    ```\n"
+    b"## still fenced\n"
     b"    ```\n## C\nend"
 )
 
@@ -593,15 +618,21 @@ def test_split_fires_only_when_the_unit_exceeds_budget_minus_largest_other_unit(
     agents = next(u for u in split.manifest["units"] if u["path"].endswith("AGENTS.md"))
     assert agents["whole"] is False and agents["parts"] == 5
     assert len(agents["chunks"]) >= 2
-    seen = _pair_coverage(split.manifest)
-    ref_pieces = {
-        (p["path"], p["part"])
-        for c in split.manifest["chunks"]
-        for p in c["units"]
-        if p["axis"] == "ref"
-    }
     tgt = next(u["path"] for u in split.manifest["units"] if u["axis"] == "target")
-    assert all(seen[((path, part)[0], tgt)] >= 1 for path, part in ref_pieces)
+    paired: dict[tuple[str, int, str], int] = {}
+    for c in split.manifest["chunks"]:
+        tgts = [p["path"] for p in c["units"] if p["axis"] == "target"]
+        for p in c["units"]:
+            if p["axis"] == "ref":
+                for t in tgts:
+                    key = (p["path"], p["part"], t)
+                    paired[key] = paired.get(key, 0) + 1
+    ref_paths = {u["path"] for u in split.manifest["units"] if u["axis"] == "ref"}
+    agents_path = next(p for p in ref_paths if p.endswith("AGENTS.md"))
+    other_path = next(p for p in ref_paths if p.endswith("other.md"))
+    expected = {(agents_path, n, tgt) for n in range(1, 6)} | {(other_path, 1, tgt)}
+    assert set(paired) == expected
+    assert all(count == 1 for count in paired.values())
 
 
 def test_split_chunks_carry_part_labels_and_the_heading_outline(tmp_path, capsys):
@@ -631,7 +662,7 @@ def test_pack_split_part_over_capacity_names_the_part(tmp_path, capsys):
     md = tmp_path / "BIG.md"
     md.write_bytes(_md(1, 150_000))
     units = tmp_path / "u.jsonl"
-    units.write_text(json.dumps({"path": str(md), "header": "h"}) + "\n")
+    units.write_text(json.dumps({"path": "BIG.md", "header": "h"}) + "\n")
     (tmp_path / "t").write_bytes(_pack_template())
     rc, _, err = _main(
         capsys,
@@ -907,9 +938,9 @@ def test_cli_subprocess_plan_then_verify_roundtrip(tmp_path):
 # ── caller-named unit files (symlink / FIFO refusal) ──────────────────────────
 
 
-def _one_unit(tmp_path: Path, path: Path) -> Path:
+def _one_unit(tmp_path: Path, path: str) -> Path:
     units = tmp_path / "u.jsonl"
-    units.write_text(json.dumps({"path": str(path), "header": "h"}) + "\n")
+    units.write_text(json.dumps({"path": path, "header": "h"}) + "\n")
     return units
 
 
@@ -919,8 +950,129 @@ def test_read_units_refuses_a_symlink(tmp_path):
     link = tmp_path / "link.txt"
     link.symlink_to(target)
     with pytest.raises(cl.ChunkError) as exc:
-        cl.read_units(_one_unit(tmp_path, link), "body")
+        cl.read_units(_one_unit(tmp_path, "link.txt"), "body")
     assert exc.value.code == 2 and "link.txt" in str(exc.value)
+
+
+def test_read_units_refuses_a_regular_file_reached_through_a_symlinked_directory(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "secret.txt").write_text("do not ship")
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    with pytest.raises(cl.ChunkError) as exc:
+        cl.read_units(_one_unit(tmp_path, "link/secret.txt"), "body")
+    assert exc.value.code == 2 and "symlinks are refused" in str(exc.value)
+
+
+def test_read_units_reads_a_nested_path_without_symlinks(tmp_path):
+    nested = tmp_path / "a" / "b"
+    nested.mkdir(parents=True)
+    (nested / "f.txt").write_bytes(b"payload")
+    units = cl.read_units(_one_unit(tmp_path, "a/b/f.txt"), "body")
+    assert [u.content for u in units] == [b"payload"]
+
+
+def test_read_units_refuses_an_absolute_path_even_without_symlinks(tmp_path):
+    (tmp_path / "f.txt").write_bytes(b"plain")
+    with pytest.raises(cl.ChunkError) as exc:
+        cl.read_units(_one_unit(tmp_path, str(tmp_path / "f.txt")), "body")
+    assert exc.value.code == 2 and "must be a repo-relative path" in str(exc.value)
+
+
+def test_a_nul_byte_in_a_unit_path_is_a_clean_exit_2_refusal(tmp_path, capsys):
+    (tmp_path / "f.txt").write_bytes(b"x")
+    units = _one_unit(tmp_path, "f.txt\x00evil")
+    (tmp_path / "t").write_bytes(_pack_template())
+    rc, _, err = _main(
+        capsys,
+        *("plan", "--mode", "pack", "--template", str(tmp_path / "t")),
+        *("--marker-nonce", NONCE, "--max-bytes", "9999", "--max-chunks", "2"),
+        *("--out-dir", str(tmp_path / "o"), "--label", "x", "--units", str(units)),
+    )
+    assert rc == 2 and "NUL byte" in err and "Traceback" not in err
+
+
+@pytest.mark.parametrize("bad", ["a/../a/f.txt", "a//f.txt", "./a/f.txt", "a/f.txt/"])
+def test_read_units_refuses_empty_dot_and_dotdot_components(tmp_path, bad):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f.txt").write_bytes(b"x")
+    with pytest.raises(cl.ChunkError) as exc:
+        cl.read_units(_one_unit(tmp_path, bad), "body")
+    assert exc.value.code == 2 and "path component" in str(exc.value)
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd")
+def test_a_refused_unit_path_leaks_no_file_descriptors(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "secret.txt").write_text("x")
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    (tmp_path / "plain").write_text("x")
+    paths = ["link/secret.txt", "plain/x", "real", "nope"]
+    before = len(os.listdir("/proc/self/fd"))
+    for path in paths:
+        with pytest.raises(cl.ChunkError):
+            cl._read_regular_file(path)
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd")
+def test_a_nested_read_and_a_deep_failure_leak_no_intermediate_descriptors(tmp_path):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "f.txt").write_bytes(b"ok")
+    before = len(os.listdir("/proc/self/fd"))
+    assert cl._read_regular_file("a/b/f.txt") == b"ok"
+    with pytest.raises(cl.ChunkError):
+        cl._read_regular_file("a/b/missing.txt")
+    with pytest.raises(cl.ChunkError):
+        cl._read_regular_file("a/b/f.txt/deeper")
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_final_symlink_gets_the_symlink_refusal_message(tmp_path):
+    (tmp_path / "target.txt").write_text("x")
+    (tmp_path / "link.txt").symlink_to(tmp_path / "target.txt")
+    with pytest.raises(cl.ChunkError) as exc:
+        cl._read_regular_file("link.txt")
+    assert "symlinks are refused" in str(exc.value)
+
+
+def test_a_fifo_as_an_intermediate_component_is_refused_without_hanging(tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    outcome: list[object] = []
+
+    def attempt() -> None:
+        try:
+            cl._read_regular_file("pipe/x")
+            outcome.append("read")
+        except cl.ChunkError as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=attempt, daemon=True)
+    worker.start()
+    worker.join(5)
+    try:
+        assert not worker.is_alive(), "walk blocked on a FIFO intermediate"
+        assert isinstance(outcome[0], cl.ChunkError)
+    finally:
+        if worker.is_alive():
+            fd = os.open(tmp_path / "pipe", os.O_WRONLY | os.O_NONBLOCK)
+            os.close(fd)
+            worker.join(5)
+
+
+def test_the_final_open_never_acquires_a_controlling_terminal(tmp_path, monkeypatch):
+    (tmp_path / "f.txt").write_bytes(b"x")
+    seen: list[int] = []
+    real_open = os.open
+
+    def spy(path, flags, *args, **kwargs):
+        seen.append(flags)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", spy)
+    cl._read_regular_file("f.txt")
+    assert seen[-1] & os.O_NOCTTY and seen[-1] & os.O_NOFOLLOW and seen[-1] & os.O_NONBLOCK
 
 
 def test_read_units_refuses_a_fifo_without_hanging(tmp_path):
@@ -930,7 +1082,7 @@ def test_read_units_refuses_a_fifo_without_hanging(tmp_path):
 
     def attempt() -> None:
         try:
-            cl.read_units(_one_unit(tmp_path, fifo), "body")
+            cl.read_units(_one_unit(tmp_path, "pipe"), "body")
             outcome.append("read")
         except cl.ChunkError as exc:
             outcome.append(exc)
@@ -949,8 +1101,9 @@ def test_read_units_refuses_a_fifo_without_hanging(tmp_path):
 
 
 def test_read_units_refuses_a_directory(tmp_path):
+    (tmp_path / "adir").mkdir()
     with pytest.raises(cl.ChunkError):
-        cl.read_units(_one_unit(tmp_path, tmp_path), "body")
+        cl.read_units(_one_unit(tmp_path, "adir"), "body")
 
 
 @pytest.mark.parametrize("value", [NONCE + "\n", "ABCDEF0123456789"])
@@ -1235,3 +1388,94 @@ def test_verify_prompt_compares_a_snapshot_to_the_planned_hash(run3, capsys, tmp
         )[0]
         == 2
     )
+
+
+def test_a_write_failing_mid_plan_leaves_no_partial_file_and_removes_a_fresh_out_dir(
+    tmp_path, capsys, monkeypatch
+):
+    real_fdopen = os.fdopen
+    calls = {"n": 0}
+
+    class _FailingWrite:
+        def __init__(self, fh):
+            self._fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._fh.close()
+
+        def write(self, data):
+            raise OSError("disk full")
+
+    def fdopen(fd, *args, **kwargs):
+        calls["n"] += 1
+        fh = real_fdopen(fd, *args, **kwargs)
+        return _FailingWrite(fh) if calls["n"] == 2 else fh  # the manifest, after the chunk
+
+    monkeypatch.setattr(cl.os, "fdopen", fdopen)
+    planned = _plan_pack(tmp_path, capsys, _diff([("a.txt", 10)]))
+    assert calls["n"] == 2
+    assert planned.rc == 2 and "cannot write plan" in planned.err
+    assert not planned.dir.exists()
+
+
+def test_a_failing_fdopen_closes_the_raw_descriptor_and_removes_the_file(tmp_path):
+    real_open, real_fdopen = os.open, os.fdopen
+    opened: list[int] = []
+
+    def tracking_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    def failing_fdopen(fd, *args, **kwargs):
+        raise OSError("no file object")
+
+    target = tmp_path / "f.bin"
+    mp = pytest.MonkeyPatch()
+    mp.setattr(cl.os, "open", tracking_open)
+    mp.setattr(cl.os, "fdopen", failing_fdopen)
+    try:
+        with pytest.raises(OSError, match="no file object"):
+            cl._write_private(target, b"data")
+    finally:
+        mp.undo()
+    assert len(opened) == 1
+    with pytest.raises(OSError):  # EBADF: the descriptor was closed, not leaked
+        os.fstat(opened[0])
+    assert not target.exists()
+    assert real_fdopen is os.fdopen
+
+
+def _direct_plan(mode, units, **kw):
+    markers = cl.make_markers(mode, NONCE)
+    template = b"H " + b" ".join(m.encode() for m in markers.values()) + b" T"
+    return cl.plan_chunks(
+        mode=mode,
+        template=template,
+        markers=markers,
+        units=units,
+        max_bytes=100_000,
+        reserve_bytes=0,
+        max_chunks=6,
+        **kw,
+    )
+
+
+def test_direct_pack_plan_splits_md_without_a_split_axis():
+    md = _md(4, 40_000)  # over the budget, splittable at ## headings
+    unit = cl.Unit(0, "BIG.md", "body", "h", md, False)
+    plan = _direct_plan("pack", [unit], oversize="split-md-h2")
+    assert len(plan.chunks) >= 2  # derived axis 'body': the split was not silently disabled
+
+
+def test_direct_grid_plan_split_without_a_split_axis_is_refused():
+    units = [
+        cl.Unit(0, "r.md", "ref", "h", _md(4, 40_000), False),
+        cl.Unit(1, "t.md", "target", "h", b"t", False),
+    ]
+    with pytest.raises(cl.ChunkError) as exc:
+        _direct_plan("grid", units, oversize="split-md-h2")
+    assert exc.value.code == 2 and "split_axis" in str(exc.value)

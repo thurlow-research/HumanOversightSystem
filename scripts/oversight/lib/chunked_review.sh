@@ -167,9 +167,19 @@ _chunked_review_check_consumption() {
         fi
         return 1
     fi
+    # Exit 0 is trusted only with a well-formed verdict: an empty, malformed or out-of-allowlist
+    # status is a failed check, never a pass.
     CHUNKED_REVIEW_CONSUMPTION_STATUS=$(python3 -c \
         'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' \
         "$consumption_file" 2>/dev/null) || CHUNKED_REVIEW_CONSUMPTION_STATUS=""
+    if [[ "$CHUNKED_REVIEW_CONSUMPTION_STATUS" != "verified" \
+        && "$CHUNKED_REVIEW_CONSUMPTION_STATUS" != "unverified" ]]; then
+        CHUNKED_REVIEW_CONSUMPTION_STATUS=""
+        VENDOR_INVOKE_CLASS="harness"
+        VENDOR_INVOKE_DETAIL="consumption_check_failed"
+        CHUNKED_REVIEW_OUTCOME="consumption_check_failed"
+        return 1
+    fi
     return 0
 }
 
@@ -201,6 +211,15 @@ _chunked_review_agy_attempts() {
     # invocation will not be fixed by asking more firmly. The retry is checked again below.
     if [[ -z "$clean" ]]; then
         CHUNKED_REVIEW_CONSUMPTION_STATUS=""  # attempt 1's status must not describe attempt 2
+        # Nor may attempt 1's files: a retry that fails before it is salvaged/checked would
+        # otherwise publish them for a chunk whose final state came from attempt 2.
+        if ! _chunked_review_put '{}' "$metadata_file" || ! _chunked_review_put '{}' "$consumption_file"; then
+            # Best effort: whatever the failed reset left, it must not be attempt 1's verdict.
+            : > "$metadata_file"
+            : > "$consumption_file"
+            _chunked_review_write_failed
+            return 1
+        fi
         retry_file=$(vendor_invoke_tmpfile)
         if ! _chunked_review_build_retry "$prompt_file" "$retry_file"; then
             _chunked_review_write_failed
@@ -265,6 +284,11 @@ chunked_review_agy_chunk() {
     t_review=$(vendor_invoke_tmpfile)
     t_meta=$(vendor_invoke_tmpfile)
     t_cons=$(vendor_invoke_tmpfile)
+    # Every failure path publishes `{}` for a never-consumed chunk, not a 0-byte file.
+    if ! _chunked_review_put '{}' "$t_meta" || ! _chunked_review_put '{}' "$t_cons"; then
+        _chunked_review_write_failed
+        return 1
+    fi
     _chunked_review_agy_attempts "$prompt_file" "$timeout_sec" "$t_review" "$t_meta" "$t_cons" || rc=$?
     _chunked_review_publish_all "$t_review" "$review_out" "$t_meta" "$metadata_file" \
         "$t_cons" "$consumption_file" || return 1
@@ -322,18 +346,18 @@ _chunked_review_coverage_failure() {
 chunked_review_run_lane() {
     # Per-chunk artifacts hold review text: create them 0600, and put the caller's umask back
     # on every return path.
-    local old_umask rc=0
-    old_umask=$(umask)
+    local _crl_old_umask _crl_rc=0
+    _crl_old_umask=$(umask)
     umask 077
-    _chunked_review_run_lane "$@" || rc=$?
-    umask "$old_umask"
-    return "$rc"
+    _chunked_review_run_lane "$@" || _crl_rc=$?
+    umask "$_crl_old_umask"
+    return "$_crl_rc"
 }
 
 _chunked_review_run_lane() {
-    local vendor="" lane="" manifest="" results="" timeout_sec="" on_chunk="" input=""
-    local allow=0
-    local extra=()
+    local _crl_vendor="" _crl_lane="" _crl_manifest="" _crl_results="" _crl_timeout_sec="" _crl_on_chunk="" _crl_input=""
+    local _crl_allow=0
+    local _crl_extra=()
     CHUNKED_REVIEW_OUTCOME=""
     CHUNKED_REVIEW_CONSUMPTION_STATUS=""
     CHUNKED_REVIEW_VERIFY_JSON=""
@@ -348,90 +372,115 @@ _chunked_review_run_lane() {
                 ;;
         esac
         case "$1" in
-            --vendor) vendor="${2:-}"; shift 2 ;;
-            --lane) lane="${2:-}"; shift 2 ;;
-            --manifest) manifest="${2:-}"; shift 2 ;;
-            --results) results="${2:-}"; shift 2 ;;
-            --timeout) timeout_sec="${2:-}"; shift 2 ;;
-            --on-chunk) on_chunk="${2:-}"; shift 2 ;;
-            --input) input="${2:-}"; shift 2 ;;
-            --allow-unparseable) allow=1; shift ;;
-            --) shift; extra=("$@"); break ;;
+            --vendor) _crl_vendor="${2:-}"; shift 2 ;;
+            --lane) _crl_lane="${2:-}"; shift 2 ;;
+            --manifest) _crl_manifest="${2:-}"; shift 2 ;;
+            --results) _crl_results="${2:-}"; shift 2 ;;
+            --timeout) _crl_timeout_sec="${2:-}"; shift 2 ;;
+            --on-chunk) _crl_on_chunk="${2:-}"; shift 2 ;;
+            --input) _crl_input="${2:-}"; shift 2 ;;
+            --allow-unparseable) _crl_allow=1; shift ;;
+            --) shift; _crl_extra=("$@"); break ;;
             *) echo "chunked_review_run_lane: unknown argument: $1" >&2; _chunked_review_coverage_failure; return 1 ;;
         esac
     done
-    if [[ -z "$manifest" || -z "$results" || ! "$timeout_sec" =~ ^[1-9][0-9]*$ ]] \
-        || [[ ! "$lane" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
-        || [[ "$vendor" != "agy" && "$vendor" != "codex" ]]; then
+    if [[ -z "$_crl_manifest" || -z "$_crl_results" || ! "$_crl_timeout_sec" =~ ^[1-9][0-9]*$ ]] \
+        || [[ ! "$_crl_lane" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
+        || [[ "$_crl_vendor" != "agy" && "$_crl_vendor" != "codex" ]]; then
         echo "chunked_review_run_lane: --vendor agy|codex, --lane ([a-z0-9][a-z0-9_-]{0,31}), --manifest, --results, --timeout (a positive integer; 0 would mean no timeout) are required" >&2
         _chunked_review_coverage_failure
         return 1
     fi
 
-    local listing dir cid prompt out meta cons detail snapshot
-    local loop_failed=0
-    if ! listing=$(python3 "$_CHUNKED_REVIEW_LOGIC" list-chunks --manifest "$manifest"); then
+    if [[ "$_crl_vendor" == "agy" ]] && ((${#_crl_extra[@]} > 0)); then
+        echo "chunked_review_run_lane: vendor flags after -- are only passed to codex; agy takes none" >&2
         _chunked_review_coverage_failure
         return 1
     fi
-    dir="$(cd "$(dirname "$manifest")" && pwd)"
+
+    local _crl_listing _crl_dir _crl_cid _crl_prompt _crl_out _crl_meta _crl_cons _crl_detail _crl_snapshot _crl_t_out _crl_t_cons _crl_t_meta
+    local _crl_loop_failed=0
+    if ! _crl_listing=$(python3 "$_CHUNKED_REVIEW_LOGIC" list-chunks --manifest "$_crl_manifest"); then
+        _chunked_review_coverage_failure
+        return 1
+    fi
+    _crl_dir="$(cd "$(dirname "$_crl_manifest")" && pwd)"
 
     # fd 3, so a callback or vendor stub that reads stdin cannot consume the chunk listing.
-    while IFS=$'\t' read -r cid prompt <&3; do
-        [[ -n "$cid" ]] || continue
-        out="$dir/$cid.$lane.out"
-        meta="$dir/$cid.$lane.meta.json"
-        cons="$dir/$cid.$lane.consumption.json"
+    while IFS=$'\t' read -r _crl_cid _crl_prompt <&3; do
+        [[ -n "$_crl_cid" ]] || continue
+        _crl_out="$_crl_dir/$_crl_cid.$_crl_lane.out"
+        _crl_meta="$_crl_dir/$_crl_cid.$_crl_lane.meta.json"
+        _crl_cons="$_crl_dir/$_crl_cid.$_crl_lane.consumption.json"
 
         # One private snapshot of the planned prompt, hashed against the manifest, is what the
         # vendor receives (and what any retry is built from): the bytes reviewed are then the
         # bytes planned even if the planned file is replaced after this point.
-        snapshot=$(vendor_invoke_tmpfile)
-        if cp "$prompt" "$snapshot" \
-            && python3 "$_CHUNKED_REVIEW_LOGIC" verify-prompt --manifest "$manifest" \
-                --chunk-id "$cid" --file "$snapshot"; then
-            if [[ "$vendor" == "agy" ]]; then
-                chunked_review_agy_chunk "$snapshot" "$timeout_sec" "$out" "$meta" "$cons" || true
+        _crl_snapshot=$(vendor_invoke_tmpfile)
+        if cp "$_crl_prompt" "$_crl_snapshot" \
+            && python3 "$_CHUNKED_REVIEW_LOGIC" verify-prompt --manifest "$_crl_manifest" \
+                --chunk-id "$_crl_cid" --file "$_crl_snapshot"; then
+            if [[ "$_crl_vendor" == "agy" ]]; then
+                chunked_review_agy_chunk "$_crl_snapshot" "$_crl_timeout_sec" "$_crl_out" "$_crl_meta" "$_crl_cons" || true
             else
-                chunked_review_codex_chunk "$snapshot" "$timeout_sec" "$out" ${extra[@]+"${extra[@]}"} || true
-                _chunked_review_put '{}' "$snapshot.cons" \
-                    && _chunked_review_publish "$snapshot.cons" "$cons" || _chunked_review_write_failed
+                chunked_review_codex_chunk "$_crl_snapshot" "$_crl_timeout_sec" "$_crl_out" ${_crl_extra[@]+"${_crl_extra[@]}"} || true
+                _crl_t_cons=$(vendor_invoke_tmpfile)
+                _chunked_review_put '{}' "$_crl_t_cons" \
+                    && _chunked_review_publish "$_crl_t_cons" "$_crl_cons" || _chunked_review_write_failed
             fi
         else
+            # Publish an empty review and `{}` metadata/consumption, as a never-consumed chunk does,
+            # so the callback never sees a stale or absent file. A publish failure is not allowed
+            # to mask the coverage failure, so the outcome is re-asserted afterwards.
+            # Stale files from an earlier run are removed first (rm -f: a file or symlink, never a
+            # directory's contents), so a failed write or publish leaves them absent, not stale.
+            rm -f "$_crl_out" "$_crl_cons"
+            if [[ "$_crl_vendor" == "agy" ]]; then
+                rm -f "$_crl_meta"
+            fi
+            _crl_t_out=$(vendor_invoke_tmpfile)
+            _crl_t_cons=$(vendor_invoke_tmpfile)
+            _crl_t_meta=$(vendor_invoke_tmpfile)
+            if _chunked_review_put "" "$_crl_t_out" && _chunked_review_put '{}' "$_crl_t_cons" \
+                && _chunked_review_put '{}' "$_crl_t_meta"; then
+                _chunked_review_publish_all "$_crl_t_out" "$_crl_out" "$_crl_t_cons" "$_crl_cons" || true
+                if [[ "$_crl_vendor" == "agy" ]]; then
+                    _chunked_review_publish "$_crl_t_meta" "$_crl_meta" || true
+                fi
+            fi
             _chunked_review_coverage_failure
             CHUNKED_REVIEW_OUTCOME="failed"
             CHUNKED_REVIEW_CONSUMPTION_STATUS=""
-            _chunked_review_put "" "$snapshot.out" && _chunked_review_publish "$snapshot.out" "$out" || true
         fi
         case "$CHUNKED_REVIEW_OUTCOME" in
-            ok|unparseable) detail="$CHUNKED_REVIEW_OUTCOME" ;;
-            *) detail="${VENDOR_INVOKE_DETAIL:-$CHUNKED_REVIEW_OUTCOME}" ;;
+            ok|unparseable) _crl_detail="$CHUNKED_REVIEW_OUTCOME" ;;
+            *) _crl_detail="${VENDOR_INVOKE_DETAIL:-$CHUNKED_REVIEW_OUTCOME}" ;;
         esac
         # Hashes the PLANNED file (AR-8): it must equal the snapshot, or verify-run flags it.
-        if ! python3 "$_CHUNKED_REVIEW_LOGIC" record-result --results "$results" --chunk-id "$cid" \
-            --lane "$lane" --vendor "$vendor" --outcome "$CHUNKED_REVIEW_OUTCOME" --detail "$detail" \
-            --prompt-file "$prompt" --consumption-status "$CHUNKED_REVIEW_CONSUMPTION_STATUS"; then
-            loop_failed=1
+        if ! python3 "$_CHUNKED_REVIEW_LOGIC" record-result --results "$_crl_results" --chunk-id "$_crl_cid" \
+            --lane "$_crl_lane" --vendor "$_crl_vendor" --outcome "$CHUNKED_REVIEW_OUTCOME" --detail "$_crl_detail" \
+            --prompt-file "$_crl_prompt" --consumption-status "$CHUNKED_REVIEW_CONSUMPTION_STATUS"; then
+            _crl_loop_failed=1
             break
         fi
         # A failed callback (rc 127 for a missing one included) fails the lane even on the last
         # chunk, where verify-run would otherwise see a complete record set.
-        if [[ -n "$on_chunk" ]] && ! "$on_chunk" "$cid" "$CHUNKED_REVIEW_OUTCOME" "$out" "$cons"; then
-            loop_failed=1
+        if [[ -n "$_crl_on_chunk" ]] && ! "$_crl_on_chunk" "$_crl_cid" "$CHUNKED_REVIEW_OUTCOME" "$_crl_out" "$_crl_cons"; then
+            _crl_loop_failed=1
             break
         fi
         if [[ "$CHUNKED_REVIEW_OUTCOME" != "ok" ]] \
-            && { [[ "$CHUNKED_REVIEW_OUTCOME" != "unparseable" ]] || ((allow == 0)); }; then
+            && { [[ "$CHUNKED_REVIEW_OUTCOME" != "unparseable" ]] || ((_crl_allow == 0)); }; then
             break
         fi
-    done 3<<< "$listing"
+    done 3<<< "$_crl_listing"
 
-    local verify=(verify-run --manifest "$manifest" --results "$results" --lane "$lane")
-    ((allow == 1)) && verify+=(--allow-unparseable)
-    [[ -n "$input" ]] && verify+=(--input "$input")
-    local rc=0
-    CHUNKED_REVIEW_VERIFY_JSON=$(python3 "$_CHUNKED_REVIEW_LOGIC" "${verify[@]}") || rc=$?
-    if ((rc != 0 || loop_failed == 1)); then
+    local _crl_verify=(verify-run --manifest "$_crl_manifest" --results "$_crl_results" --lane "$_crl_lane")
+    ((_crl_allow == 1)) && _crl_verify+=(--allow-unparseable)
+    [[ -n "$_crl_input" ]] && _crl_verify+=(--input "$_crl_input")
+    local _crl_rc=0
+    CHUNKED_REVIEW_VERIFY_JSON=$(python3 "$_CHUNKED_REVIEW_LOGIC" "${_crl_verify[@]}") || _crl_rc=$?
+    if ((_crl_rc != 0 || _crl_loop_failed == 1)); then
         _chunked_review_coverage_failure
         return 1
     fi
