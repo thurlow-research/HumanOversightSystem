@@ -83,6 +83,12 @@ clobbering_callback() {
     cid=c; prompt=p; vendor=v; extra=e; verify=v; detail=d; snapshot=s; cons=c; meta=m
     printf '%s %s\n' "$1" "$2" >> "$ONCHUNK_LOG"
 }
+noop_callback() { :; }
+clobbering_callback2() {
+    # variables the lane reads again after a callback returns (or on the next chunk)
+    old_umask=000; timeout_sec=oops; on_chunk=noop_callback; vendor=codex; dir=/nope
+    printf '%s %s\n' "$1" "$2" >> "$ONCHUNK_LOG"
+}
 greedy_callback() { cat > /dev/null; printf '%s %s\n' "$1" "$2" >> "$ONCHUNK_LOG"; }
 args=(--vendor "$VENDOR" --lane "$LANE" --manifest "$MANIFEST" --results "$RESULTS" --timeout 30)
 args+=(--on-chunk "${ON_CHUNK_NAME:-on_chunk}")
@@ -904,3 +910,92 @@ def test_agy_lane_rejects_extra_vendor_flags(tmp_path):
     assert res["RC"] == "1" and res["DETAIL"] == "chunk_coverage_failed"
     assert "only passed to codex" in res["stderr"]
     assert lane.sizes == [] and lane.records == []
+
+
+def test_a_callback_clobbering_the_lanes_later_read_variables_cannot_change_the_run(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    res = lane.run(on_chunk_name="clobbering_callback2")
+    assert res["RC"] == "0", res
+    assert [(r["outcome"], r["vendor"]) for r in lane.records] == [("ok", "agy")] * 3
+    assert len(lane.onchunk.read_text().splitlines()) == 3  # on_chunk was not redirected
+
+
+def test_a_callback_cannot_change_the_umask_the_lane_restores(tmp_path):
+    lane = Lane(tmp_path, [{}])
+    script = (
+        f'umask 022; source "{_LIB}"; '
+        'cb() { old_umask=000; rc=9; }; '
+        f'chunked_review_run_lane --vendor agy --lane agy --manifest "{lane.manifest_path}" '
+        f'--results "{lane.results}" --timeout 30 --on-chunk cb; echo "RC=$? UMASK=$(umask)"'
+    )
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        env=child_env(
+            {
+                "PATH": f"{lane.stub}{os.pathsep}{os.environ['PATH']}",
+                "HOME": str(tmp_path),
+                "STUB_STATE": str(lane.state),
+                "STUB_REVIEW": json.dumps(_APPROVE),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "RC=0 UMASK=0022" in proc.stdout, (proc.stdout, proc.stderr)
+
+
+@pytest.mark.parametrize("status", ["verified", "unverified"])
+def test_a_consumption_command_with_an_allowlisted_status_passes_and_stores_it(tmp_path, status):
+    lane = Lane(tmp_path, [{}])
+    fake = tmp_path / "fake_logic.py"
+    fake.write_text(f"print('{{\"status\": \"{status}\"}}')\n")
+    out = _bash(
+        lane,
+        f'_CHUNKED_REVIEW_REVIEW_LOGIC="{fake}"; VENDOR_INVOKE_BYTES=100; '
+        f'_chunked_review_check_consumption "{tmp_path}/m" "{tmp_path}/c"; echo "rc=$?"; '
+        'echo "s=$CHUNKED_REVIEW_CONSUMPTION_STATUS o=${CHUNKED_REVIEW_OUTCOME:-}"',
+        tmp_path,
+    ).stdout
+    assert f"rc=0\ns={status} o=" in out and "o=consumption_check_failed" not in out
+
+
+@pytest.mark.parametrize("emit", _BAD_CONSUMPTION)
+def test_a_rejected_consumption_status_is_not_left_in_the_status_variable(tmp_path, emit):
+    lane = Lane(tmp_path, [{}])
+    fake = tmp_path / "fake_logic.py"
+    fake.write_text(emit.replace("'{}'", "'{\"status\": \"bogus\"}'") + "\n")
+    out = _bash(
+        lane,
+        f'_CHUNKED_REVIEW_REVIEW_LOGIC="{fake}"; VENDOR_INVOKE_BYTES=100; '
+        f'_chunked_review_check_consumption "{tmp_path}/m" "{tmp_path}/c"; '
+        'echo "s=[$CHUNKED_REVIEW_CONSUMPTION_STATUS]"',
+        tmp_path,
+    ).stdout
+    assert "s=[]" in out
+
+
+def _nth_put_fails(tmp_path: Path, nth: int) -> str:
+    counter = tmp_path / "put.count"
+    return (
+        "_chunked_review_put() { "
+        f'if [[ "$1" == \'{{}}\' ]]; then n=$(cat "{counter}" 2>/dev/null || echo 0); '
+        f'echo $((n + 1)) > "{counter}"; [[ $((n + 1)) -eq {nth} ]] && return 1; fi; '
+        'printf \'%s\' "$1" > "$2"; }'
+    )
+
+
+@pytest.mark.parametrize("nth", [1, 2])
+def test_a_failed_seed_write_stops_the_chunk_before_agy_runs(tmp_path, nth):
+    lane = Lane(tmp_path, [{}])
+    _agy_chunk_direct(lane, tmp_path, _nth_put_fails(tmp_path, nth))
+    assert lane.sizes == []  # agy was never launched
+    assert (tmp_path / "direct.outcome").read_text() == "failed output_write_failed"
+
+
+def test_agy_vendor_failure_with_a_dead_salvage_still_publishes_empty_object_metadata(tmp_path):
+    lane = Lane(tmp_path, [{"exit": 1}])
+    fake = tmp_path / "dead_logic.py"
+    fake.write_text("import sys\nsys.exit(1)\n")
+    _, meta, cons = _agy_chunk_direct(lane, tmp_path, f'_CHUNKED_REVIEW_REVIEW_LOGIC="{fake}"')
+    assert meta.read_text() == "{}" and cons.read_text() == "{}"
