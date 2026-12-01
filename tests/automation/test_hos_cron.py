@@ -4791,6 +4791,117 @@ class TestOverseerBranchHygiene:
         assert rec["path"] == "/x/hos-review-pr8.abcdef/wt"
         assert len(cron.audit_records("cycle-review-worktree-cleanup")) == 1
 
+    # ---- O1 (TD-2286 §11.6 B3): overseer golden output, full lines + audit key sets ----------
+    # Written and green against the pre-refactor launcher BEFORE the block moved into
+    # _branch_reap_orphans, so it proves the baseline the shared function must reproduce.
+
+    @staticmethod
+    def _log_lines(stdout):
+        """Cycle log lines with the `[hos-overseer-cron:hos] <timestamp> ` prefix removed."""
+        pre = re.compile(r"^\[hos-overseer-cron:hos\] \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ")
+        return [pre.sub("", ln, count=1) for ln in stdout.splitlines() if pre.match(ln)]
+
+    _AUDIT_BASE = {"event", "role", "timestamp"}
+
+    def _keys(self, cron, event):
+        # audit_records globs by prefix, so `cycle-branch-reap` also matches its siblings.
+        (rec,) = [e for e in cron.audit_records(event) if e["event"] == event]
+        assert rec["role"] == "overseer"
+        return set(rec) - self._AUDIT_BASE
+
+    def test_o1_overseer_golden_warn_and_prefix_lines(self, cron):
+        self._stubs(cron, out=f"WOULD-REAP branch=a reason=b where=local pr=- tip={SHA7}\n", rc=2)
+        r = self._run(cron)
+        lines = self._log_lines(r.stdout)
+        assert (
+            f"readopt-overseer: WOULD-REAP branch=a reason=b where=local pr=- tip={SHA7}" in lines
+        )
+        assert "WARN: readopt reap-orphans (overseer) failed (rc=2) — continuing (#2287)" in lines
+        assert (
+            "WARN: overseer branch reap (mode=dry-run) aborted or failed: reason=no-summary rc=2"
+            " — a dry run deletes nothing (#2405)"
+        ) in lines
+
+    def test_o1_overseer_golden_config_invalid_line(self, cron):
+        self._stubs(cron)
+        r = self._run(cron, HOS_OVERSEER_BRANCH_REAP="bogus")
+        assert (
+            "WARN: unrecognized overseer_branch_reap value 'bogus' — treating as off (#2287)"
+            in self._log_lines(r.stdout)
+        )
+        assert self._keys(cron, "cycle-branch-reap-config-invalid") == {"value"}
+
+    def test_o1_overseer_golden_shallow_dry_run_and_abort_lines(self, cron):
+        self._stubs(cron, out=self._SUMMARY_ABORT, rc=2)
+        r = self._run(cron, HOS_OVERSEER_BRANCH_REAP="on")
+        assert (
+            "WARN: overseer branch reap (mode=on) aborted or failed: reason=shallow-clone rc=2"
+            " — nothing was deleted by this run (#2405)"
+        ) in self._log_lines(r.stdout)
+        assert self._keys(cron, "cycle-branch-reap-summary") == {
+            "mode", "reaped_local", "reaped_remote", "kept", "failed", "aborted", "shallow", "rc",
+        }  # fmt: skip
+        assert self._keys(cron, "cycle-branch-reap-aborted") == {"mode", "rc", "reason"}
+        assert self._keys(cron, "cycle-branch-reap-shallow-escalated") == {"result"}
+        assert not [
+            e
+            for e in cron.audit_records("cycle-branch-reap")
+            if e["event"] == "cycle-branch-reap-remote-skipped"
+        ]
+
+    def test_o1_overseer_golden_dry_run_shallow_warn_line(self, cron):
+        out = (
+            "SUMMARY reaped_local=0 reaped_remote=0 kept=5 failed=0 deferred=0 api_calls=3"
+            " aborted=0 remote_skipped=1 recheck=skipped archived=0 shallow=1 abort_reason=none\n"
+        )
+        self._stubs(cron, out=out)
+        r = self._run(cron)
+        lines = self._log_lines(r.stdout)
+        assert (
+            "WARN: overseer clone is shallow — the dry-run preview is unreliable and a real run"
+            " deletes nothing; do not switch overseer_branch_reap to on on the strength of it"
+            " (#2405)"
+        ) in lines
+        assert self._keys(cron, "cycle-branch-reap-dry-run") == {
+            "would_reap", "would_local", "would_remote", "kept", "aborted", "items", "shallow",
+        }  # fmt: skip
+        # B1 is worker-only: the overseer's remote_skipped=1 SUMMARY must stay silent.
+        assert not any("remote phase skipped" in ln for ln in lines)
+        assert not [
+            e
+            for e in cron.audit_records("cycle-branch-reap")
+            if e["event"] == "cycle-branch-reap-remote-skipped"
+        ]
+
+    def test_o1_overseer_golden_archive_and_git_error_lines_and_event_keys(self, cron):
+        ref = f"refs/archive/reap/worker-5-x@{SHA7[:12]}"
+        self._stubs(
+            cron,
+            out=(
+                f"REAPED branch=pr-7 reason=review-pr-done where=local pr=#7 tip={SHA7}\n"
+                f"REAP-FAILED branch=pr-8 reason=delete-failed where=local tip={SHA7}\n"
+                f"ARCHIVED branch=worker-5-x where=local ref={ref} tip={SHA7}\n"
+                f"KEEP branch=worker-6-y reason=archive-failed where=local tip={SHA7}\n"
+                "WARN: git-error KEEPs=9 exceeds 3 \u2014 first stderr: fatal: Read-only file system\n"
+            ),
+        )
+        r = self._run(cron, HOS_OVERSEER_BRANCH_REAP="on")
+        lines = self._log_lines(r.stdout)
+        assert (
+            "WARN: readopt (overseer) could not archive worker-6-y — branch kept (#2314)" in lines
+        )
+        assert (
+            "WARN: readopt (overseer) hit 9 git-error KEEPs (threshold 3) — is .git read-only?"
+            " first stderr: fatal: Read-only file system (#2313)"
+        ) in lines
+        reap_keys = {"branch", "reason", "where", "pr", "tip"}
+        assert self._keys(cron, "cycle-branch-reap") == reap_keys
+        assert self._keys(cron, "cycle-branch-reap-failed") == reap_keys
+        assert self._keys(cron, "cycle-branch-reap-archived") == {"branch", "where", "ref", "tip"}
+        assert self._keys(cron, "cycle-branch-reap-archive-failed") == {"branch", "where", "tip"}
+        assert self._keys(cron, "cycle-branch-reap-git-error") == {"count", "threshold", "cause"}
+        assert self._keys(cron, "cycle-branch-reap-aborted") == {"mode", "rc", "reason"}
+
 
 # ──────────────────────── Timeout breaker, exit=124 (#1435) ──────────────────
 class TestTimeoutBreaker:
