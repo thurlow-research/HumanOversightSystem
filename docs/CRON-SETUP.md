@@ -357,6 +357,7 @@ Related audit events (role `overseer` or `worker`; the worker's are described un
 |---|---|
 | `cycle-branch-reap-dry-run` | Once per dry run: `would_reap`, `would_local`, `would_remote`, `kept`, `aborted`, `items` (capped at 500 chars), `shallow` (`1`: the preview is unreliable). |
 | `cycle-branch-reap-summary` | Once per `on` run: `mode`, `reaped_local`, `reaped_remote`, `kept`, `failed`, `aborted`, `shallow`, `rc` (`-` for a value that was not reported). |
+| `cycle-branch-reap-config-invalid` | The mode value was not `off`, `dry-run` or `on` (the run is treated as `off`): `role`, `value` (sanitized, capped at 64 chars). A WARN is also logged. |
 | `cycle-branch-reap-aborted` | A run aborted or failed (any mode; also role `worker`): `mode`, `rc`, `reason` (`shallow-clone`, `git-error`, `listing-failed`, `timeout`, `no-summary` or `rc-<n>`). A WARN is also logged. The worker's `reap-landed` abort adds `cmd=reap-landed` (always `mode=on`); `reap-orphans` aborts carry no `cmd`. |
 | `cycle-branch-reap-shallow-escalated` | A shallow-clone escalation was attempted: `result` is `filed`, `existing` (an open issue with the exact title was found), `file-failed`, `query-failed` or `no-slug` (nothing is marked, so the next reap retries). |
 | `cycle-branch-reap-remote-skipped` | Worker only: the `reap-orphans` remote phase was skipped (`remote_skipped=1`), so remote `worker-*` heads were not reaped: `mode`. A WARN is also logged. |
@@ -394,7 +395,9 @@ auto-delete skipped). The mode is operator-owned, never set by an agent: `HOS_WO
 | `on` (default) | Deletes, with one `cycle-branch-reap` (or `cycle-branch-reap-failed`) event per branch. |
 
 Any other value is treated as `off` with a WARN and a `cycle-branch-reap-config-invalid` event
-(`role=worker`).
+(`role=worker`). An empty value
+(`worker_branch_reap=` or `HOS_WORKER_BRANCH_REAP=`) is the same as unset (worker: `on`;
+overseer: `dry-run`): write `off` to pause.
 
 **Why the default is `on`.** The delete set of a real run was human-reviewed on 2026-11-28 and the
 human authorized the unattended wiring with a bound (#2286 ruling A). The only deployment is this
