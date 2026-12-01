@@ -32,6 +32,7 @@ The synthesis *over* these — the high-level observations each evidences — li
 - `cost-gating-autonomous-oversight-loops.md` — gate the expensive model call behind a cheap deterministic trigger.
 - `unenforceable-rules-need-verification-mechanisms.md` — a rule with no checkable artifact is advisory.
 - `convergence-ledger-must-persist.md` — the dedup ledger that defines a forced gate's reachable "pass" reset on every clone; commit it in-repo or the gate never converges.
+- `a-clean-first-pass-is-the-cheapest-answer.md` — an open "any blockers?" drew a clean pass; the same reviewer confirmed three real defects only when forced to confirm or refute specific claims (mapped by Scott, 2026-12-01).
 
 ### O4 — Oversight tooling must fail loudly. `[signal]`
 - `tooling-drift-in-validation-pipelines.md` — a removed CLI flag fail-opened second review for two months.
@@ -109,7 +110,7 @@ These are experiences referenced by the observations that do **not** yet have a 
 | File | Role | One-line description |
 |---|---|---|
 | `a-blocked-gate-redirects-autonomous-work-instead-of-stopping-it.md` | oversight-mechanism | An environment-scoped gate red on every code PR did not stop the worker; it substituted design work (12 of 13 merged PRs were documents, ~45 code branches parked) and raised human escalation load while merged code was zero. |
-| `a-clean-first-pass-is-the-cheapest-answer.md` | oversight-mechanism | On Seriatim #119, codex answered "no blockers" to an open question, then confirmed all three of agy's defects when a second run was given those claims and their evidence pointers. Single incident; the change of question and the new information are confounded. Hypothesis: a clean verdict can be the cheapest answer, and specific, source-tied questions draw deeper checking. Response: a confirm-or-refute round (#1471, in human-proxy pre-reviews; pipeline design proposed), clean verdicts carry a coverage map (#2481, proposed), artifacts trace to their source with claims read after an independent pass (#2482, proposed). External evidence: traceability completeness is associated with fewer defects (Rempel & Mäder); unaided self-correction is unreliable on reasoning (Huang et al.); author framing anchors LLM reviewers (Mitropoulos et al.). |
+| `a-clean-first-pass-is-the-cheapest-answer.md` | oversight-mechanism | On Seriatim #119, codex answered "no blockers" to an open question, then confirmed all three of agy's defects when a second run was given those claims and their evidence pointers. Single incident; the change of question and the new information are confounded. Hypothesis: a clean verdict can be the cheapest answer, and specific, source-tied questions draw deeper checking. Response: a confirm-or-refute round (#1471, in human-proxy pre-reviews; pipeline design proposed), clean verdicts carry a coverage map (#2481, proposed), artifacts trace to their source with claims read after an independent pass (#2482, proposed). External evidence: traceability completeness is associated with fewer defects (Rempel & Mäder); unaided self-correction is unreliable on reasoning (Huang et al.); author framing anchors LLM reviewers (Mitropoulos et al.); verifying claims in a separate call recovered detection under false tool assurances (Liu & Gao). |
 | `a-confidently-wrong-error-message-costs-more-than-no-message.md` | diagnostic-surface | A Confidently Wrong Error Message Costs More Than No Message |
 | `a-decision-records-intent-not-enforcement.md` | oversight-mechanism | A Decision Records Intent, Not Enforcement |
 | `a-gate-must-not-confuse-unreadable-with-unsafe.md` | oversight-mechanism | A gate has four outcomes (approve/request-changes/unparseable/error); collapsing "unparseable" into "fail-closed" discards real independent judgment (a Postgres NULL-sort bug). |
@@ -224,9 +225,8 @@ Rows added on 2026-10-20 use the finding's own title as the description. 10 find
 
 ## Not yet mapped to an observation
 
-68 of 109 findings are not cited under any observation above or under the lens. Most postdate the observation draft. Mapping them is Scott's synthesis call; listed here so the gap is visible.
+67 of 109 findings are not cited under any observation above or under the lens. Most postdate the observation draft. Mapping them is Scott's synthesis call; listed here so the gap is visible.
 
-- `a-clean-first-pass-is-the-cheapest-answer.md` (candidate: O3, since the deeper check came only when the second run was given specific claims, or O4, since a clean verdict with no coverage evidence is indistinguishable from not having checked)
 - `a-confidently-wrong-error-message-costs-more-than-no-message.md`
 - `a-decision-records-intent-not-enforcement.md`
 - `a-guard-that-doesnt-halt-is-not-a-guard.md`
