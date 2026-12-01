@@ -5168,12 +5168,93 @@ class TestWorkerBranchReap:
         assert "remote phase skipped" not in r.stdout
         assert len(self._events(cron, "cycle-branch-reap-remote-skipped")) == 1
 
+    @pytest.mark.skipif(shutil.which("timeout") is None, reason="needs timeout(1)")
+    def test_w17_orphans_run_is_bounded_at_300s_and_reap_landed_at_120s(self, cron):
+        """The bound is only observable through the wrapper's argv: shim `timeout` and log it."""
+        self._stubs(cron, out=self.SUMMARY_OK)
+        log = cron.repo.parent / "timeout_argv.log"
+        real = shutil.which("timeout")
+        _write_exec(
+            cron.bindir / "timeout",
+            f'#!/usr/bin/env bash\necho "$*" >> "{log}"\nexec {real} "$@"\n',
+        )
+        r = self._run(cron)
+        assert r.returncode == 0, r.stdout + r.stderr
+        calls = [ln for ln in log.read_text().splitlines() if "scripts.automation.readopt" in ln]
+        assert calls == [
+            "--kill-after=10 120 python3 -u -m scripts.automation.readopt reap-landed --grace-secs 300",
+            "--kill-after=10 300 python3 -u -m scripts.automation.readopt reap-orphans --max-deletions 25",
+        ]
+
+    def test_w18_remote_skipped_field_must_be_exactly_1(self, cron):
+        """`remote_skipped=10` is not `=1`: the trailing-field boundary in the regex is anchored."""
+        self._stubs(cron, out=self.SUMMARY_OK.replace("remote_skipped=0", "remote_skipped=10"))
+        r = self._run(cron)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "remote phase skipped" not in r.stdout
+        assert not self._events(cron, "cycle-branch-reap-remote-skipped")
+        assert len(self._events(cron, "cycle-branch-reap-summary")) == 1
+
+    def test_w19_log_forging_line_is_not_audited(self, cron):
+        """A line that merely contains an event, or has trailing text, is never audited (CWE-117)."""
+        self._stubs(
+            cron,
+            out=(
+                f"noise REAPED branch=worker-5-x reason=pr-merged where=remote pr=#5 tip={SHA7}\n"
+                f"REAPED branch=worker-6-x reason=pr-merged where=remote pr=#6 tip={SHA7} extra\n"
+                + self.SUMMARY_OK
+                + "noise "
+                + self.SUMMARY_OK.replace("reaped_local=1", "reaped_local=9")
+            ),
+        )
+        self._run(cron)
+        assert not self._events(cron, "cycle-branch-reap")
+        (summ,) = self._events(cron, "cycle-branch-reap-summary")
+        assert summ["reaped_local"] == 1
+
+    def test_w20_call_without_the_sentinel_warns_and_runs_nothing(self, tmp_path):
+        """`_branch_reap_orphans <role> <mode> <tag> <mins> <args>` without `--` is refused: the
+        function is extracted from bin/hos-cron and driven alone with a recording `_audit`."""
+        text = HOS_CRON.read_text()
+        start = text.index("_branch_reap_orphans() {")
+        func = text[start : text.index("\n}\n", start) + 3]
+        repo = tmp_path / "repo"
+        (repo / "scripts" / "automation").mkdir(parents=True)
+        ran = tmp_path / "ran.log"
+        (repo / "scripts" / "automation" / "readopt.py").write_text(
+            f"open({str(ran)!r}, 'a').write('ran')\n"
+        )
+        (repo / "scripts" / "__init__.py").write_text("")
+        (repo / "scripts" / "automation" / "__init__.py").write_text("")
+        state = tmp_path / "state"
+        audit = tmp_path / "audit.log"
+        script = (
+            "set -uo pipefail\n"
+            f"LOG_PREFIX=PFX REPO_ROOT={repo} _HOS_DIR={state} PROJECT=p\n"
+            f'_audit() {{ echo "$*" >> {audit}; }}\n'
+            f"{func}\n"
+            "_branch_reap_orphans worker on '#2286' 360 reap-orphans --max-deletions 25\n"
+            "echo rc=$?\n"
+        )
+        r = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "PFX WARN: _branch_reap_orphans called without -- (#2286)" in r.stdout
+        assert "rc=0" in r.stdout
+        assert not ran.exists() and not audit.exists() and not state.exists()
+
     def test_w16_scripts_automation_is_not_in_the_consumer_ship_set(self):
         """TD-2286 S2-2 re-decision tripwire: the worker `on` default is only safe because
         scripts/automation/ is never installed into a consumer project."""
         root = HOS_CRON.parent.parent
         ship = (root / "scripts" / "framework" / "framework_consumer_files.txt").read_text()
-        entries = [ln.strip() for ln in ship.splitlines() if ln.strip() and not ln.startswith("#")]
+        stripped = [ln.strip() for ln in ship.splitlines()]
+        entries = [ln for ln in stripped if ln and not ln.startswith("#")]
         msg = (
             "scripts/automation/ is now shipped to consumers: TD-2286 S2-2 requires re-deciding"
             " the worker_branch_reap default (on -> dry-run) in the same change"
