@@ -924,7 +924,7 @@ def test_a_callback_cannot_change_the_umask_the_lane_restores(tmp_path):
     lane = Lane(tmp_path, [{}])
     script = (
         f'umask 022; source "{_LIB}"; '
-        'cb() { old_umask=000; rc=9; }; '
+        "cb() { old_umask=000; rc=9; }; "
         f'chunked_review_run_lane --vendor agy --lane agy --manifest "{lane.manifest_path}" '
         f'--results "{lane.results}" --timeout 30 --on-chunk cb; echo "RC=$? UMASK=$(umask)"'
     )
@@ -949,7 +949,7 @@ def test_a_callback_cannot_change_the_umask_the_lane_restores(tmp_path):
 def test_a_consumption_command_with_an_allowlisted_status_passes_and_stores_it(tmp_path, status):
     lane = Lane(tmp_path, [{}])
     fake = tmp_path / "fake_logic.py"
-    fake.write_text(f"print('{{\"status\": \"{status}\"}}')\n")
+    fake.write_text(f'print(\'{{"status": "{status}"}}\')\n')
     out = _bash(
         lane,
         f'_CHUNKED_REVIEW_REVIEW_LOGIC="{fake}"; VENDOR_INVOKE_BYTES=100; '
@@ -964,7 +964,7 @@ def test_a_consumption_command_with_an_allowlisted_status_passes_and_stores_it(t
 def test_a_rejected_consumption_status_is_not_left_in_the_status_variable(tmp_path, emit):
     lane = Lane(tmp_path, [{}])
     fake = tmp_path / "fake_logic.py"
-    fake.write_text(emit.replace("'{}'", "'{\"status\": \"bogus\"}'") + "\n")
+    fake.write_text(emit.replace("'{}'", '\'{"status": "bogus"}\'') + "\n")
     out = _bash(
         lane,
         f'_CHUNKED_REVIEW_REVIEW_LOGIC="{fake}"; VENDOR_INVOKE_BYTES=100; '
