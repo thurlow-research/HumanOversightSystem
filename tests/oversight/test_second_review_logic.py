@@ -13,9 +13,16 @@ Coverage:
 
 from __future__ import annotations
 
+import builtins
+import hashlib
 import importlib.util
 import json
+import os
+import re
+import subprocess
 from pathlib import Path
+
+import pytest
 
 _MOD_PATH = Path(__file__).resolve().parents[2] / "scripts" / "oversight" / "second_review_logic.py"
 _spec = importlib.util.spec_from_file_location("second_review_logic", _MOD_PATH)
@@ -932,3 +939,807 @@ def test_2036_cli_ledger_load_failure_does_not_downgrade(tmp_path, capsys, monke
 
     monkeypatch.setattr(_validation_logic, "load_ledger", boom)
     assert _cli_verdict(tmp_path, capsys, ["--ledger", str(ledger)]) == "request_changes"
+
+
+# --------------------------------------------------------------------------- #
+# R3 — effective_verdict (#2084)                                              #
+# --------------------------------------------------------------------------- #
+
+
+effective_verdict = second_review_logic.effective_verdict
+load_resolved = second_review_logic.load_resolved
+_vl = second_review_logic._load_validation_logic()
+
+_HIGH = {"severity": "high", "file": "a.py", "category": "logic-error", "finding": "boom"}
+_HIGH_B = {"severity": "high", "file": "b.py", "category": "logic-error", "finding": "bang"}
+_MEDIUM = {"severity": "medium", "file": "c.py", "cwe": "CWE-362", "finding": "race"}
+_LOW = {"severity": "low", "file": "d.py", "category": "style", "finding": "nit"}
+_CRIT = {"severity": "critical", "file": "e.py", "category": "injection", "finding": "rce"}
+_APPROVE_OBJ = {"verdict": "approve", "findings": []}
+
+_EV_TOP_RE = re.compile(
+    r"(ok|recomputed-approve|header-missing|header-duplicate|header-error|header-skipped"
+    r"|header-unparseable|header-pending|header-unknown|no-vendor-section|resolved-invalid"
+    r"|required-vendors-invalid|recompute-failed:\w+|report-unreadable|ledger-unreadable"
+    r"|(vendor-missing|vendor-skipped|review-inconsistent|empty-body|duplicate-keys"
+    r"|json-recursion|json-not-object|vendor-error|strict-empty|new-blocking"
+    r"|prose-request-changes|verdict-missing|verdict-unknown|prose-unparseable|ok):(agy|codex))"
+)
+_ENTRY_KEYS = {"vendor", "fingerprint", "fp8", "severity", "summary"}
+
+
+def _assert_schema(res):
+    assert set(res) == {
+        "verdict",
+        "header_verdict",
+        "reason",
+        "vendors",
+        "new_blocking",
+        "dispositioned",
+        "nonblocking_count",
+    }
+    assert res["verdict"] in second_review_logic._EV_VERDICTS
+    assert _EV_TOP_RE.fullmatch(res["reason"]), res["reason"]
+    for info in res["vendors"].values():
+        assert set(info) == {"status", "parsed_from", "reason"}
+        assert info["parsed_from"] in ("json", "prose", "none")
+    for entry in res["new_blocking"] + res["dispositioned"]:
+        assert set(entry) == _ENTRY_KEYS
+        assert entry["fp8"] is None or re.fullmatch(r"[0-9a-f]{8}", entry["fp8"])
+    assert res["nonblocking_count"] >= 0
+    return res
+
+
+def _ev_report(header: str, *sections: str) -> str:
+    return _HEADER.replace("verdict: pending", f"verdict: {header}") + "".join(sections)
+
+
+def _jsec(name: str, obj) -> str:
+    return _section(name, json.dumps(obj))
+
+
+def _rev(findings, verdict="request_changes"):
+    return {"verdict": verdict, "findings": findings}
+
+
+def _ledger(tmp_path, entries, name="ledger.jsonl") -> str:
+    path = tmp_path / name
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    return str(path)
+
+
+def _led(finding, disposition):
+    return {
+        "files": _vl._files_of(finding),
+        "class": _vl._class_of_finding(finding),
+        "disposition": disposition,
+    }
+
+
+def _fp8(fp):
+    return hashlib.sha256(fp.encode("utf-8")).hexdigest()[:8]
+
+
+_AGY_CLEAN = _jsec("agy — Correctness", _APPROVE_OBJ)
+_CODEX_CLEAN = _jsec("codex — Security", _APPROVE_OBJ)
+
+
+@pytest.mark.parametrize(
+    "agy_findings, nonblocking",
+    [([_MEDIUM], 1), ([_LOW, _MEDIUM], 2)],
+)
+def test_ev_4_nonblocking_request_changes_recomputes_to_approve(agy_findings, nonblocking):
+    report = _ev_report(
+        "request_changes", _jsec("agy — Correctness", _rev(agy_findings)), _CODEX_CLEAN
+    )
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert (res["verdict"], res["reason"]) == ("approve", "recomputed-approve")
+    assert res["new_blocking"] == []
+    assert res["nonblocking_count"] == nonblocking
+
+
+def test_ev_5_filed_ledger_dispositions_blocking(tmp_path):
+    report = _ev_report("request_changes", _jsec("agy — Correctness", _rev([_HIGH])))
+    resolved = load_resolved(_ledger(tmp_path, [_led(_HIGH, "filed:#7")]))
+    res = _assert_schema(effective_verdict(report, resolved))
+    assert (res["verdict"], res["reason"]) == ("approve", "recomputed-approve")
+    fp = _vl.fingerprint(_HIGH)
+    assert res["dispositioned"] == [
+        {
+            "vendor": "agy",
+            "fingerprint": fp,
+            "fp8": _fp8(fp),
+            "severity": "high",
+            "summary": "boom",
+        }
+    ]
+
+
+def test_ev_6_fixed_ledger_vs_empty_set(tmp_path):
+    report = _ev_report("request_changes", _jsec("agy — Correctness", _rev([_HIGH])))
+    resolved = load_resolved(_ledger(tmp_path, [_led(_HIGH, "fixed")]))
+    assert _assert_schema(effective_verdict(report, resolved))["verdict"] == "approve"
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert (res["verdict"], res["reason"]) == ("request_changes", "new-blocking:agy")
+
+
+def test_ev_7_new_plus_ledgered(tmp_path):
+    report = _ev_report("request_changes", _jsec("agy — Correctness", _rev([_HIGH, _HIGH_B])))
+    resolved = load_resolved(_ledger(tmp_path, [_led(_HIGH, "fixed")]))
+    res = _assert_schema(effective_verdict(report, resolved))
+    assert res["verdict"] == "request_changes"
+    assert [e["fingerprint"] for e in res["new_blocking"]] == [_vl.fingerprint(_HIGH_B)]
+    assert [e["fingerprint"] for e in res["dispositioned"]] == [_vl.fingerprint(_HIGH)]
+
+
+def test_ev_8_approve_header_is_not_a_free_pass():
+    crit = _ev_report("approve", _jsec("agy — Correctness", _rev([_CRIT], "approve")))
+    res = _assert_schema(effective_verdict(crit, frozenset()))
+    assert res["verdict"] == "request_changes"
+    high = _ev_report("approve", _jsec("agy — Correctness", _rev([_HIGH])))
+    assert _assert_schema(effective_verdict(high, frozenset()))["verdict"] == "request_changes"
+
+
+def test_ev_9_prose_request_changes_ignores_full_ledger(tmp_path):
+    prose = "## Critical Issues\nMUST FIX: the thing is broken"
+    report = _ev_report("request_changes", _section("agy — Correctness", prose))
+    resolved = load_resolved(_ledger(tmp_path, [_led(_HIGH, "fixed")]))
+    res = _assert_schema(effective_verdict(report, resolved))
+    assert (res["verdict"], res["reason"]) == ("request_changes", "prose-request-changes:agy")
+    assert res["vendors"]["agy"]["parsed_from"] == "prose"
+    assert [e["summary"] for e in res["new_blocking"]] == ["synthetic:prose-request-changes"]
+    assert res["new_blocking"][0]["fingerprint"] is None
+
+
+def test_ev_10_other_prose_outcomes():
+    ok = _assert_schema(
+        effective_verdict(
+            _ev_report("approve", _section("agy — Correctness", "LGTM, no issues")), frozenset()
+        )
+    )
+    assert ok["verdict"] == "approve" and ok["vendors"]["agy"]["parsed_from"] == "prose"
+    vague = _assert_schema(
+        effective_verdict(
+            _ev_report("approve", _section("agy — Correctness", "hmm, interesting")), frozenset()
+        )
+    )
+    assert (vague["verdict"], vague["reason"]) == ("unparseable", "prose-unparseable:agy")
+    # severity high, not critical: the prose classifier keys on the word "critical".
+    embedded = "looks good\n" + json.dumps(_rev([_HIGH], "approve"))
+    wrapped = _assert_schema(
+        effective_verdict(
+            _ev_report("approve", _section("agy — Correctness", embedded)), frozenset()
+        )
+    )
+    assert (wrapped["verdict"], wrapped["reason"]) == ("request_changes", "new-blocking:agy")
+
+
+@pytest.mark.parametrize("v", ["error", "skipped", "unparseable", "pending"])
+def test_ev_11_header_floor_passthrough(v):
+    res = _assert_schema(effective_verdict(_ev_report(v, _AGY_CLEAN), frozenset()))
+    assert (res["verdict"], res["reason"], res["header_verdict"]) == (v, f"header-{v}", v)
+
+
+def test_ev_11_header_floor_missing_and_odd():
+    no_header = "# Second Review\n" + _AGY_CLEAN
+    res = _assert_schema(effective_verdict(no_header, frozenset()))
+    assert (res["verdict"], res["reason"]) == ("unparseable", "header-missing")
+    inside = "# Second Review\n" + _section("agy — Correctness", "verdict: approve")
+    res = _assert_schema(effective_verdict(inside, frozenset()))
+    assert res["reason"] == "header-missing"
+    empty = _assert_schema(effective_verdict(_ev_report("", _AGY_CLEAN), frozenset()))
+    assert empty["reason"] == "header-missing"
+    for raw in ("reject", "changes_requested", "approved"):
+        res = _assert_schema(effective_verdict(_ev_report(raw, _AGY_CLEAN), frozenset()))
+        assert (res["verdict"], res["reason"], res["header_verdict"]) == (
+            "unparseable",
+            "header-unknown",
+            raw,
+        )
+    dup = _ev_report("approve", _AGY_CLEAN).replace(
+        "verdict: approve\n", "verdict: approve\nverdict: approve\n"
+    )
+    res = _assert_schema(effective_verdict(dup, frozenset()))
+    assert (res["verdict"], res["reason"]) == ("error", "header-duplicate")
+    folded = _ev_report("APPROVE", _AGY_CLEAN).replace("verdict: APPROVE", "Verdict: APPROVE")
+    assert _assert_schema(effective_verdict(folded, frozenset()))["verdict"] == "approve"
+
+
+_BOTH = frozenset({"agy", "codex"})
+
+
+@pytest.mark.parametrize(
+    "sections, required, verdict, reason",
+    [
+        (_AGY_CLEAN, _BOTH, "skipped", "vendor-missing:codex"),
+        (_AGY_CLEAN + "## codex — SKIPPED\nno key\n", _BOTH, "skipped", "vendor-skipped:codex"),
+        (_AGY_CLEAN + _AGY_CLEAN, None, "error", "review-inconsistent:agy"),
+        (_AGY_CLEAN + "## agy — SKIPPED\nx\n", None, "error", "review-inconsistent:agy"),
+        ("## agy — Correctness\n```json\n\n```\n", None, "error", "empty-body:agy"),
+        (
+            _section("agy — X", '{"verdict":"approve","verdict":"approve"}'),
+            None,
+            "error",
+            "duplicate-keys:agy",
+        ),
+        (_section("agy — X", "[" * 100000), None, "error", "json-recursion:agy"),
+        (_section("agy — X", "[1,2]"), None, "error", "json-not-object:agy"),
+        (
+            _section("agy — X", '{"verdict":"error","findings":[]}'),
+            None,
+            "error",
+            "vendor-error:agy",
+        ),
+        (_section("agy — X", '{"error":"timeout"}'), None, "error", "vendor-error:agy"),
+        (_section("agy — X", '{"foo":1}'), None, "error", "strict-empty:agy"),
+        (
+            _jsec("agy — X", {"findings": [_MEDIUM]}),
+            None,
+            "unparseable",
+            "verdict-missing:agy",
+        ),
+        ("", None, "skipped", "no-vendor-section"),
+        ("## agy — SKIPPED\nx\n## codex — SKIPPED\ny\n", None, "skipped", "no-vendor-section"),
+    ],
+)
+def test_ev_12_section_failures(sections, required, verdict, reason):
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", sections), frozenset(), required_vendors=required)
+    )
+    assert (res["verdict"], res["reason"]) == (verdict, reason)
+
+
+@pytest.mark.parametrize(
+    "obj, summary",
+    [
+        ({"verdict": "request_changes", "findings": None}, "synthetic:malformed"),
+        ({"verdict": "request_changes", "findings": []}, "synthetic:basis-less"),
+    ],
+)
+def test_ev_12_synthetic_blocking(obj, summary):
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", _jsec("agy — X", obj)), frozenset())
+    )
+    assert res["verdict"] == "request_changes"
+    assert [e["summary"] for e in res["new_blocking"]] == [summary]
+
+
+def test_ev_13_skipped_is_not_present_under_none():
+    report = _ev_report("approve", _AGY_CLEAN, "## codex — SKIPPED\nno key\n")
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert res["verdict"] == "approve"
+    assert "codex" not in res["vendors"]
+
+
+def test_ev_14_heading_parity_with_aggregate():
+    cases = {
+        "agy — Correctness + Spec Adherence": ("agy", False),
+        "codex — Adversarial Security Probe (reserve)": ("codex", False),
+        "codex — Correctness + Security (fallback: agy unavailable)": ("codex", False),
+        "agy — SKIPPED": ("agy", True),
+        "codex — SKIPPED": ("codex", True),
+        "[ADVISORY] Prompt consumption unverified (#1718)": (None, False),
+        "Verdict": (None, False),
+    }
+    for head, expected in cases.items():
+        assert second_review_logic._ev_section_vendor(head) == expected
+    advisory = "## [ADVISORY] Prompt consumption unverified (#1718)\nnote\n"
+    assert aggregate_verdicts(advisory)["verdict"] == "error"
+    assert aggregate_verdicts(_AGY_CLEAN)["verdict"] == "approve"
+    assert aggregate_verdicts("## agy — SKIPPED\nx\n")["verdict"] == "error"
+
+
+def test_ev_15_degenerate_finding_never_dispositioned():
+    degen = {"severity": "high", "file": "a.py", "cwe": "CWE-XXX", "finding": "no class"}
+    resolved = frozenset({json.dumps([["a.py"], ""], sort_keys=True)})
+    report = _ev_report("request_changes", _jsec("agy — X", _rev([degen])))
+    res = _assert_schema(effective_verdict(report, resolved))
+    assert res["verdict"] == "request_changes"
+    assert len(res["new_blocking"]) == 1
+    assert res["dispositioned"] == []
+
+
+def test_ev_16_precedence():
+    err = _section("agy — X", '{"error":"timeout"}')
+    rc = _jsec("codex — X", _rev([_HIGH]))
+    assert _assert_schema(effective_verdict(_ev_report("approve", err, rc), frozenset()))[
+        "verdict"
+    ] == ("error")
+    verdictless = _jsec("agy — X", {"findings": [_MEDIUM]})
+    assert (
+        _assert_schema(effective_verdict(_ev_report("approve", verdictless, rc), frozenset()))[
+            "verdict"
+        ]
+        == "request_changes"
+    )
+    vague = _section("codex — X", "hmm, interesting")
+    assert (
+        _assert_schema(effective_verdict(_ev_report("approve", _AGY_CLEAN, vague), frozenset()))[
+            "verdict"
+        ]
+        == "unparseable"
+    )
+    agy_rc = _jsec("agy — X", _rev([_HIGH]))
+    res = effective_verdict(_ev_report("approve", agy_rc), frozenset(), required_vendors=_BOTH)
+    assert _assert_schema(res)["verdict"] == "skipped"
+
+
+def test_ev_17_fault_injection(monkeypatch):
+    report = _ev_report("approve", _AGY_CLEAN)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(second_review_logic, "_split_sections", boom)
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert (res["verdict"], res["reason"]) == ("error", "recompute-failed:RuntimeError")
+    monkeypatch.undo()
+
+    def no_import():
+        raise ImportError("x")
+
+    monkeypatch.setattr(second_review_logic, "_load_validation_logic", no_import)
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert (res["verdict"], res["reason"]) == ("error", "recompute-failed:ImportError")
+
+
+@pytest.mark.parametrize("bad", [None, {1}])
+def test_ev_18_resolved_validation(bad):
+    res = _assert_schema(effective_verdict(_ev_report("approve", _AGY_CLEAN), bad))
+    assert (res["verdict"], res["reason"]) == ("error", "resolved-invalid")
+
+
+@pytest.mark.parametrize("bad", ["agy", set(), {"gemini"}])
+def test_ev_18_required_vendors_validation(bad):
+    report = _ev_report("approve", _AGY_CLEAN)
+    res = _assert_schema(effective_verdict(report, frozenset(), required_vendors=bad))
+    assert (res["verdict"], res["reason"]) == ("error", "required-vendors-invalid")
+
+
+def test_ev_20_purity(monkeypatch):
+    approve = _ev_report("approve", _AGY_CLEAN)
+    rc = _ev_report("request_changes", _jsec("agy — X", _rev([_HIGH])))
+    effective_verdict(approve, frozenset())  # warm-up: module import may do I/O
+
+    def forbidden(*_a, **_k):
+        raise AssertionError("effective_verdict performed I/O")
+
+    monkeypatch.setattr(builtins, "open", forbidden)
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    monkeypatch.setattr(os, "getenv", forbidden)
+    # Direct os.environ reads (subscript and .get) bypass os.getenv; patch the class.
+    monkeypatch.setattr(os._Environ, "__getitem__", forbidden)
+    monkeypatch.setattr(os._Environ, "get", forbidden, raising=False)
+    assert effective_verdict(approve, frozenset())["verdict"] == "approve"
+    assert effective_verdict(rc, frozenset())["verdict"] == "request_changes"
+
+
+def test_ev_purity_guard_detects_environ_reads(monkeypatch):
+    """The environ patches used by test_ev_20_purity actually trip on a direct read."""
+
+    def forbidden(*_a, **_k):
+        raise AssertionError("environ read")
+
+    monkeypatch.setattr(os._Environ, "__getitem__", forbidden)
+    monkeypatch.setattr(os._Environ, "get", forbidden, raising=False)
+    with pytest.raises(AssertionError):
+        os.environ["PATH"]
+    with pytest.raises(AssertionError):
+        os.environ.get("PATH")
+
+
+def test_ev_fenced_section_marker_is_not_a_duplicate_section():
+    # A "## agy" line INSIDE the fenced body is reviewer content, not a section.
+    body = "LGTM overall\n## agy - follow-up notes\nall fine here"
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", _section("agy - Correctness", body)), frozenset())
+    )
+    assert (res["verdict"], res["reason"]) == ("approve", "ok")
+    assert res["vendors"]["agy"] == {"status": "approve", "parsed_from": "prose", "reason": "ok"}
+    # The same inside a JSON-carrying body must not disturb the JSON read either.
+    inner = '{"verdict":"approve","findings":[]}\n## codex - fake'
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", _section("agy - Correctness", inner)), frozenset())
+    )
+    assert res["reason"] != "review-inconsistent:agy"
+    assert "codex" not in res["vendors"]
+
+
+@pytest.mark.parametrize("second", ["AGY - Second", "Agy - Second", "agy - second"])
+def test_ev_differently_cased_second_heading_is_a_duplicate(second):
+    report = _ev_report("approve", _AGY_CLEAN, f"## {second}\nLGTM\n")
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert (res["verdict"], res["reason"]) == ("error", "review-inconsistent:agy")
+    assert res["vendors"]["agy"]["reason"] == "review-inconsistent"
+
+
+def test_ev_codex_heading_case_insensitive_and_vendors_independent():
+    report = _ev_report("approve", _AGY_CLEAN, "## CODEX - Security\nLGTM\n")
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert res["verdict"] == "approve"
+    assert set(res["vendors"]) == {"agy", "codex"}
+
+
+def test_ev_non_vendor_sections_are_ignored():
+    advisory = "## [ADVISORY] Prompt consumption unverified (#1718)\nnote\n"
+    res = _assert_schema(effective_verdict(_ev_report("approve", advisory), frozenset()))
+    assert (res["verdict"], res["reason"]) == ("skipped", "no-vendor-section")
+    assert res["vendors"] == {}
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", advisory, _AGY_CLEAN), frozenset())
+    )
+    assert (res["verdict"], res["reason"]) == ("approve", "ok")
+    assert set(res["vendors"]) == {"agy"}
+    # A heading that merely CONTAINS a vendor name is not a vendor section.
+    res = _assert_schema(
+        effective_verdict(
+            _ev_report("approve", _section("Notes on agy", "LGTM"), _AGY_CLEAN), frozenset()
+        )
+    )
+    assert set(res["vendors"]) == {"agy"}
+
+
+def test_ev_required_vendor_present_and_clean_is_approve():
+    report = _ev_report("approve", _AGY_CLEAN, _CODEX_CLEAN)
+    res = _assert_schema(effective_verdict(report, frozenset(), required_vendors=_BOTH))
+    assert (res["verdict"], res["reason"]) == ("approve", "ok")
+    # A skipped vendor NOT named in required_vendors is not present and not a failure.
+    report = _ev_report("approve", _AGY_CLEAN, "## codex - SKIPPED\nx\n")
+    res = _assert_schema(effective_verdict(report, frozenset(), required_vendors={"agy"}))
+    assert res["verdict"] == "approve" and "codex" not in res["vendors"]
+    # required_vendors accepts any collection, not just a frozenset.
+    for coll in (["agy"], ("agy",), {"agy"}):
+        res = effective_verdict(
+            _ev_report("approve", _AGY_CLEAN), frozenset(), required_vendors=coll
+        )
+        assert res["verdict"] == "approve"
+
+
+def test_ev_header_value_is_truncated_not_trusted():
+    long_value = "approve" + "x" * 200
+    res = _assert_schema(effective_verdict(_ev_report(long_value, _AGY_CLEAN), frozenset()))
+    assert res["reason"] == "header-unknown"
+    assert len(res["header_verdict"]) == 64
+
+
+def test_ev_header_region_stops_at_first_section():
+    # A verdict-looking line AFTER the first "## " is body content, not a header.
+    report = "# R\n" + _section("agy - X", "verdict: error") + "verdict: approve\n"
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert res["reason"] == "header-missing"
+    # Only the region before the first section counts for duplicates too.
+    report = _ev_report("approve", _AGY_CLEAN) + "verdict: approve\n"
+    assert _assert_schema(effective_verdict(report, frozenset()))["verdict"] == "approve"
+
+
+def test_ev_new_blocking_accumulates_across_vendors_in_order():
+    report = _ev_report(
+        "request_changes",
+        _jsec("agy - X", _rev([_HIGH, _MEDIUM])),
+        _jsec("codex - X", _rev([_CRIT, _LOW, _LOW])),
+    )
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert [(e["vendor"], e["severity"]) for e in res["new_blocking"]] == [
+        ("agy", "high"),
+        ("codex", "critical"),
+    ]
+    assert res["nonblocking_count"] == 3
+    assert res["reason"] == "new-blocking:agy"
+
+
+def test_ev_dispositioned_and_new_are_split_per_vendor(tmp_path):
+    resolved = load_resolved(_ledger(tmp_path, [_led(_HIGH, "fixed")]))
+    report = _ev_report(
+        "request_changes",
+        _jsec("agy - X", _rev([_HIGH])),
+        _jsec("codex - X", _rev([_HIGH_B])),
+    )
+    res = _assert_schema(effective_verdict(report, resolved))
+    assert [e["vendor"] for e in res["dispositioned"]] == ["agy"]
+    assert [e["vendor"] for e in res["new_blocking"]] == ["codex"]
+    assert res["reason"] == "new-blocking:codex"
+    assert res["vendors"]["agy"]["status"] == "approve"
+
+
+def test_ev_failure_result_has_full_schema_with_empty_collections():
+    res = _assert_schema(effective_verdict(_ev_report("pending", _AGY_CLEAN), frozenset()))
+    assert res["vendors"] == {} and res["new_blocking"] == [] and res["dispositioned"] == []
+    assert res["nonblocking_count"] == 0
+
+
+def test_ev_prose_request_changes_alongside_ledgered_json_core():
+    # prose body that also embeds an already-dispositioned JSON block
+    embedded = "MUST FIX: broken\n" + json.dumps(_rev([_HIGH]))
+    resolved = frozenset({_vl.fingerprint(_HIGH)})
+    res = _assert_schema(
+        effective_verdict(_ev_report("request_changes", _section("agy - X", embedded)), resolved)
+    )
+    assert (res["verdict"], res["reason"]) == ("request_changes", "prose-request-changes:agy")
+    assert [e["summary"] for e in res["new_blocking"]] == ["synthetic:prose-request-changes"]
+    assert [e["fingerprint"] for e in res["dispositioned"]] == [_vl.fingerprint(_HIGH)]
+
+
+def test_ev_prose_embedded_new_blocking_is_core_reason():
+    embedded = "looks good\n" + json.dumps(_rev([_HIGH], "approve"))
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", _section("agy - X", embedded)), frozenset())
+    )
+    assert res["vendors"]["agy"] == {
+        "status": "request_changes",
+        "parsed_from": "prose",
+        "reason": "new-blocking",
+    }
+
+
+def test_ev_json_verdict_normalised_before_error_check():
+    for raw in ('" ERROR "', '"Error"'):
+        res = _assert_schema(
+            effective_verdict(
+                _ev_report("approve", _section("agy - X", '{"verdict":%s,"findings":[]}' % raw)),
+                frozenset(),
+            )
+        )
+        assert res["reason"] == "vendor-error:agy"
+
+
+def test_ev_error_outranks_skipped_across_vendors():
+    err = _section("agy - X", '{"error":"timeout"}')
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", err), frozenset(), required_vendors=_BOTH)
+    )
+    assert (res["verdict"], res["reason"]) == ("error", "vendor-error:agy")
+    assert res["vendors"]["codex"]["status"] == "skipped"
+    # and the mirror: an unparseable vendor never outranks a skipped required one
+    vague = _section("agy - X", "hmm, interesting")
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", vague), frozenset(), required_vendors=_BOTH)
+    )
+    assert res["verdict"] == "skipped"
+
+
+def test_ev_required_vendors_must_all_be_known():
+    report = _ev_report("approve", _AGY_CLEAN)
+    for bad in ({"agy", "gemini"}, ["gemini", "agy"], ("codex", "")):
+        res = _assert_schema(effective_verdict(report, frozenset(), required_vendors=bad))
+        assert res["reason"] == "required-vendors-invalid"
+
+
+def test_ev_resolved_accepts_plain_set_and_rejects_other_collections():
+    report = _ev_report("approve", _AGY_CLEAN)
+    assert effective_verdict(report, {"fp"})["verdict"] == "approve"
+    assert effective_verdict(report, set())["verdict"] == "approve"
+    for bad in ([], ["fp"], ("fp",), "fp", {"fp": 1}):
+        res = _assert_schema(effective_verdict(report, bad))
+        assert (res["verdict"], res["reason"]) == ("error", "resolved-invalid")
+
+
+def test_ev_resolved_every_member_must_be_a_string():
+    class _Ordered(frozenset):
+        def __iter__(self):
+            yield "a-string"
+            yield 7
+
+    res = _assert_schema(effective_verdict(_ev_report("approve", _AGY_CLEAN), _Ordered({"x", 7})))
+    assert (res["verdict"], res["reason"]) == ("error", "resolved-invalid")
+
+
+@pytest.mark.parametrize(
+    "head", ["agy - SKIPPED (no key)", "agy - skipped: quota", "AGY - Skipped by operator"]
+)
+def test_ev_skipped_heading_is_a_substring_case_insensitive_match(head):
+    report = _ev_report("approve", f"## {head}\nx\n", _CODEX_CLEAN)
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert set(res["vendors"]) == {"codex"}
+    assert second_review_logic._ev_section_vendor(head) == ("agy", True)
+
+
+def test_ev_prose_unparseable_with_embedded_new_blocking_is_request_changes():
+    # No approve keyword anywhere (the JSON must not say "approve"), so the prose
+    # classifier alone says unparseable; the embedded new blocking finding wins.
+    embedded = "hmm, interesting\n" + json.dumps({"findings": [_HIGH]})
+    assert second_review_logic._classify_prose_full(embedded)[0] == "unparseable"
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", _section("agy - X", embedded)), frozenset())
+    )
+    assert res["vendors"]["agy"] == {
+        "status": "request_changes",
+        "parsed_from": "prose",
+        "reason": "new-blocking",
+    }
+    assert res["verdict"] == "request_changes"
+
+
+def test_ev_header_verdict_is_reported_on_every_post_header_result(monkeypatch):
+    dup = _ev_report("approve", _AGY_CLEAN).replace(
+        "verdict: approve\n", "verdict: approve\nverdict: error\n"
+    )
+    res = _assert_schema(effective_verdict(dup, frozenset()))
+    assert (res["reason"], res["header_verdict"]) == ("header-duplicate", "approve")
+    res = _assert_schema(effective_verdict(_ev_report("request_changes", ""), frozenset()))
+    assert (res["reason"], res["header_verdict"]) == ("no-vendor-section", "request_changes")
+    res = _assert_schema(effective_verdict(_ev_report("approve", _AGY_CLEAN), frozenset()))
+    assert res["header_verdict"] == "approve"
+
+    def boom(*_a, **_k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(second_review_logic, "_split_sections", boom)
+    res = _assert_schema(effective_verdict(_ev_report("request_changes", _AGY_CLEAN), frozenset()))
+    assert (res["reason"], res["header_verdict"]) == (
+        "recompute-failed:RuntimeError",
+        "request_changes",
+    )
+
+
+def test_ev_load_resolved_returns_frozenset(tmp_path):
+    assert type(load_resolved(str(tmp_path / "nope.jsonl"))) is frozenset
+    ledger = _ledger(tmp_path, [_led(_HIGH, "fixed")])
+    assert type(load_resolved(ledger)) is frozenset
+    assert len(load_resolved(ledger)) == 1
+
+
+def test_ev_cli_vendors_tolerates_whitespace(tmp_path, capsys):
+    p = _write(tmp_path, "r.md", _ev_report("approve", _AGY_CLEAN, _CODEX_CLEAN))
+    code, out, _ = _cli(
+        ["effective", "--file", p, "--ledger", "-", "--vendors", " agy , codex "], capsys
+    )
+    assert code == 0 and json.loads(out)["verdict"] == "approve"
+
+
+def test_ev_cli_vendors_gemini_alone_is_usage_error(tmp_path, capsys):
+    p = _write(tmp_path, "r.md", _ev_report("approve", _AGY_CLEAN))
+    code, out, err = _cli(
+        ["effective", "--file", p, "--ledger", "-", "--vendors", "gemini"], capsys
+    )
+    assert code == 2 and out == "" and "--vendors" in err
+
+
+def test_ev_unfenced_json_body_is_read_as_json_not_prose():
+    # The section heading must be stripped before the body is parsed.
+    report = _ev_report("approve", '## agy - X\n{"verdict":"approve","findings":[]}\n')
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert res["vendors"]["agy"] == {"status": "approve", "parsed_from": "json", "reason": "ok"}
+
+
+def test_ev_codex_heading_must_start_with_vendor_name():
+    report = _ev_report("approve", _section("Notes on codex", "LGTM"), _AGY_CLEAN)
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert set(res["vendors"]) == {"agy"}
+    assert second_review_logic._ev_section_vendor("Notes on codex") == (None, False)
+    assert second_review_logic._ev_section_vendor("CODEX - Security") == ("codex", False)
+
+
+# -- effective CLI ----------------------------------------------------------- #
+def _cli(argv, capsys):
+    code = second_review_logic.main(argv)
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def _write(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text)
+    return str(path)
+
+
+def test_ev_22_cli_approve(tmp_path, capsys):
+    p = _write(tmp_path, "r.md", _ev_report("approve", _AGY_CLEAN))
+    code, out, _ = _cli(["effective", "--file", p, "--ledger", "-"], capsys)
+    assert code == 0 and len(out.splitlines()) == 1
+    res = _assert_schema(json.loads(out))
+    assert res["verdict"] == "approve"
+
+
+def test_ev_23_cli_ledger_honoured(tmp_path, capsys):
+    p = _write(
+        tmp_path,
+        "r.md",
+        _ev_report("request_changes", _jsec("agy — Correctness", _rev([_HIGH]))),
+    )
+    ledger = _ledger(tmp_path, [_led(_HIGH, "filed:#7")])
+    code, out, _ = _cli(["effective", "--file", p, "--ledger", ledger], capsys)
+    assert code == 0 and json.loads(out)["verdict"] == "approve"
+    code, out, _ = _cli(["effective", "--file", p, "--ledger", "-"], capsys)
+    assert code == 0 and json.loads(out)["verdict"] == "request_changes"
+
+
+def test_ev_24_cli_missing_and_unreadable_ledger(tmp_path, capsys):
+    p = _write(tmp_path, "r.md", _ev_report("approve", _AGY_CLEAN))
+    missing = str(tmp_path / "nope.jsonl")
+    code, out, _ = _cli(["effective", "--file", p, "--ledger", missing], capsys)
+    assert code == 0 and json.loads(out)["verdict"] == "approve"
+    code, out, err = _cli(["effective", "--file", p, "--ledger", str(tmp_path)], capsys)
+    res = json.loads(out)
+    assert code == 0 and (res["verdict"], res["reason"]) == ("error", "ledger-unreadable")
+    assert "IsADirectoryError" in err
+
+
+def test_ev_25_cli_unreadable_report(tmp_path, capsys):
+    bad = tmp_path / "bad.md"
+    bad.write_bytes(b"\xff\xfe\x00bad")
+    for target in (str(tmp_path / "nope.md"), str(bad)):
+        code, out, _ = _cli(["effective", "--file", target, "--ledger", "-"], capsys)
+        res = _assert_schema(json.loads(out))
+        assert code == 0 and (res["verdict"], res["reason"]) == ("error", "report-unreadable")
+
+
+def test_ev_26_cli_usage_errors(tmp_path, capsys):
+    p = _write(tmp_path, "r.md", _ev_report("approve", _AGY_CLEAN))
+    with pytest.raises(SystemExit) as exc:
+        second_review_logic.main(["effective", "--file", p])
+    assert exc.value.code == 2
+    capsys.readouterr()
+    for vendors in ("agy,gemini", ","):
+        code, out, _ = _cli(
+            ["effective", "--file", p, "--ledger", "-", "--vendors", vendors], capsys
+        )
+        assert code == 2 and out == ""
+    code, out, _ = _cli(
+        ["effective", "--file", p, "--ledger", "-", "--vendors", "agy,codex"], capsys
+    )
+    assert code == 0 and json.loads(out)["reason"] == "vendor-missing:codex"
+
+
+def test_ev_27_load_resolved(tmp_path):
+    assert load_resolved(str(tmp_path / "nope.jsonl")) == frozenset()
+    with pytest.raises(IsADirectoryError):
+        load_resolved(str(tmp_path))
+    ledger = _ledger(
+        tmp_path,
+        [
+            _led(_HIGH, "noise"),
+            _led(_HIGH_B, "filed:#3"),
+            {"files": ["z.py"], "class": "", "disposition": "fixed"},
+        ],
+    )
+    assert load_resolved(ledger) == frozenset({_vl.fingerprint(_HIGH_B)})
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("[1]\n")
+    with pytest.raises(AttributeError):
+        load_resolved(str(bad))
+
+
+# --- #2084 S1 second review: unknown vendor verdicts fail closed -------------- #
+@pytest.mark.parametrize(
+    "bad",
+    ["unparseable", "skipped", "pending", "reject", "changes_requested", 1, True, ["approve"], {}],
+)
+def test_ev_json_unknown_verdict_is_unparseable(bad):
+    res = _assert_schema(
+        effective_verdict(
+            _ev_report("approve", _jsec("agy — X", {"verdict": bad, "findings": []})), frozenset()
+        )
+    )
+    assert (res["verdict"], res["reason"]) == ("unparseable", "verdict-unknown:agy")
+
+
+def test_ev_json_request_changes_without_blocking_stays_approve():
+    res = effective_verdict(
+        _ev_report("request_changes", _jsec("agy — X", _rev([_MEDIUM]))), frozenset()
+    )
+    assert res["verdict"] == "approve"
+
+
+@pytest.mark.parametrize("prose", ["the weather is nice", "hmm, interesting", "ship it"])
+def test_ev_prose_without_approve_keyword_is_unparseable(prose):
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", _section("agy — X", prose)), frozenset())
+    )
+    assert (res["verdict"], res["reason"]) == ("unparseable", "prose-unparseable:agy")
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        {"verdict": "error", "findings": []},
+        {"error": "timeout"},
+        json.dumps({"verdict": "error", "findings": []}),
+    ],
+)
+def test_ev_status_envelope_wrapping_error_never_approves(inner):
+    envelope = {"conversation_id": "abc", "status": "SUCCESS", "response": inner, "usage": {}}
+    res = _assert_schema(
+        effective_verdict(_ev_report("approve", _jsec("agy — X", envelope)), frozenset())
+    )
+    assert res["verdict"] != "approve"
