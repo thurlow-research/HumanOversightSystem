@@ -17,11 +17,15 @@ Covers:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from scripts.automation.lib import pr_readiness
 from scripts.automation.lib.pr_readiness import (
     CheckResult,
     ReadinessResult,
@@ -83,6 +87,7 @@ def test_parse_register_multiple_entries_latest_wins():
     entries = _parse_register(text)
     assert len(entries) == 2
     from scripts.automation.lib.pr_readiness import _latest_entry_by_role
+
     latest = _latest_entry_by_role(entries, "security")
     assert latest["fields"]["Status"] == "APPROVED"
 
@@ -160,8 +165,12 @@ def test_readiness_result_passed_when_all_checks_pass():
 
 def test_readiness_result_failed_when_any_check_fails():
     result = ReadinessResult(
-        cid="abc123", step=1,
-        checks=[CheckResult("REQ-W-01", True, "ok"), CheckResult("REQ-W-05", False, "missing role")],
+        cid="abc123",
+        step=1,
+        checks=[
+            CheckResult("REQ-W-01", True, "ok"),
+            CheckResult("REQ-W-05", False, "missing role"),
+        ],
     )
     assert result.checks_passed is False
     assert result.passed is False
@@ -177,7 +186,8 @@ def test_readiness_result_session_state_error_forces_fail_despite_passing_checks
 
 def test_readiness_result_to_markdown_lists_failures():
     result = ReadinessResult(
-        cid="abc123", step=1,
+        cid="abc123",
+        step=1,
         checks=[CheckResult("REQ-W-06", False, "ESCALATED without Human_resolution: security")],
     )
     md = result.to_markdown(timestamp="2026-08-02T06:00:00Z")
@@ -253,22 +263,45 @@ def test_risk_assessment_scope_missing_file(tmp_path):
 
 def test_signoffs_present_all_required_roles_ok():
     entries = [
-        {"role": "code-review", "fields": {"Status": "APPROVED", "Agent": "code-reviewer", "Artifact": "a.py", "Iterations": "1"}},
-        {"role": "security", "fields": {"Status": "N/A", "Agent": "security-reviewer", "Artifact": "a.py", "Iterations": "1"}},
+        {
+            "role": "code-review",
+            "fields": {
+                "Status": "APPROVED",
+                "Agent": "code-reviewer",
+                "Artifact": "a.py",
+                "Iterations": "1",
+            },
+        },
+        {
+            "role": "security",
+            "fields": {
+                "Status": "N/A",
+                "Agent": "security-reviewer",
+                "Artifact": "a.py",
+                "Iterations": "1",
+            },
+        },
     ]
     check = _check_signoffs_present(entries, True, ["code-review", "security"])
     assert check.passed is True
 
 
 def test_signoffs_present_missing_role():
-    entries = [{"role": "code-review", "fields": {"Status": "APPROVED", "Agent": "x", "Artifact": "a.py", "Iterations": "1"}}]
+    entries = [
+        {
+            "role": "code-review",
+            "fields": {"Status": "APPROVED", "Agent": "x", "Artifact": "a.py", "Iterations": "1"},
+        }
+    ]
     check = _check_signoffs_present(entries, True, ["code-review", "security"])
     assert check.passed is False
     assert "security" in check.detail
 
 
 def test_signoffs_present_missing_required_field():
-    entries = [{"role": "code-review", "fields": {"Status": "APPROVED", "Agent": "x"}}]  # no Artifact/Iterations
+    entries = [
+        {"role": "code-review", "fields": {"Status": "APPROVED", "Agent": "x"}}
+    ]  # no Artifact/Iterations
     check = _check_signoffs_present(entries, True, ["code-review"])
     assert check.passed is False
     assert "Artifact" in check.detail
@@ -288,7 +321,12 @@ def test_signoffs_present_no_required_roles_configured():
 def test_signoffs_present_rejects_non_approving_status(status):
     # #1197 panel finding (tier2): a non-empty but non-approving Status must
     # not satisfy the presence check — only Status non-emptiness was checked.
-    entries = [{"role": "security", "fields": {"Status": status, "Agent": "x", "Artifact": "a.py", "Iterations": "1"}}]
+    entries = [
+        {
+            "role": "security",
+            "fields": {"Status": status, "Agent": "x", "Artifact": "a.py", "Iterations": "1"},
+        }
+    ]
     check = _check_signoffs_present(entries, True, ["security"])
     assert check.passed is False
     assert "security" in check.detail
@@ -296,13 +334,23 @@ def test_signoffs_present_rejects_non_approving_status(status):
 
 @pytest.mark.parametrize("status", ["APPROVED", "CONDITIONAL", "N/A", "NA", "ESCALATED"])
 def test_signoffs_present_accepts_approving_status(status):
-    entries = [{"role": "security", "fields": {"Status": status, "Agent": "x", "Artifact": "a.py", "Iterations": "1"}}]
+    entries = [
+        {
+            "role": "security",
+            "fields": {"Status": status, "Agent": "x", "Artifact": "a.py", "Iterations": "1"},
+        }
+    ]
     check = _check_signoffs_present(entries, True, ["security"])
     assert check.passed is True
 
 
 def test_no_unresolved_escalations_passes_when_resolved():
-    entries = [{"role": "security", "fields": {"Status": "ESCALATED", "Human_resolution": "2026-06-11 — waived by human"}}]
+    entries = [
+        {
+            "role": "security",
+            "fields": {"Status": "ESCALATED", "Human_resolution": "2026-06-11 — waived by human"},
+        }
+    ]
     check = _check_no_unresolved_escalations(entries, True)
     assert check.passed is True
 
@@ -320,7 +368,10 @@ def test_no_unresolved_escalations_ignores_superseded_entry():
     # only the latest entry per role reflects current state.
     entries = [
         {"role": "security", "fields": {"Status": "ESCALATED"}},
-        {"role": "security", "fields": {"Status": "APPROVED", "Agent": "x", "Artifact": "a.py", "Iterations": "2"}},
+        {
+            "role": "security",
+            "fields": {"Status": "APPROVED", "Agent": "x", "Artifact": "a.py", "Iterations": "2"},
+        },
     ]
     check = _check_no_unresolved_escalations(entries, True)
     assert check.passed is True
@@ -365,7 +416,10 @@ def test_second_review_error_verdict_fails(tmp_path):
 def test_second_review_approve_verdict_passes(tmp_path):
     d = tmp_path / ".claudetmp" / "second-review"
     d.mkdir(parents=True)
-    (d / "step1-20260802T060000Z.md").write_text("verdict: approve\nreviewed_range: x..y\n")
+    (d / "step1-20260802T060000Z.md").write_text(
+        "verdict: approve\nreviewed_range: x..y\n\n"
+        '## agy — Correctness\n```json\n{"verdict":"approve","findings":[]}\n```\n'
+    )
     check = _check_second_review(tmp_path, 1, "HIGH")
     assert check.passed is True
 
@@ -469,7 +523,10 @@ def test_na_domains_ignores_superseded_na_entry(tmp_path):
     # currently N/A once the later entry is considered.)
     entries = [
         {"role": "security", "fields": {"Status": "N/A"}},
-        {"role": "security", "fields": {"Status": "APPROVED", "Agent": "x", "Artifact": "a.py", "Iterations": "2"}},
+        {
+            "role": "security",
+            "fields": {"Status": "APPROVED", "Agent": "x", "Artifact": "a.py", "Iterations": "2"},
+        },
     ]
     check = _check_na_domains(tmp_path, entries, BASE, HEAD)
     assert check.passed is True
@@ -649,23 +706,35 @@ def test_assess_pr_readiness_all_pass(git_repo):
     # register present but empty (no required roles to satisfy)
     signoffs_dir = repo / ".claudetmp" / "signoffs"
     signoffs_dir.mkdir(parents=True)
-    (signoffs_dir / "step1-register.md").write_text(f"# Sign-off Register — Step 1\nbase_sha: {base}\nhead_sha: {head}\n")
+    (signoffs_dir / "step1-register.md").write_text(
+        f"# Sign-off Register — Step 1\nbase_sha: {base}\nhead_sha: {head}\n"
+    )
 
     # risk-assessment.md scoped correctly
     validators_dir = repo / ".claudetmp" / "oversight" / "validators"
     validators_dir.mkdir(parents=True)
-    (validators_dir / "risk-assessment.md").write_text(f"base_sha: {base}\nhead_sha: {head}\nvalidated_tier: LOW\n")
+    (validators_dir / "risk-assessment.md").write_text(
+        f"base_sha: {base}\nhead_sha: {head}\nvalidated_tier: LOW\n"
+    )
     (validators_dir / "summary.json").write_text('{"composite_score": 0.1}')
 
     # evaluator verdict + handoff artifacts
     oversight_dir = repo / ".claudetmp" / "oversight"
-    (oversight_dir / "step1-evaluation-20260802T060000Z.md").write_text("**Recommendation:** PROCEED\n")
+    (oversight_dir / "step1-evaluation-20260802T060000Z.md").write_text(
+        "**Recommendation:** PROCEED\n"
+    )
     (oversight_dir / "step1-panel-context.md").write_text("x")
     (oversight_dir / "step1-handoff.md").write_text("x")
 
     result = assess_pr_readiness(
-        "cid123", base, head, 1, "LOW",
-        repo_root=repo, system_test_applicable=False, write_state=True,
+        "cid123",
+        base,
+        head,
+        1,
+        "LOW",
+        repo_root=repo,
+        system_test_applicable=False,
+        write_state=True,
     )
     assert result.passed, [(c.check_id, c.detail) for c in result.failures]
     assert result.session_state_written is True
@@ -674,10 +743,17 @@ def test_assess_pr_readiness_all_pass(git_repo):
 @pytest.mark.slow
 def test_assess_pr_readiness_fails_closed_when_artifacts_absent(tmp_path):
     (tmp_path / "scripts" / "framework").mkdir(parents=True)
-    (tmp_path / "scripts" / "framework" / "run_tests_inner_loop.sh").write_text("#!/bin/bash\nexit 0\n")
+    (tmp_path / "scripts" / "framework" / "run_tests_inner_loop.sh").write_text(
+        "#!/bin/bash\nexit 0\n"
+    )
     result = assess_pr_readiness(
-        "cid123", BASE, HEAD, 1, "LOW",
-        repo_root=tmp_path, write_state=False,
+        "cid123",
+        BASE,
+        HEAD,
+        1,
+        "LOW",
+        repo_root=tmp_path,
+        write_state=False,
     )
     assert result.passed is False
     failing_ids = {c.check_id for c in result.failures}
@@ -685,3 +761,411 @@ def test_assess_pr_readiness_fails_closed_when_artifacts_absent(tmp_path):
     assert "REQ-W-05" in failing_ids  # register absent
     assert "REQ-W-13" in failing_ids  # evaluation file absent
     assert "REQ-W-14" in failing_ids  # panel-context/handoff absent
+
+
+# ---------------------------------------------------------------------------
+# REQ-W-08: ledger-aware effective verdict (#2084, ADR-2084 AD-1/AD-2)
+# ---------------------------------------------------------------------------
+
+
+_SRL = pr_readiness._load_oversight_module("second_review_logic.py")
+_VL = _SRL._load_validation_logic()
+_SR_HIGH = {"severity": "high", "file": "a.py", "category": "logic-error", "finding": "boom"}
+_SR_MEDIUM = {"severity": "medium", "file": "c.py", "cwe": "CWE-362", "finding": "race"}
+_SR_CRIT = {"severity": "critical", "file": "e.py", "category": "injection", "finding": "rce"}
+
+
+def _sr_sec(name, obj):
+    return f"## {name}\n```json\n{json.dumps(obj)}\n```\n\n"
+
+
+_SR_CLEAN = _sr_sec("agy — Correctness", {"verdict": "approve", "findings": []})
+
+
+def _sr_rc(*findings, verdict="request_changes"):
+    return _sr_sec("agy — Correctness", {"verdict": verdict, "findings": list(findings)})
+
+
+def _sr_dir(tmp_path):
+    d = tmp_path / ".claudetmp" / "second-review"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _sr_report(d, name, header, sections=""):
+    (d / name).write_text(
+        f"# Second Review — Step 1\nverdict: {header}\nreviewed_range: x..y\n\n{sections}"
+    )
+
+
+def _sr_ledger(d, step, lines):
+    (d / f"step{step}-ledger.jsonl").write_text("".join(ln + "\n" for ln in lines))
+
+
+def _sr_led(finding, disposition):
+    return json.dumps(
+        {
+            "files": _VL._files_of(finding),
+            "class": _VL._class_of_finding(finding),
+            "disposition": disposition,
+        }
+    )
+
+
+def test_second_review_header_only_approve_fails(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve")
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "effective=skipped reason=no-vendor-section" in check.detail
+
+
+def test_second_review_ledgered_blocking_passes(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "request_changes", _sr_rc(_SR_HIGH))
+    _sr_ledger(d, 1, [_sr_led(_SR_HIGH, "filed:#9")])
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is True, check.detail
+    assert (
+        "header='request_changes' effective=approve reason=recomputed-approve dispositioned=1"
+        in check.detail
+    )
+
+
+def test_second_review_medium_only_request_changes_passes(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "request_changes", _sr_rc(_SR_MEDIUM))
+    assert _check_second_review(tmp_path, 1, "HIGH").passed is True
+
+
+def test_second_review_new_blocking_fails_with_fp8(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "request_changes", _sr_rc(_SR_HIGH))
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    fp8 = hashlib.sha256(_VL.fingerprint(_SR_HIGH).encode("utf-8")).hexdigest()[:8]
+    assert check.passed is False
+    for part in (
+        "header='request_changes'",
+        "effective=request_changes",
+        "reason=new-blocking:agy",
+        f"agy:{fp8}:high",
+    ):
+        assert part in check.detail
+
+
+def test_second_review_approve_header_with_critical_fails(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _sr_rc(_SR_CRIT, verdict="approve"))
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "effective=request_changes" in check.detail
+
+
+def test_second_review_sibling_ledgers_ignored(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "request_changes", _sr_rc(_SR_HIGH))
+    _sr_ledger(d, 10, [_sr_led(_SR_HIGH, "fixed")])
+    (d / "step1-r4-ledger.jsonl").write_text(_sr_led(_SR_HIGH, "fixed") + "\n")
+    assert _check_second_review(tmp_path, 1, "HIGH").passed is False
+
+
+def test_second_review_sibling_reports_ignored(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1657-20260924T074756.md", "approve", _SR_CLEAN)
+    _sr_report(d, "step1657-r6-20260923T224340.md", "error")
+    (d / "step1657-notes.md").write_text("verdict: error\n")
+    check = _check_second_review(tmp_path, "1657", "HIGH")
+    assert check.passed is True and "step1657-20260924T074756.md" in check.detail
+
+
+def test_second_review_only_sibling_report_means_no_file(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1657-r4-20260923T224340.md", "approve", _SR_CLEAN)
+    check = _check_second_review(tmp_path, "1657", "HIGH")
+    assert check.passed is False and "no second-review file matching" in check.detail
+
+
+def test_second_review_ledger_edge_cases(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    assert _check_second_review(tmp_path, 1, "HIGH").passed is True  # no ledger file
+    _sr_report(d, "step1-20260802T060000Z.md", "request_changes", _sr_rc(_SR_HIGH))
+    assert _check_second_review(tmp_path, 1, "HIGH").passed is False  # no ledger, new blocking
+    (d / "step1-ledger.jsonl").mkdir()
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "ledger step1-ledger.jsonl unreadable (IsADirectoryError)" in check.detail
+    (d / "step1-ledger.jsonl").rmdir()
+    (d / "step1-ledger.jsonl").write_text("[1]\n")
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "(AttributeError)" in check.detail
+
+
+def test_second_review_oversight_dir_is_module_relative(tmp_path):
+    assert pr_readiness._OVERSIGHT_DIR == (
+        Path(pr_readiness.__file__).resolve().parents[2] / "oversight"
+    )
+    d = _sr_dir(tmp_path)  # tmp_path has no scripts/ directory
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    assert _check_second_review(tmp_path, 1, "HIGH").passed is True
+
+
+def test_second_review_loader_failure_fails_closed(tmp_path, monkeypatch):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(pr_readiness, "_OVERSIGHT_DIR", empty)
+    monkeypatch.delitem(sys.modules, "_pr_readiness_second_review_logic")
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "cannot load second_review_logic" in check.detail
+    sys.modules.pop("_pr_readiness_second_review_logic", None)
+
+
+def test_second_review_latest_own_report_is_judged(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    _sr_report(d, "step1-20260802T070000Z.md", "request_changes", _sr_rc(_SR_HIGH))
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "step1-20260802T070000Z.md" in check.detail
+
+
+def test_second_review_hyphenated_step_id(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1644-T3.0a-20261001T000000.md", "approve", _SR_CLEAN)
+    assert _check_second_review(tmp_path, "1644-T3.0a", "HIGH").passed is True
+    check = _check_second_review(tmp_path, "1644", "HIGH")
+    assert check.passed is False and "no second-review file" in check.detail
+
+
+def test_second_review_detail_is_sanitised(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "appr\x1bove", _SR_CLEAN)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "'appr\\x1bove'" in check.detail and "\x1b" not in check.detail
+    evil = dict(_SR_HIGH, finding="line1\nFAKE LOG LINE \x1b[31mred")
+    _sr_report(d, "step1-20260802T070000Z.md", "request_changes", _sr_rc(evil))
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "FAKE LOG LINE" not in check.detail and "\x1b" not in check.detail
+    assert "\n" not in check.detail
+
+
+def test_second_review_unreadable_report_fails_closed(tmp_path):
+    d = _sr_dir(tmp_path)
+    (d / "step1-20260802T060000Z.md").write_bytes(b"\xff\xfe\x00bad")
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "unreadable (UnicodeDecodeError)" in check.detail
+
+
+def test_second_review_directory_listing_error_fails_closed(tmp_path, monkeypatch):
+    _sr_dir(tmp_path)
+    real_iterdir = Path.iterdir
+
+    def flaky(self):
+        if self.name == "second-review":
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", flaky)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "second-review directory unreadable (PermissionError)" in check.detail
+    (tmp_path / "scripts" / "framework").mkdir(parents=True)
+    (tmp_path / "scripts" / "framework" / "run_tests_inner_loop.sh").write_text("exit 0\n")
+    result = assess_pr_readiness(
+        "cid", BASE, HEAD, 1, "HIGH", repo_root=tmp_path, write_state=False
+    )
+    assert "REQ-W-08" in {c.check_id for c in result.failures}
+
+
+@pytest.mark.parametrize("bad", ["empty", "raises"])
+def test_second_review_defence_in_depth_on_result(tmp_path, monkeypatch, bad):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+
+    def raises(*_a, **_k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(
+        _SRL, "effective_verdict", (lambda *_a, **_k: {}) if bad == "empty" else raises
+    )
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "effective_verdict returned no verdict" in check.detail
+
+
+def test_second_review_is_eighth_check_in_assess_pr_readiness(tmp_path):
+    (tmp_path / "scripts" / "framework").mkdir(parents=True)
+    (tmp_path / "scripts" / "framework" / "run_tests_inner_loop.sh").write_text("exit 0\n")
+    result = assess_pr_readiness(
+        "cid", BASE, HEAD, 1, "HIGH", repo_root=tmp_path, write_state=False
+    )
+    ids = [c.check_id for c in result.checks]
+    assert ids.index("REQ-W-08") == 7
+    assert ids[6] == "REQ-W-07"
+
+
+def test_second_review_loader_spec_none_fails_closed(tmp_path, monkeypatch):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    monkeypatch.delitem(sys.modules, "_pr_readiness_second_review_logic")
+    monkeypatch.setattr(
+        pr_readiness.importlib.util, "spec_from_file_location", lambda *_a, **_k: None
+    )
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "cannot load second_review_logic (ImportError)" in check.detail
+
+
+def test_second_review_loader_spec_without_loader_fails_closed(tmp_path, monkeypatch):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    monkeypatch.delitem(sys.modules, "_pr_readiness_second_review_logic")
+
+    class _Spec:
+        loader = None
+
+    monkeypatch.setattr(
+        pr_readiness.importlib.util, "spec_from_file_location", lambda *_a, **_k: _Spec()
+    )
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "cannot load second_review_logic" in check.detail
+
+
+def test_render_new_blocking_shapes():
+    render = pr_readiness._render_new_blocking
+    assert render(None) == "" and render("x") == "" and render([]) == ""
+    entries = [
+        "not-a-dict",
+        {"vendor": "agy", "fp8": "deadbeef", "severity": "high", "summary": "SECRET TEXT"},
+        {"vendor": "codex", "fp8": None, "severity": "blocking", "summary": "synthetic:malformed"},
+    ]
+    assert render(entries) == "agy:deadbeef:high, codex:synthetic:malformed"
+    many = [{"vendor": "agy", "fp8": f"{i:08x}", "severity": "high"} for i in range(12)]
+    out = render(many)
+    assert out.endswith(", +2 more") and out.count("agy:") == 10
+    assert render(many[:10]).count("more") == 0
+    assert (
+        render(many, limit=3) == "agy:00000000:high, agy:00000001:high, agy:00000002:high, +9 more"
+    )
+
+
+def test_second_review_synthetic_blocking_is_named_in_detail(tmp_path):
+    d = _sr_dir(tmp_path)
+    prose = "## Critical Issues\nMUST FIX: broken"
+    _sr_report(
+        d, "step1-20260802T060000Z.md", "request_changes", f"## agy - X\n```json\n{prose}\n```\n"
+    )
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "agy:synthetic:prose-request-changes" in check.detail
+    assert "MUST FIX" not in check.detail
+
+
+def test_second_review_passing_detail_counts(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "request_changes", _sr_rc(_SR_HIGH, _SR_MEDIUM))
+    _sr_ledger(d, 1, [_sr_led(_SR_HIGH, "fixed")])
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is True
+    assert "dispositioned=1 nonblocking=1 resolved=1" in check.detail
+
+
+def test_second_review_below_medium_not_required(tmp_path):
+    check = _check_second_review(tmp_path, 1, "LOW")
+    assert check.passed is True and "not required" in check.detail
+    assert _check_second_review(tmp_path, 1, "MEDIUM").passed is False
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "step1-2026080T060000Z.md",
+        "step1-202608020T060000Z.md",
+        "step1-20260802T06000Z.md",
+        "step1-20260802T0600000Z.md",
+        "step1-20260802T060000ZZ.md",
+        "step1-20260802T060000Z.md.bak",
+        "step1-20260802T060000Z.mdx",
+        "xstep1-20260802T060000Z.md",
+        "step1-20260802T060000z.md",
+    ],
+)
+def test_second_review_malformed_report_names_are_ignored(tmp_path, name):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, name, "approve", _SR_CLEAN)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "no second-review file matching" in check.detail
+
+
+def test_second_review_both_timestamp_forms_are_accepted(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000.md", "approve", _SR_CLEAN)
+    assert _check_second_review(tmp_path, 1, "HIGH").passed is True
+    (d / "step1-20260802T060000.md").unlink()
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    assert _check_second_review(tmp_path, 1, "HIGH").passed is True
+
+
+def test_second_review_step_id_is_escaped_not_a_regex(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1x0-20260802T060000Z.md", "approve", _SR_CLEAN)
+    _sr_report(d, "step1a0-20260802T060000Z.md", "approve", _SR_CLEAN)
+    check = _check_second_review(tmp_path, "1.0", "HIGH")
+    assert check.passed is False and "no second-review file matching" in check.detail
+    _sr_report(d, "step1.0-20260802T060000Z.md", "approve", _SR_CLEAN)
+    check = _check_second_review(tmp_path, "1.0", "HIGH")
+    assert check.passed is True and "step1.0-20260802T060000Z.md" in check.detail
+
+
+def test_second_review_latest_is_chosen_by_sorted_name_not_listing_order(tmp_path, monkeypatch):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    _sr_report(d, "step1-20260802T070000Z.md", "request_changes", _sr_rc(_SR_HIGH))
+    real_iterdir = Path.iterdir
+
+    def newest_first(self):
+        return iter(sorted(real_iterdir(self), reverse=True))
+
+    monkeypatch.setattr(Path, "iterdir", newest_first)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "step1-20260802T070000Z.md" in check.detail
+    monkeypatch.setattr(Path, "iterdir", lambda self: iter(sorted(real_iterdir(self))))
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "step1-20260802T070000Z.md" in check.detail
+
+
+def test_second_review_missing_directory_is_no_file_not_unreadable(tmp_path):
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "no second-review file matching" in check.detail
+    assert "unreadable" not in check.detail
+
+
+def test_render_new_blocking_rejects_non_list_containers():
+    entry = {"vendor": "agy", "fp8": "deadbeef", "severity": "high"}
+    assert pr_readiness._render_new_blocking((entry,)) == ""
+    assert pr_readiness._render_new_blocking({"k": entry}) == ""
+    assert pr_readiness._render_new_blocking([entry]) == "agy:deadbeef:high"
+
+
+def test_load_oversight_module_pops_sys_modules_on_exec_failure(monkeypatch, tmp_path):
+    (tmp_path / "boom_mod.py").write_text("raise RuntimeError('boom')\n")
+    monkeypatch.setattr(pr_readiness, "_OVERSIGHT_DIR", tmp_path)
+    with pytest.raises(RuntimeError):
+        pr_readiness._load_oversight_module("boom_mod.py")
+    assert "_pr_readiness_boom_mod" not in sys.modules
+    with pytest.raises(RuntimeError):
+        pr_readiness._load_oversight_module("boom_mod.py")
+
+
+def test_render_new_blocking_never_emits_reviewer_text_without_fingerprint():
+    render = pr_readiness._render_new_blocking
+    entries = [
+        {"vendor": "agy", "fp8": None, "severity": "blocking", "summary": "evil\nINJECTED"},
+        {"vendor": "codex", "fp8": "", "severity": "blocking", "summary": None},
+        {"vendor": "agy", "fp8": None, "severity": "blocking", "summary": "synthetic:malformed"},
+    ]
+    assert (
+        render(entries) == "agy:<no-fingerprint>, codex:<no-fingerprint>, agy:synthetic:malformed"
+    )

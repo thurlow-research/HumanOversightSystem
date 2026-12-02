@@ -21,6 +21,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 _MOD_PATH = Path(__file__).resolve().parents[2] / "scripts" / "oversight" / "validation_logic.py"
 _spec = importlib.util.spec_from_file_location("validation_logic", _MOD_PATH)
 assert _spec is not None and _spec.loader is not None
@@ -774,3 +776,161 @@ def test_cmd_process_exactly_cap_has_no_more_line(tmp_path, capsys):
     lines = capsys.readouterr().err.splitlines()
     assert len(lines) == 51
     assert not any("more silenced" in ln for ln in lines)
+
+
+# ── #2084: compute_verdict_from_set core ──────────────────────────────────────
+_HIGH_A = {"severity": "high", "file": "a.py", "category": "logic-error", "finding": "x"}
+_DEGEN = {"severity": "high", "files": ["a.py"], "finding": "no class"}
+
+
+def _core_corpus():
+    """(blocks, ledger_lines, strict_empty) cases covering every counted path."""
+    fixed = json.dumps({"files": ["a.py"], "class": "logic-error", "disposition": "fixed"})
+    noise = json.dumps({"files": ["a.py"], "class": "logic-error", "disposition": "noise"})
+    degen_silence = json.dumps({"files": ["a.py"], "class": "", "disposition": "fixed"})
+    return [
+        ([], [], False),
+        ([], [], True),
+        ([{"verdict": "error", "findings": []}], [], False),
+        ([{"verdict": "error", "findings": [], "extraction_error": "offset 3"}], [], False),
+        ([{"verdict": "request_changes", "findings": None}], [], False),
+        ([{"verdict": "reject", "findings": []}], [], False),
+        ([{"verdict": "request_changes", "findings": []}], [], False),
+        ([{"verdict": "approve", "findings": [_HIGH_A]}], [], False),
+        ([{"verdict": "approve", "findings": [_HIGH_A]}], [fixed], False),
+        (
+            [{"findings": [{"severity": "critical", "files": ["b.py"], "type": "t"}, _HIGH_A]}],
+            [fixed],
+            False,
+        ),
+        ([{"findings": [{"severity": "blocking", "files": ["c.py"], "type": "t"}]}], [], False),
+        ([{"findings": [_DEGEN]}], [degen_silence], False),
+        ([{"findings": [_HIGH_A]}], [noise], False),
+        (
+            [{"findings": [{"severity": "medium", "finding": "m"}, {"severity": "low"}]}],
+            [],
+            False,
+        ),
+        ([{"verdict": "approve", "findings": [1, "x", None, {"severity": "medium"}]}], [], False),
+        ([{"attacks": [_HIGH_A], "findings": [{"severity": "low"}]}], [fixed, "not json"], False),
+    ]
+
+
+def _seen_from(tmp_path, lines):
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text("".join(ln + "\n" for ln in lines))
+    return str(ledger)
+
+
+def test_compute_verdict_is_byte_identical_to_core_projection(tmp_path):
+    for blocks, lines, strict in _core_corpus():
+        ledger = _seen_from(tmp_path, lines)
+        got = validation_logic.compute_verdict(blocks, ledger, strict_empty=strict)
+        core = validation_logic.compute_verdict_from_set(
+            blocks, load_ledger(ledger), strict_empty=strict
+        )
+        projected = {
+            k: v for k, v in core.items() if k not in ("new_blocking", "nonblocking_count")
+        }
+        assert json.dumps(got) == json.dumps(projected)
+        assert list(got) == [
+            "verdict",
+            "highest_severity",
+            "blocking_count",
+            "new_blocking_count",
+            "dedup_count",
+            "silenced",
+        ]
+
+
+def test_compute_verdict_from_set_invariants(tmp_path):
+    synthetic = {
+        "synthetic:extraction-error",
+        "synthetic:vendor-error",
+        "synthetic:malformed",
+        "synthetic:basis-less",
+    }
+    for blocks, lines, strict in _core_corpus():
+        core = validation_logic.compute_verdict_from_set(
+            blocks, load_ledger(_seen_from(tmp_path, lines)), strict_empty=strict
+        )
+        assert list(core)[-2:] == ["new_blocking", "nonblocking_count"]
+        assert len(core["new_blocking"]) == core["new_blocking_count"]
+        assert len(core["silenced"]) == core["dedup_count"]
+        for entry in core["new_blocking"]:
+            if entry["fingerprint"] is None:
+                assert entry["severity"] == "blocking"
+                assert entry["summary"] in synthetic
+        expected_nonblocking = sum(
+            1
+            for b in blocks
+            for key in ("findings", "attacks")
+            for i in (b.get(key) if isinstance(b.get(key), list) else [])
+            if isinstance(i, dict)
+            and str(i.get("severity", "low")).strip().lower()
+            not in validation_logic.BLOCKING_SEVERITIES
+        )
+        assert core["nonblocking_count"] == expected_nonblocking
+
+
+@pytest.mark.parametrize(
+    "block, summary",
+    [
+        ({"verdict": "error", "findings": []}, "synthetic:vendor-error"),
+        (
+            {"verdict": "error", "findings": [], "extraction_error": "x"},
+            "synthetic:extraction-error",
+        ),
+        ({"verdict": "request_changes", "findings": None}, "synthetic:malformed"),
+        ({"verdict": "reject", "findings": []}, "synthetic:malformed"),
+        ({"verdict": "request_changes", "findings": []}, "synthetic:basis-less"),
+    ],
+)
+def test_core_synthetic_new_blocking_entry_is_exact(block, summary):
+    core = validation_logic.compute_verdict_from_set([block], frozenset())
+    assert core["new_blocking"] == [
+        {"fingerprint": None, "severity": "blocking", "summary": summary}
+    ]
+    assert core["new_blocking_count"] == 1 and core["verdict"] == "request_changes"
+
+
+def test_core_new_blocking_vs_silenced_split_and_nonblocking_count():
+    seen = frozenset({validation_logic.fingerprint(_HIGH_A)})
+    other = {"severity": "critical", "file": "z.py", "category": "injection", "finding": "rce"}
+    medium = {"severity": "medium", "file": "m.py", "category": "x", "finding": "m"}
+    core = validation_logic.compute_verdict_from_set(
+        [{"findings": [_HIGH_A, other, medium, {"severity": "low"}, "junk", 3]}], seen
+    )
+    assert [(e["severity"], e["summary"]) for e in core["new_blocking"]] == [
+        ("critical", validation_logic._summarize(other))
+    ]
+    assert core["new_blocking"][0]["fingerprint"] == validation_logic.fingerprint(other)
+    assert [e["fingerprint"] for e in core["silenced"]] == [validation_logic.fingerprint(_HIGH_A)]
+    assert core["nonblocking_count"] == 2
+    assert (core["blocking_count"], core["new_blocking_count"], core["dedup_count"]) == (2, 1, 1)
+
+
+@pytest.mark.parametrize("sev", ["critical", "high", "blocking"])
+def test_core_blocking_severities_each_block(sev):
+    item = {"severity": sev, "file": "q.py", "category": "c", "finding": "f"}
+    core = validation_logic.compute_verdict_from_set([{"findings": [item]}], frozenset())
+    assert core["verdict"] == "request_changes"
+    assert [e["severity"] for e in core["new_blocking"]] == [sev]
+    assert core["nonblocking_count"] == 0
+
+
+@pytest.mark.parametrize("sev", ["medium", "low", "none", "Major"])
+def test_core_non_blocking_severities_never_block(sev):
+    item = {"severity": sev, "file": "q.py", "category": "c", "finding": "f"}
+    core = validation_logic.compute_verdict_from_set([{"findings": [item]}], frozenset())
+    assert core["verdict"] == "approve" and core["new_blocking"] == []
+    assert core["nonblocking_count"] == 1
+
+
+def test_core_seen_is_used_only_through_membership():
+    class _Seen:
+        def __contains__(self, fp):
+            return fp == validation_logic.fingerprint(_HIGH_A)
+
+    core = validation_logic.compute_verdict_from_set([{"findings": [_HIGH_A]}], _Seen())
+    assert core["verdict"] == "approve" and core["dedup_count"] == 1
