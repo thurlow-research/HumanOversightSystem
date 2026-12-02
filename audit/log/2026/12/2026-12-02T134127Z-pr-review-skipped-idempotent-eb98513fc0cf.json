@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","event":"pr-review-skipped-idempotent","head_sha":"9f1a879bb4961040a04b84e95e85937dd2e87af9","pr":2483,"prior_review_id":6145683159,"reason":"verdict already posted on this head; only newer non-App entry is human-proxy readiness summary (no new information); needs-human present, ScottThurlow requested; required lens set empty"}
