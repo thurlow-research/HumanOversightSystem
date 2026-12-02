@@ -535,6 +535,9 @@ show a completed review is an orphan, not a stalled branch: re-run the full chai
    if the ref is only on origin. `reap-orphans --list-archives` lists the archives, flagging
    those older than 90 days, where age is the age of the tip commit, not of the archive. Pruning
    them is a separate, human-authorized step.
+   `bin/hos-cron` also runs `reap-orphans --max-deletions 25` (local and remote) at most once
+   per 6 h (`worker_branch_reap`, default `on`, #2286 slice 2), so an agent never runs it by hand;
+   the `--dry-run`-first rule above applies to a manual run outside that schedule.
    `prune-attempts` also archives an unlanded tip locally (`refs/archive/reap/...`) before
    deleting it, keeping the branch on `reason=archive-failed` (exit 3), and deletes the remote head of
    each attempt it deletes.

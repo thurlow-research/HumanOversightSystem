@@ -4194,17 +4194,24 @@ class TestOverseerBranchHygiene:
     """The overseer cycle runs `readopt reap-orphans --local-only` once a day (dry-run by
     default, mode set by the operator) and, at cycle end, sweeps stale review worktrees."""
 
-    def _stubs(self, cron, out="", rc=0):
-        """Stub readopt and review_worktree.sh: each records its argv; readopt prints `out`."""
+    def _stubs(self, cron, out="", rc=0, landed_out="", landed_rc=0):
+        """Stub readopt and review_worktree.sh: each records its argv. readopt prints `out` and
+        exits `rc`, except for the `reap-landed` subcommand, which prints `landed_out` and exits
+        `landed_rc` (the worker runs both; overseer tests never call `reap-landed`)."""
         cron.readopt_log = cron.repo.parent / "readopt_argv.log"
         cron.cleanup_log = cron.repo.parent / "cleanup_argv.log"
         out_file = cron.repo.parent / "readopt_out.txt"
         out_file.write_text(out)
+        landed_file = cron.repo.parent / "readopt_landed_out.txt"
+        landed_file.write_text(landed_out)
         stub = cron.repo / "scripts" / "automation" / "readopt.py"
         stub.parent.mkdir(parents=True, exist_ok=True)
         stub.write_text(
             "import sys\n"
             f"open({str(cron.readopt_log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1] == 'reap-landed':\n"
+            f"    sys.stdout.write(open({str(landed_file)!r}).read())\n"
+            f"    sys.exit({landed_rc})\n"
             f"sys.stdout.write(open({str(out_file)!r}).read())\n"
             f"sys.exit({rc})\n"
         )
@@ -4776,11 +4783,21 @@ class TestOverseerBranchHygiene:
         assert esc["result"] == "filed"
 
     def test_i8_worker_reap_landed_failure_is_audited(self, cron):
-        self._stubs(cron, out="", rc=124)
+        self._stubs(cron, landed_rc=124, out=self._SUMMARY_OK)
         r = cron.run(role="worker")
         assert r.returncode == 0, r.stdout + r.stderr
-        (ab,) = cron.audit_records("cycle-branch-reap-aborted")
-        assert (ab["role"], ab["mode"], ab["rc"], ab["reason"]) == ("worker", "on", 124, "timeout")
+        (ab,) = [
+            e
+            for e in cron.audit_records("cycle-branch-reap-aborted")
+            if e.get("cmd") == "reap-landed"
+        ]
+        assert (ab["role"], ab["mode"], ab["rc"], ab["reason"], ab["cmd"]) == (
+            "worker",
+            "on",
+            124,
+            "timeout",
+            "reap-landed",
+        )
 
     def test_h9_each_kept_worktree_is_audited_with_pr_path_reason(self, cron):
         self._stubs(cron)
@@ -4790,6 +4807,460 @@ class TestOverseerBranchHygiene:
         assert (rec["pr"], rec["reason"]) == (8, "head-moved")
         assert rec["path"] == "/x/hos-review-pr8.abcdef/wt"
         assert len(cron.audit_records("cycle-review-worktree-cleanup")) == 1
+
+    # ---- O1 (TD-2286 §11.6 B3): overseer golden output, full lines + audit key sets ----------
+    # Written and green against the pre-refactor launcher BEFORE the block moved into
+    # _branch_reap_orphans, so it proves the baseline the shared function must reproduce.
+
+    @staticmethod
+    def _log_lines(stdout):
+        """Cycle log lines with the `[hos-overseer-cron:hos] <timestamp> ` prefix removed."""
+        pre = re.compile(r"^\[hos-overseer-cron:hos\] \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ")
+        return [pre.sub("", ln, count=1) for ln in stdout.splitlines() if pre.match(ln)]
+
+    _AUDIT_BASE = {"event", "role", "timestamp"}
+
+    def _keys(self, cron, event):
+        # audit_records globs by prefix, so `cycle-branch-reap` also matches its siblings.
+        (rec,) = [e for e in cron.audit_records(event) if e["event"] == event]
+        assert rec["role"] == "overseer"
+        return set(rec) - self._AUDIT_BASE
+
+    def test_o1_overseer_golden_warn_and_prefix_lines(self, cron):
+        self._stubs(cron, out=f"WOULD-REAP branch=a reason=b where=local pr=- tip={SHA7}\n", rc=2)
+        r = self._run(cron)
+        lines = self._log_lines(r.stdout)
+        assert (
+            f"readopt-overseer: WOULD-REAP branch=a reason=b where=local pr=- tip={SHA7}" in lines
+        )
+        assert "WARN: readopt reap-orphans (overseer) failed (rc=2) — continuing (#2287)" in lines
+        assert (
+            "WARN: overseer branch reap (mode=dry-run) aborted or failed: reason=no-summary rc=2"
+            " — a dry run deletes nothing (#2405)"
+        ) in lines
+
+    def test_o1_overseer_golden_config_invalid_line(self, cron):
+        self._stubs(cron)
+        r = self._run(cron, HOS_OVERSEER_BRANCH_REAP="bogus")
+        assert (
+            "WARN: unrecognized overseer_branch_reap value 'bogus' — treating as off (#2287)"
+            in self._log_lines(r.stdout)
+        )
+        assert self._keys(cron, "cycle-branch-reap-config-invalid") == {"value"}
+
+    def test_o1_overseer_golden_shallow_dry_run_and_abort_lines(self, cron):
+        self._stubs(cron, out=self._SUMMARY_ABORT, rc=2)
+        r = self._run(cron, HOS_OVERSEER_BRANCH_REAP="on")
+        assert (
+            "WARN: overseer branch reap (mode=on) aborted or failed: reason=shallow-clone rc=2"
+            " — nothing was deleted by this run (#2405)"
+        ) in self._log_lines(r.stdout)
+        assert self._keys(cron, "cycle-branch-reap-summary") == {
+            "mode", "reaped_local", "reaped_remote", "kept", "failed", "aborted", "shallow", "rc",
+        }  # fmt: skip
+        assert self._keys(cron, "cycle-branch-reap-aborted") == {"mode", "rc", "reason"}
+        assert self._keys(cron, "cycle-branch-reap-shallow-escalated") == {"result"}
+        assert not [
+            e
+            for e in cron.audit_records("cycle-branch-reap")
+            if e["event"] == "cycle-branch-reap-remote-skipped"
+        ]
+
+    def test_o1_overseer_golden_dry_run_shallow_warn_line(self, cron):
+        out = (
+            "SUMMARY reaped_local=0 reaped_remote=0 kept=5 failed=0 deferred=0 api_calls=3"
+            " aborted=0 remote_skipped=1 recheck=skipped archived=0 shallow=1 abort_reason=none\n"
+        )
+        self._stubs(cron, out=out)
+        r = self._run(cron)
+        lines = self._log_lines(r.stdout)
+        assert (
+            "WARN: overseer clone is shallow — the dry-run preview is unreliable and a real run"
+            " deletes nothing; do not switch overseer_branch_reap to on on the strength of it"
+            " (#2405)"
+        ) in lines
+        assert self._keys(cron, "cycle-branch-reap-dry-run") == {
+            "would_reap", "would_local", "would_remote", "kept", "aborted", "items", "shallow",
+        }  # fmt: skip
+        # B1 is worker-only: the overseer's remote_skipped=1 SUMMARY must stay silent.
+        assert not any("remote phase skipped" in ln for ln in lines)
+        assert not [
+            e
+            for e in cron.audit_records("cycle-branch-reap")
+            if e["event"] == "cycle-branch-reap-remote-skipped"
+        ]
+
+    def test_o1_overseer_golden_archive_and_git_error_lines_and_event_keys(self, cron):
+        ref = f"refs/archive/reap/worker-5-x@{SHA7[:12]}"
+        self._stubs(
+            cron,
+            out=(
+                f"REAPED branch=pr-7 reason=review-pr-done where=local pr=#7 tip={SHA7}\n"
+                f"REAP-FAILED branch=pr-8 reason=delete-failed where=local tip={SHA7}\n"
+                f"ARCHIVED branch=worker-5-x where=local ref={ref} tip={SHA7}\n"
+                f"KEEP branch=worker-6-y reason=archive-failed where=local tip={SHA7}\n"
+                "WARN: git-error KEEPs=9 exceeds 3 \u2014 first stderr: fatal: Read-only file system\n"
+            ),
+        )
+        r = self._run(cron, HOS_OVERSEER_BRANCH_REAP="on")
+        lines = self._log_lines(r.stdout)
+        assert (
+            "WARN: readopt (overseer) could not archive worker-6-y — branch kept (#2314)" in lines
+        )
+        assert (
+            "WARN: readopt (overseer) hit 9 git-error KEEPs (threshold 3) — is .git read-only?"
+            " first stderr: fatal: Read-only file system (#2313)"
+        ) in lines
+        reap_keys = {"branch", "reason", "where", "pr", "tip"}
+        assert self._keys(cron, "cycle-branch-reap") == reap_keys
+        assert self._keys(cron, "cycle-branch-reap-failed") == reap_keys
+        assert self._keys(cron, "cycle-branch-reap-archived") == {"branch", "where", "ref", "tip"}
+        assert self._keys(cron, "cycle-branch-reap-archive-failed") == {"branch", "where", "tip"}
+        assert self._keys(cron, "cycle-branch-reap-git-error") == {"count", "threshold", "cause"}
+        assert self._keys(cron, "cycle-branch-reap-aborted") == {"mode", "rc", "reason"}
+
+
+# ──────────────── Worker branch reap wiring (#2286 slice 2, W1-W16) ────────────────
+class TestWorkerBranchReap:
+    """The worker cycle runs `readopt reap-orphans --max-deletions 25` (local branches AND remote
+    worker-* heads) at most once per 6 h, default on, right after `reap-landed`."""
+
+    _stubs = TestOverseerBranchHygiene._stubs
+    _invocations = TestOverseerBranchHygiene._invocations
+    _log_lines = staticmethod(
+        lambda stdout: [
+            re.sub(r"^\[hos-worker-cron:hos\] \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ", "", ln, count=1)
+            for ln in stdout.splitlines()
+            if ln.startswith("[hos-worker-cron:hos] ")
+        ]
+    )
+
+    SUMMARY_OK = (
+        "SUMMARY reaped_local=1 reaped_remote=1 kept=4 failed=0 deferred=0 api_calls=3"
+        " aborted=0 remote_skipped=0 recheck=done archived=0 shallow=0 abort_reason=none\n"
+    )
+    ORPHANS = "reap-orphans --max-deletions 25"
+
+    def _run(self, cron, **env):
+        return cron.run(role="worker", env_overrides=env)
+
+    def stamp(self, cron):
+        return cron.state / "branch-reap" / "worker-hos.last"
+
+    def _orphan_calls(self, cron):
+        return [ln for ln in self._invocations(cron) if ln.startswith("reap-orphans")]
+
+    def _events(self, cron, event):
+        return [e for e in cron.audit_records("cycle-branch-reap") if e["event"] == event]
+
+    def test_w1_default_mode_is_on_after_reap_landed_and_stamps(self, cron):
+        self._stubs(cron, out=self.SUMMARY_OK)
+        r = self._run(cron)
+        assert r.returncode == 0, r.stdout + r.stderr
+        # 300 is _BO_REAP_GRACE_SECS in bin/hos-cron (pinned here so a change fails loudly).
+        assert re.search(r"^_BO_REAP_GRACE_SECS=300\b", HOS_CRON.read_text(), re.M)
+        assert self._invocations(cron) == ["reap-landed --grace-secs 300", self.ORPHANS]
+        assert not any(
+            "--local-only" in ln or "--remote-only" in ln for ln in self._invocations(cron)
+        )
+        assert self.stamp(cron).exists()
+
+    @pytest.mark.parametrize("mode", ["dry-run", "off", "bogus"])
+    def test_w2_modes(self, cron, mode):
+        self._stubs(cron, out=self.SUMMARY_OK)
+        r = self._run(cron, HOS_WORKER_BRANCH_REAP=mode)
+        assert r.returncode == 0, r.stdout + r.stderr
+        invalid = self._events(cron, "cycle-branch-reap-config-invalid")
+        if mode == "dry-run":
+            assert self._invocations(cron)[1:] == [self.ORPHANS + " --dry-run"]
+            assert self.stamp(cron).exists()
+        else:
+            assert self._invocations(cron) == ["reap-landed --grace-secs 300"]
+            assert not self.stamp(cron).exists()
+        if mode == "bogus":
+            assert "unrecognized worker_branch_reap value 'bogus'" in r.stdout
+            assert len(invalid) == 1 and invalid[0]["role"] == "worker"
+        else:
+            assert not invalid
+
+    def test_w3_projects_conf_value_is_read_and_env_wins(self, cron):
+        self._stubs(cron, out=self.SUMMARY_OK)
+        with (cron.home / ".config" / "hos" / "projects.conf").open("a") as f:
+            f.write("hos_worker_branch_reap=off\n")
+        self._run(cron)
+        assert self._orphan_calls(cron) == []
+        self._run(cron, HOS_WORKER_BRANCH_REAP="on")
+        assert self._orphan_calls(cron) == [self.ORPHANS]
+
+    def test_w4_stamp_younger_than_6h_skips_and_older_runs(self, cron):
+        self._stubs(cron, out=self.SUMMARY_OK)
+        self.stamp(cron).parent.mkdir(parents=True)
+        self.stamp(cron).touch()
+        old = time.time() - 5 * 3600
+        os.utime(self.stamp(cron), (old, old))
+        self._run(cron)
+        assert self._orphan_calls(cron) == []
+        assert self._invocations(cron) == ["reap-landed --grace-secs 300"]
+        old = time.time() - 7 * 3600
+        os.utime(self.stamp(cron), (old, old))
+        self._run(cron)
+        assert self._orphan_calls(cron) == [self.ORPHANS]
+
+    def test_w5_failing_run_warns_stamps_and_the_cycle_continues(self, cron):
+        self._stubs(cron, rc=2)
+        r = self._run(cron)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "WARN: readopt reap-orphans (worker) failed (rc=2) — continuing (#2286)" in (
+            self._log_lines(r.stdout)
+        )
+        assert self.stamp(cron).exists()
+        assert cron.claude_ran()
+
+    def test_w6_reaped_and_failed_remote_lines_are_audited_with_role_worker(self, cron):
+        self._stubs(
+            cron,
+            out=(
+                f"REAPED branch=worker-5-x reason=pr-merged where=remote pr=#5 tip={SHA7}\n"
+                f"REAP-FAILED branch=worker-6-y reason=cas-or-push-failed where=remote tip={SHA7}\n"
+                + self.SUMMARY_OK
+            ),
+        )
+        r = self._run(cron)
+        assert (
+            f"readopt-worker: REAPED branch=worker-5-x reason=pr-merged where=remote pr=#5 tip={SHA7}"
+            in self._log_lines(r.stdout)
+        )
+        (rec,) = self._events(cron, "cycle-branch-reap")
+        assert rec["role"] == "worker" and rec["branch"] == "worker-5-x"
+        assert (rec["reason"], rec["where"], rec["pr"], rec["tip"]) == (
+            "pr-merged",
+            "remote",
+            "#5",
+            SHA7,
+        )
+        (fail,) = self._events(cron, "cycle-branch-reap-failed")
+        assert fail["role"] == "worker" and fail["pr"] == "-"
+        assert (fail["reason"], fail["where"]) == ("cas-or-push-failed", "remote")
+        # The reap-landed and reap-orphans outputs are parsed separately.
+        assert all(e.get("reason") != "landed" for e in self._events(cron, "cycle-branch-reap"))
+
+    def test_w7_on_run_writes_one_summary_and_no_abort(self, cron):
+        self._stubs(cron, out=self.SUMMARY_OK)
+        self._run(cron)
+        (summ,) = self._events(cron, "cycle-branch-reap-summary")
+        assert (summ["role"], summ["mode"], summ["reaped_local"], summ["reaped_remote"]) == (
+            "worker",
+            "on",
+            1,
+            1,
+        )
+        assert summ["rc"] == 0
+        assert not self._events(cron, "cycle-branch-reap-aborted")
+
+    def test_w8_timeout_is_an_abort_without_a_cmd_key_and_stamps(self, cron):
+        self._stubs(cron, out="", rc=124)
+        r = self._run(cron)
+        (ab,) = self._events(cron, "cycle-branch-reap-aborted")
+        assert (ab["role"], ab["mode"], ab["rc"], ab["reason"]) == ("worker", "on", 124, "timeout")
+        assert "cmd" not in ab
+        assert "WARN: worker branch reap (mode=on) aborted or failed: reason=timeout" in r.stdout
+        assert "deletions before the failure may have occurred" in r.stdout
+        assert self.stamp(cron).exists()
+
+    def test_w9_dry_run_writes_one_dry_run_event_and_no_reap_events(self, cron):
+        self._stubs(
+            cron,
+            out=(
+                f"WOULD-REAP branch=worker-5-x reason=pr-merged where=remote pr=#5 tip={SHA7}\n"
+                + self.SUMMARY_OK
+            ),
+        )
+        self._run(cron, HOS_WORKER_BRANCH_REAP="dry-run")
+        (rec,) = self._events(cron, "cycle-branch-reap-dry-run")
+        assert rec["role"] == "worker" and rec["would_remote"] == 1
+        assert not self._events(cron, "cycle-branch-reap")
+
+    def test_w10_shallow_clone_aborts_but_never_files_an_issue(self, cron):
+        abort = (
+            "SUMMARY reaped_local=0 reaped_remote=0 kept=0 failed=0 deferred=0 api_calls=0"
+            " aborted=1 remote_skipped=0 recheck=none archived=0 shallow=1"
+            " abort_reason=shallow-clone\n"
+        )
+        self._stubs(cron, out=abort, rc=2)
+        r = self._run(cron)
+        assert r.returncode == 0, r.stdout + r.stderr
+        (ab,) = self._events(cron, "cycle-branch-reap-aborted")
+        assert (ab["role"], ab["reason"]) == ("worker", "shallow-clone")
+        assert not cron.aa_issue_marker.exists()
+        assert not self._events(cron, "cycle-branch-reap-shallow-escalated")
+        assert not (cron.state / "branch-reap" / "worker-hos.shallow-escalated").exists()
+
+    def test_w11_reap_landed_failure_is_distinguished_and_does_not_skip_orphans(self, cron):
+        self._stubs(cron, landed_rc=124, out=self.SUMMARY_OK)
+        self._run(cron)
+        (ab,) = self._events(cron, "cycle-branch-reap-aborted")
+        assert (ab["cmd"], ab["role"], ab["mode"], ab["rc"], ab["reason"]) == (
+            "reap-landed",
+            "worker",
+            "on",
+            124,
+            "timeout",
+        )
+        assert self._orphan_calls(cron) == [self.ORPHANS]
+
+    def test_w12_overseer_never_runs_the_worker_reap(self, cron):
+        self._stubs(cron, out=self.SUMMARY_OK)
+        r = cron.run(
+            role="overseer",
+            env_overrides={"HOS_WORKER_BRANCH_REAP": "on", "HOS_TEST_OPEN_PR_NUMS": "123"},
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert not any("--max-deletions 25" in ln for ln in self._invocations(cron))
+        assert not self.stamp(cron).exists()
+        assert "readopt-worker:" not in r.stdout
+
+    def test_w13_one_shared_function_and_two_call_sites(self):
+        text = HOS_CRON.read_text()
+        assert text.count("_branch_reap_orphans() {") == 1
+        assert len(re.findall(r"^\s*_branch_reap_orphans (overseer|worker) ", text, re.M)) == 2
+        assert text.count("_RB_EVENT_RE=") == 1
+        assert len(re.findall(r"^\s*_rb_sh_prefix=", text, re.M)) == 1
+        (worker_call,) = re.findall(r"^\s*_branch_reap_orphans worker .*$", text, re.M)
+        assert "--max-deletions 25" in worker_call and " 360 " in worker_call
+        # B2: a `local x="$(...)"` anywhere in the function would mask the exit status.
+        body = text[text.index("_branch_reap_orphans() {") :]
+        body = body[: body.index("\n}\n")]
+        assert not re.search(r"^\s*local\b[^\n]*=\"?\$\(", body, re.M)
+        assert re.findall(r"^\s*local\b.*$", body, re.M) == ["  local role mode tag stamp_mins"]
+
+    def test_w14_docs_describe_the_worker_reap(self):
+        text = (HOS_CRON.parent.parent / "docs" / "CRON-SETUP.md").read_text()
+        section = text[text.index("### Worker branch hygiene") :].split("\n### ", 1)[0]
+        for needle in (
+            "worker_branch_reap",
+            "branch-reap/worker-<project>.last",
+            "6 h",
+            "--max-deletions 25",
+        ):
+            assert needle in section, needle
+
+    def test_w15_remote_skipped_is_surfaced_for_the_worker_only(self, cron):
+        skipped = self.SUMMARY_OK.replace("remote_skipped=0", "remote_skipped=1")
+        self._stubs(cron, out=skipped)
+        # The overseer's remote phase is always skipped (--local-only): it must stay silent.
+        o = cron.run(role="overseer", env_overrides={"HOS_TEST_OPEN_PR_NUMS": "123"})
+        assert o.returncode == 0, o.stdout + o.stderr
+        assert "remote phase skipped" not in o.stdout
+        assert not self._events(cron, "cycle-branch-reap-remote-skipped")
+
+        r = self._run(cron)
+        (rec,) = self._events(cron, "cycle-branch-reap-remote-skipped")
+        assert (rec["role"], rec["mode"]) == ("worker", "on")
+        warn = (
+            "WARN: worker branch reap (mode=on): remote phase skipped — remote worker-* heads"
+            " were not reaped; see the readopt WARN above (#2286)"
+        )
+        assert warn in self._log_lines(r.stdout)
+
+        self._stubs(cron, out=self.SUMMARY_OK)
+        self.stamp(cron).unlink()
+        r = self._run(cron)
+        assert "remote phase skipped" not in r.stdout
+        assert len(self._events(cron, "cycle-branch-reap-remote-skipped")) == 1
+
+    @pytest.mark.skipif(shutil.which("timeout") is None, reason="needs timeout(1)")
+    def test_w17_orphans_run_is_bounded_at_300s_and_reap_landed_at_120s(self, cron):
+        """The bound is only observable through the wrapper's argv: shim `timeout` and log it."""
+        self._stubs(cron, out=self.SUMMARY_OK)
+        log = cron.repo.parent / "timeout_argv.log"
+        real = shutil.which("timeout")
+        _write_exec(
+            cron.bindir / "timeout",
+            f'#!/usr/bin/env bash\necho "$*" >> "{log}"\nexec {real} "$@"\n',
+        )
+        r = self._run(cron)
+        assert r.returncode == 0, r.stdout + r.stderr
+        calls = [ln for ln in log.read_text().splitlines() if "scripts.automation.readopt" in ln]
+        assert calls == [
+            "--kill-after=10 120 python3 -u -m scripts.automation.readopt reap-landed --grace-secs 300",
+            "--kill-after=10 300 python3 -u -m scripts.automation.readopt reap-orphans --max-deletions 25",
+        ]
+
+    def test_w18_remote_skipped_field_must_be_exactly_1(self, cron):
+        """`remote_skipped=10` is not `=1`: the trailing-field boundary in the regex is anchored."""
+        self._stubs(cron, out=self.SUMMARY_OK.replace("remote_skipped=0", "remote_skipped=10"))
+        r = self._run(cron)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "remote phase skipped" not in r.stdout
+        assert not self._events(cron, "cycle-branch-reap-remote-skipped")
+        assert len(self._events(cron, "cycle-branch-reap-summary")) == 1
+
+    def test_w19_log_forging_line_is_not_audited(self, cron):
+        """A line that merely contains an event, or has trailing text, is never audited (CWE-117)."""
+        self._stubs(
+            cron,
+            out=(
+                f"noise REAPED branch=worker-5-x reason=pr-merged where=remote pr=#5 tip={SHA7}\n"
+                f"REAPED branch=worker-6-x reason=pr-merged where=remote pr=#6 tip={SHA7} extra\n"
+                + self.SUMMARY_OK
+                + "noise "
+                + self.SUMMARY_OK.replace("reaped_local=1", "reaped_local=9")
+            ),
+        )
+        self._run(cron)
+        assert not self._events(cron, "cycle-branch-reap")
+        (summ,) = self._events(cron, "cycle-branch-reap-summary")
+        assert summ["reaped_local"] == 1
+
+    def test_w20_call_without_the_sentinel_warns_and_runs_nothing(self, tmp_path):
+        """`_branch_reap_orphans <role> <mode> <tag> <mins> <args>` without `--` is refused: the
+        function is extracted from bin/hos-cron and driven alone with a recording `_audit`."""
+        text = HOS_CRON.read_text()
+        start = text.index("_branch_reap_orphans() {")
+        func = text[start : text.index("\n}\n", start) + 3]
+        repo = tmp_path / "repo"
+        (repo / "scripts" / "automation").mkdir(parents=True)
+        ran = tmp_path / "ran.log"
+        (repo / "scripts" / "automation" / "readopt.py").write_text(
+            f"open({str(ran)!r}, 'a').write('ran')\n"
+        )
+        (repo / "scripts" / "__init__.py").write_text("")
+        (repo / "scripts" / "automation" / "__init__.py").write_text("")
+        state = tmp_path / "state"
+        audit = tmp_path / "audit.log"
+        script = (
+            "set -uo pipefail\n"
+            f"LOG_PREFIX=PFX REPO_ROOT={repo} _HOS_DIR={state} PROJECT=p\n"
+            f'_audit() {{ echo "$*" >> {audit}; }}\n'
+            f"{func}\n"
+            "_branch_reap_orphans worker on '#2286' 360 reap-orphans --max-deletions 25\n"
+            "echo rc=$?\n"
+        )
+        r = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "PFX WARN: _branch_reap_orphans called without -- (#2286)" in r.stdout
+        assert "rc=0" in r.stdout
+        assert not ran.exists() and not audit.exists() and not state.exists()
+
+    def test_w16_scripts_automation_is_not_in_the_consumer_ship_set(self):
+        """TD-2286 S2-2 re-decision tripwire: the worker `on` default is only safe because
+        scripts/automation/ is never installed into a consumer project."""
+        root = HOS_CRON.parent.parent
+        ship = (root / "scripts" / "framework" / "framework_consumer_files.txt").read_text()
+        stripped = [ln.strip() for ln in ship.splitlines()]
+        entries = [ln for ln in stripped if ln and not ln.startswith("#")]
+        msg = (
+            "scripts/automation/ is now shipped to consumers: TD-2286 S2-2 requires re-deciding"
+            " the worker_branch_reap default (on -> dry-run) in the same change"
+        )
+        assert not [e for e in entries if e.startswith("scripts/automation")], msg
+        assert "scripts/automation" not in (root / "bootstrap" / "hos_install.sh").read_text(), msg
 
 
 # ──────────────────────── Timeout breaker, exit=124 (#1435) ──────────────────
