@@ -836,8 +836,10 @@ gh issue list --label security-finding --state all
 # Sign-off register for step N
 cat .claudetmp/signoffs/stepN-register.md
 
-# Second review verdict for step N
-head -10 .claudetmp/second-review/stepN-*.md
+# Second review run record for step N (the header is frozen at run time, not the gate's verdict)
+head -10 .claudetmp/second-review/stepN-<ts>.md
+# Second review verdict REQ-W-08 applies: the latest stepN-<ts>.md recomputed against the step ledger (#2084)
+python3 scripts/oversight/second_review_logic.py effective --file <latest stepN-<ts>.md> --ledger .claudetmp/second-review/stepN-ledger.jsonl
 
 # Risk tier for the current step — read the risk-assessment artifact
 #   (risk-assessor writes this file; it does not emit an audit-log event)

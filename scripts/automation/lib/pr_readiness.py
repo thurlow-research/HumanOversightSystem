@@ -30,6 +30,10 @@ Several artifacts that design assumed have since diverged or were never built:
     9 for exactly this purpose. Roles with no domain rule (code-review,
     test-unit, test-system, process) cannot be independently verified and are
     silently skipped rather than failed.
+  * REQ-W-08 judges the step's latest own report (`step{N}-<ts>.md`, fullmatch)
+    through `second_review_logic.effective_verdict` against exactly
+    `step{N}-ledger.jsonl` (#2084, ADR-2084 AD-2); it no longer reads the header
+    alone.
   * REQ-W-13 globs `.claudetmp/oversight/step{N}-evaluation-*.md` (the path
     `oversight-evaluator.md`'s own output contract documents) — not
     `.claudetmp/signoffs/` as worker.md step 8.5's prose loosely says.
@@ -115,8 +119,8 @@ def _human_authorization_path(step: Union[str, int]) -> str:
     return f".claudetmp/oversight/step{step}-human-authorization.md"
 
 
-def _second_review_glob(step: Union[str, int]) -> str:
-    return f".claudetmp/second-review/step{step}-*.md"
+def _second_review_pattern(step: Union[str, int]) -> str:
+    return f".claudetmp/second-review/step{step}-<YYYYMMDDTHHMMSS>[Z].md"
 
 
 def _evaluation_glob(step: Union[str, int]) -> str:
@@ -125,6 +129,30 @@ def _evaluation_glob(step: Union[str, int]) -> str:
 
 def _panel_context_path(step: Union[str, int]) -> str:
     return f".claudetmp/oversight/step{step}-panel-context.md"
+
+
+_OVERSIGHT_DIR = Path(__file__).resolve().parents[2] / "oversight"
+
+
+def _load_oversight_module(filename: str):
+    """Load scripts/oversight/<filename> by file path (not repo_root: that is the
+    artifact location, and tests point it at tmp_path). Same by-path pattern as
+    second_review_logic._load_validation_logic."""
+    name = f"_pr_readiness_{Path(filename).stem}"
+    mod = sys.modules.get(name)
+    if mod is None:
+        path = _OVERSIGHT_DIR / filename
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {path}")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
+    return mod
 
 
 _SUSPENSION_MANAGER_PATH = (
@@ -505,34 +533,104 @@ _SECOND_REVIEW_PASSING = frozenset({"approve"})
 def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str) -> CheckResult:
     if not _tier_gte(risk_tier, "MEDIUM"):
         return CheckResult("REQ-W-08", True, f"tier {risk_tier} below MEDIUM — not required")
-    matches = (
-        sorted((repo_root / ".claudetmp" / "second-review").glob(f"step{step}-*.md"))
-        if (repo_root / ".claudetmp" / "second-review").is_dir()
-        else []
-    )
+    review_dir = repo_root / ".claudetmp" / "second-review"
+    # fullmatch over iterdir, not glob: `step1657` must not match `step1657-r4-…`,
+    # and a step id with glob metacharacters must not widen the match (#2084).
+    name_re = re.compile(rf"step{re.escape(str(step))}-\d{{8}}T\d{{6}}Z?\.md")
+    try:
+        matches = (
+            sorted(p for p in review_dir.iterdir() if name_re.fullmatch(p.name))
+            if review_dir.is_dir()
+            else []
+        )
+    except OSError as exc:
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            f"second-review directory unreadable ({type(exc).__name__}) — failing closed",
+        )
     if not matches:
         return CheckResult(
-            "REQ-W-08", False, f"no second-review file matching {_second_review_glob(step)}"
+            "REQ-W-08", False, f"no second-review file matching {_second_review_pattern(step)}"
         )
     latest = matches[-1]
-    text = _read_text(latest) or ""
-    verdict = None
-    for line in text.splitlines()[:10]:
-        stripped = line.strip()
-        if stripped.lower().startswith("verdict:"):
-            verdict = stripped.split(":", 1)[1].strip().lower()
-            break
-    # Allowlist, not a blacklist (#1197 panel finding, tier1): the only verdict
-    # second_review_logic.py's aggregate_verdicts ever writes for an actual
-    # approval is "approve". Every other value — request_changes, unparseable,
-    # error, skipped, pending, or an explicit rejection like reject/rejected/
-    # fail/changes_requested/blocked — must FAIL here rather than silently pass
-    # through a blacklist that doesn't name it.
+    # Read locally, not via _read_text: that lets a UnicodeDecodeError escape.
+    try:
+        text = latest.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return CheckResult(
+            "REQ-W-08", False, f"{latest.name} unreadable ({type(exc).__name__}) — failing closed"
+        )
+    try:
+        srl = _load_oversight_module("second_review_logic.py")
+    except Exception as exc:
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            f"cannot load second_review_logic ({type(exc).__name__}) — failing closed",
+        )
+    ledger_name = f"step{step}-ledger.jsonl"
+    try:
+        resolved = srl.load_resolved(str(review_dir / ledger_name))
+    except Exception as exc:
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            f"{latest.name}: ledger {ledger_name} unreadable ({type(exc).__name__}) "
+            "— failing closed",
+        )
+    try:
+        res = srl.effective_verdict(text, resolved)
+        malformed = None if isinstance(res, dict) and isinstance(res.get("verdict"), str) else ""
+    except Exception as exc:
+        res, malformed = None, type(exc).__name__
+    if malformed is not None:
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            f"{latest.name}: effective_verdict returned no verdict "
+            f"({malformed or 'malformed'}) — failing closed",
+        )
+    verdict = res["verdict"]
+    header = res.get("header_verdict")
+    reason = res.get("reason")
+    # Allowlist, not a blacklist (#1197): only "approve" passes; error, skipped,
+    # unparseable, pending, request_changes and anything unknown FAIL. The verdict
+    # is the ledger-aware recompute (#2084), not the frozen header.
     if verdict not in _SECOND_REVIEW_PASSING:
         return CheckResult(
-            "REQ-W-08", False, f"{latest.name} verdict={verdict!r} — not an approving verdict"
+            "REQ-W-08",
+            False,
+            f"{latest.name} header={header!r} effective={verdict} reason={reason} "
+            f"new_blocking=[{_render_new_blocking(res.get('new_blocking'))}] "
+            "— not an approving verdict",
         )
-    return CheckResult("REQ-W-08", True, f"{latest.name} verdict={verdict}")
+    return CheckResult(
+        "REQ-W-08",
+        True,
+        f"{latest.name} header={header!r} effective=approve reason={reason} "
+        f"dispositioned={len(res.get('dispositioned') or [])} "
+        f"nonblocking={res.get('nonblocking_count')} resolved={len(resolved)}",
+    )
+
+
+def _render_new_blocking(entries: object, limit: int = 10) -> str:
+    """Compact, log-safe rendering of effective_verdict's new_blocking entries.
+    Never includes a finding's summary text: it is reviewer-controlled (CWE-117)
+    and the session-state file is a log."""
+    items = []
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue
+        if e.get("fp8"):
+            items.append(f"{e.get('vendor')}:{e['fp8']}:{e.get('severity')}")
+        else:
+            summary = e.get("summary")
+            if not (isinstance(summary, str) and summary.startswith("synthetic:")):
+                summary = "<no-fingerprint>"
+            items.append(f"{e.get('vendor')}:{summary}")
+    shown = ", ".join(items[:limit])
+    return shown + (f", +{len(items) - limit} more" if len(items) > limit else "")
 
 
 def _check_na_domains(

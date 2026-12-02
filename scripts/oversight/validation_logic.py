@@ -53,6 +53,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Collection
 from datetime import datetime, timezone
 
 # Canonical severity ordering (binding 2). Lower index = more severe. Applied to
@@ -497,12 +498,38 @@ def compute_verdict(
     dedup_count, silenced}. `silenced` lists one {fingerprint, severity, summary}
     per blocking finding counted in `dedup_count`, so the audit trail records
     WHICH finding the ledger suppressed (#1799). Does NOT decide pass/fail exit
-    codes and does NOT read the pass counter — the shell owns the cap (binding 3)."""
+    codes and does NOT read the pass counter — the shell owns the cap (binding 3).
+
+    Delegates to `compute_verdict_from_set`; the ledger is the only input it adds
+    (#2084)."""
     seen = load_ledger(ledger_path)
+    result = compute_verdict_from_set(findings, seen, strict_empty=strict_empty)
+    del result["new_blocking"]
+    del result["nonblocking_count"]
+    return result
+
+
+def compute_verdict_from_set(
+    blocks: list[dict],
+    seen: Collection[str],
+    *,
+    strict_empty: bool = False,
+) -> dict:
+    """The set-based core of `compute_verdict` (#2084): same rules, but the
+    resolving-fingerprint set is passed in instead of read from a ledger file.
+
+    Returns the six `compute_verdict` keys followed by `new_blocking` (one
+    {fingerprint, severity, summary} per NEW blocking finding; a synthetic one has
+    fingerprint None and summary `synthetic:<kind>`) and `nonblocking_count`
+    (dict findings whose severity is not blocking). `seen` is used only through
+    `in`."""
+    findings = blocks
     highest = "none"
     blocking_count = 0
     new_blocking_count = 0
     silenced: list[dict] = []
+    new_blocking: list[dict] = []
+    nonblocking_count = 0
 
     for block in findings:
         has_verdict = "verdict" in block
@@ -547,6 +574,15 @@ def compute_verdict(
         if synthetic_blocking:
             blocking_count += 1
             new_blocking_count += 1
+            if block_verdict == ERROR_VERDICT:
+                kind = "extraction-error" if "extraction_error" in block else "vendor-error"
+            elif malformed:
+                kind = "malformed"
+            else:
+                kind = "basis-less"
+            new_blocking.append(
+                {"fingerprint": None, "severity": "blocking", "summary": f"synthetic:{kind}"}
+            )
             if SEVERITIES.index("blocking") < SEVERITIES.index(highest):
                 highest = "blocking"
 
@@ -581,6 +617,13 @@ def compute_verdict(
                     or fingerprint(item) not in seen
                 ):
                     new_blocking_count += 1
+                    new_blocking.append(
+                        {
+                            "fingerprint": fingerprint(item),
+                            "severity": sev,
+                            "summary": _summarize(item),
+                        }
+                    )
                 else:
                     silenced.append(
                         {
@@ -589,6 +632,8 @@ def compute_verdict(
                             "summary": _summarize(item),
                         }
                     )
+            elif isinstance(item, dict):
+                nonblocking_count += 1
 
     # Verdict keyed on NEW (un-ledgered) blocking findings: convergence is "zero
     # non-noise", not zero findings (external review is non-deterministic).
@@ -606,6 +651,8 @@ def compute_verdict(
         "new_blocking_count": new_blocking_count,
         "dedup_count": blocking_count - new_blocking_count,
         "silenced": silenced,
+        "new_blocking": new_blocking,
+        "nonblocking_count": nonblocking_count,
     }
 
 
