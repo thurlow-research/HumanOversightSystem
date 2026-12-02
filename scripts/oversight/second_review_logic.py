@@ -11,14 +11,17 @@ fragments and a ~100-line `python3 - <<PYEOF` heredoc:
      sections, classify JSON-or-prose responses, compute the aggregate severity
      and final verdict (error > request_changes > unparseable > approve), and
      rewrite the three machine-readable header lines in place.
+  3. EFFECTIVE VERDICT (#2084) — the ledger-aware verdict of a finished report,
+     recomputed from its body against a caller-supplied disposition set; the one
+     rule REQ-W-08 (and, later, the authority gate) applies.
 
-Both are deterministic rule logic (#314 policy: prefer Python for logic, shell for
+Both of the first two are deterministic rule logic (#314 policy: prefer Python for logic, shell for
 launch). This module extracts them into named, importable, unit-testable functions
 so a bug in threshold comparison or verdict precedence can be caught without
 running the full shell script or any live model.
 
-PURITY (architect binding 5 / spec R4): select_reviewers, classify_prose, and
-aggregate_verdicts perform NO subprocess, network, or file I/O. They take/return
+PURITY (architect binding 5 / spec R4): select_reviewers, classify_prose,
+aggregate_verdicts, and effective_verdict perform NO subprocess, network, or file I/O. They take/return
 plain values and are unit-testable with synthetic content strings. Only the
 __main__ CLI shim reads argv and reads/writes the output file (binding 2: the
 logic takes `content: str`, the shim does the in-place rewrite).
@@ -33,10 +36,12 @@ verdict precedence are reproduced from the original heredoc exactly.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
 import sys
+from collections.abc import Collection
 from pathlib import Path
 from typing import TypeGuard
 
@@ -378,6 +383,266 @@ def aggregate_verdicts(content: str, seen: set[str] | None = None) -> dict:
     ledger-aware; see _aggregate_full (#2036).
     """
     return _aggregate_full(content, seen)[0]
+
+
+# --------------------------------------------------------------------------- #
+# R3 — effective (ledger-aware) verdict (#2084)                               #
+# --------------------------------------------------------------------------- #
+_EV_VERDICTS = ("approve", "request_changes", "error", "skipped", "unparseable", "pending")
+_EV_HEADER_PASSTHROUGH = ("error", "skipped", "unparseable", "pending")
+_EV_VENDORS = ("agy", "codex")
+_EV_PRECEDENCE = ("error", "skipped", "request_changes", "unparseable", "approve")
+_EV_HEADER_MAX = 64
+
+
+def _ev_result(verdict: str, header_verdict: str | None, reason: str) -> dict:
+    """A failure result in the full 7-key `effective_verdict` schema."""
+    return {
+        "verdict": verdict,
+        "header_verdict": header_verdict,
+        "reason": reason,
+        "vendors": {},
+        "new_blocking": [],
+        "dispositioned": [],
+        "nonblocking_count": 0,
+    }
+
+
+def _ev_section_vendor(head: str) -> tuple[str | None, bool]:
+    """(vendor, is_skipped) for a section heading — the heading rule of
+    `_aggregate_full`, replicated (not shared) so that function stays untouched."""
+    hl = head.lower()
+    if hl.startswith("agy"):
+        vendor = "agy"
+    elif hl.startswith("codex"):
+        vendor = "codex"
+    else:
+        vendor = None
+    return vendor, "skipped" in hl
+
+
+def _ev_entry(vendor: str, entry: dict) -> dict:
+    fp = entry["fingerprint"]
+    return {
+        "vendor": vendor,
+        "fingerprint": fp,
+        "fp8": hashlib.sha256(fp.encode("utf-8")).hexdigest()[:8] if fp is not None else None,
+        "severity": entry["severity"],
+        "summary": entry["summary"],
+    }
+
+
+def _ev_judge_section(sec: str, head: str, resolved: frozenset[str] | set[str]) -> dict:
+    """Judge one non-SKIPPED vendor section (TD-2084-S1 §2.4 step 9). Returns
+    {status, parsed_from, reason, new_blocking, silenced, nonblocking_count}, the
+    last three in the validation_logic core's 3-key entry shape."""
+    vl = _load_validation_logic()
+
+    def _out(status, parsed_from, reason, core=None, extra=()):
+        return {
+            "status": status,
+            "parsed_from": parsed_from,
+            "reason": reason,
+            "new_blocking": (core["new_blocking"] if core else []) + list(extra),
+            "silenced": core["silenced"] if core else [],
+            "nonblocking_count": core["nonblocking_count"] if core else 0,
+        }
+
+    body = _fenced_body(sec[len(head) :])
+    if not body:
+        return _out("error", "none", "empty-body")
+    try:
+        data = vl.loads_strict(body)
+    except vl.DuplicateKeyError:
+        return _out("error", "json", "duplicate-keys")
+    except RecursionError:
+        return _out("error", "json", "json-recursion")
+    except Exception:
+        pv, _ = _classify_prose_full(body)
+        core = vl.compute_verdict_from_set(
+            vl.extract_json_objects(body), resolved, strict_empty=False
+        )
+        synthetic = (
+            [
+                {
+                    "fingerprint": None,
+                    "severity": "blocking",
+                    "summary": "synthetic:prose-request-changes",
+                }
+            ]
+            if pv == "request_changes"
+            else []
+        )
+        if pv == "request_changes":
+            status, reason = "request_changes", "prose-request-changes"
+        elif core["new_blocking"]:
+            status, reason = "request_changes", "new-blocking"
+        elif pv == "approve":
+            status, reason = "approve", "ok"
+        else:
+            status, reason = "unparseable", "prose-unparseable"
+        return _out(status, "prose", reason, core, synthetic)
+
+    if not isinstance(data, dict):
+        return _out("error", "json", "json-not-object")
+    raw_verdict = data.get("verdict")
+    norm = str(raw_verdict).strip().lower() if raw_verdict is not None else ""
+    if norm == "error" or data.get("error"):
+        return _out("error", "json", "vendor-error")
+    # Extract from `body`, not `data`: a nested agy status envelope must be read
+    # through the core's review-shaped-block extraction, not taken as the outer dict.
+    core = vl.compute_verdict_from_set(vl.extract_json_objects(body), resolved, strict_empty=True)
+    if core["verdict"] == "error":
+        return _out("error", "json", "strict-empty", core)
+    if raw_verdict is not None and (
+        not isinstance(raw_verdict, str) or norm not in ("approve", "request_changes")
+    ):
+        return _out("unparseable", "json", "verdict-unknown", core)
+    if core["verdict"] == "request_changes":
+        return _out("request_changes", "json", "new-blocking", core)
+    if norm == "":
+        return _out("unparseable", "json", "verdict-missing", core)
+    return _out("approve", "json", "ok", core)
+
+
+def effective_verdict(
+    report_text: str,
+    resolved: frozenset[str] | set[str],
+    *,
+    required_vendors: Collection[str] | None = None,
+) -> dict:
+    """The ledger-aware verdict of a second-review report (ADR-2084 AD-1). Pure.
+
+    Returns a dict with exactly: verdict (approve|request_changes|error|skipped|
+    unparseable|pending), header_verdict, reason, vendors ({status, parsed_from,
+    reason} per vendor), new_blocking, dispositioned, nonblocking_count.
+
+    Rules:
+      1. FLOOR — the report header's `verdict:` is never upgraded past a
+         non-recomputable value: error/skipped/unparseable/pending are returned as
+         they are; a missing, duplicate or unknown header fails. Only `approve`
+         and `request_changes` are recomputed from the body.
+      2. SECTIONS — each agy/codex section is read independently (JSON via the
+         strict loader, else prose). A duplicate section, an empty or hostile
+         body, a vendor error or a failed required vendor is a failure. SKIPPED
+         sections are not "present" unless named in `required_vendors`; with
+         `required_vendors=None` at least one non-SKIPPED section is required.
+      3. FINDINGS — a JSON section is request_changes iff it holds a NEW blocking
+         finding, i.e. one not dispositioned (fixed/filed:#N) in `resolved`; low
+         and medium findings never block. A prose `request_changes` is one
+         synthetic blocking finding that no ledger can disposition.
+      4. AGGREGATE — precedence error > skipped > request_changes > unparseable >
+         approve. A `request_changes` header recomputes to approve only when every
+         vendor section does; an `approve` header can still fail.
+      5. NEVER RAISES — any internal failure returns error / recompute-failed.
+
+    `resolved` is the caller's disposition set of fingerprints (the worker passes
+    its step ledger via `load_resolved`; the authority passes `frozenset()`).
+    Callers may be stricter, never looser. The function does no I/O."""
+    header = None
+    try:
+        if not isinstance(resolved, (set, frozenset)) or not all(
+            isinstance(f, str) for f in resolved
+        ):
+            return _ev_result("error", None, "resolved-invalid")
+        required: frozenset[str] | None = None
+        if required_vendors is not None:
+            if isinstance(required_vendors, str):
+                return _ev_result("error", None, "required-vendors-invalid")
+            required = frozenset(required_vendors)
+            if not required or not required <= frozenset(_EV_VENDORS):
+                return _ev_result("error", None, "required-vendors-invalid")
+
+        # Rule 1: header region = lines before the first "## " line.
+        region: list[str] = []
+        for line in report_text.splitlines():
+            if line.startswith("## "):
+                break
+            region.append(line)
+        verdict_lines = [ln.strip() for ln in region if ln.strip().lower().startswith("verdict:")]
+        values = [ln.split(":", 1)[1].strip().lower()[:_EV_HEADER_MAX] for ln in verdict_lines]
+        if len(values) >= 2:
+            return _ev_result("error", values[0], "header-duplicate")
+        if not values or not values[0]:
+            return _ev_result("unparseable", None, "header-missing")
+        header = values[0]
+        if header in _EV_HEADER_PASSTHROUGH:
+            return _ev_result(header, header, f"header-{header}")
+        if header not in ("approve", "request_changes"):
+            return _ev_result("unparseable", header, "header-unknown")
+
+        # Rule 2: sections.
+        by_vendor: dict[str, list[tuple[str, str, bool]]] = {}
+        for sec in _split_sections(report_text):
+            lines = sec.splitlines()
+            head = lines[0] if lines else ""
+            vendor, skipped = _ev_section_vendor(head)
+            if vendor is not None:
+                by_vendor.setdefault(vendor, []).append((sec, head, skipped))
+
+        vendors: dict[str, dict] = {}
+        new_blocking: list[dict] = []
+        dispositioned: list[dict] = []
+        nonblocking_count = 0
+        for vendor, secs in by_vendor.items():
+            if len(secs) >= 2:
+                vendors[vendor] = {
+                    "status": "error",
+                    "parsed_from": "none",
+                    "reason": "review-inconsistent",
+                }
+                continue
+            sec, head, skipped = secs[0]
+            if skipped:
+                if required is not None and vendor in required:
+                    vendors[vendor] = {
+                        "status": "skipped",
+                        "parsed_from": "none",
+                        "reason": "vendor-skipped",
+                    }
+                continue
+            judged = _ev_judge_section(sec, head, resolved)
+            vendors[vendor] = {k: judged[k] for k in ("status", "parsed_from", "reason")}
+            new_blocking += [_ev_entry(vendor, e) for e in judged["new_blocking"]]
+            dispositioned += [_ev_entry(vendor, e) for e in judged["silenced"]]
+            nonblocking_count += judged["nonblocking_count"]
+        for vendor in sorted(required or ()):
+            if vendor not in by_vendor:
+                vendors[vendor] = {
+                    "status": "skipped",
+                    "parsed_from": "none",
+                    "reason": "vendor-missing",
+                }
+
+        # Rule 4: aggregate.
+        if not vendors:
+            return _ev_result("skipped", header, "no-vendor-section")
+        statuses = {v["status"] for v in vendors.values()}
+        verdict = next(s for s in _EV_PRECEDENCE if s in statuses)
+        if verdict == "approve":
+            reason = "ok" if header == "approve" else "recomputed-approve"
+        else:
+            first = next(v for v, info in vendors.items() if info["status"] == verdict)
+            reason = f"{vendors[first]['reason']}:{first}"
+        return {
+            "verdict": verdict,
+            "header_verdict": header,
+            "reason": reason,
+            "vendors": vendors,
+            "new_blocking": new_blocking,
+            "dispositioned": dispositioned,
+            "nonblocking_count": nonblocking_count,
+        }
+    except Exception as exc:
+        return _ev_result("error", header, f"recompute-failed:{type(exc).__name__}")
+
+
+def load_resolved(ledger_path: str) -> frozenset[str]:
+    """The step ledger as a frozenset of resolving fingerprints — the single
+    ledger-to-set entry point for `effective_verdict` callers. Does file I/O, so
+    it is deliberately outside `effective_verdict`. A missing file is the empty
+    set; every other failure raises (the caller fails closed)."""
+    return frozenset(_load_validation_logic().load_ledger(ledger_path))
 
 
 # --------------------------------------------------------------------------- #
@@ -1260,6 +1525,40 @@ def _cmd_digest_validators(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_effective(args: argparse.Namespace) -> int:
+    """CLI shim over effective_verdict (#2084). Prints one JSON line in the full
+    schema. Exit 0 for every computed or failure verdict (an unreadable report or
+    ledger is a printed `error`); exit 2 only for an invalid --vendors value."""
+    required = None
+    if args.vendors:
+        parts = [p.strip() for p in args.vendors.split(",")]
+        if not all(p in _EV_VENDORS for p in parts):
+            print(
+                "second_review_logic effective: --vendors must be a comma-separated "
+                "subset of agy,codex",
+                file=sys.stderr,
+            )
+            return 2
+        required = frozenset(parts)
+    try:
+        with open(args.file, encoding="utf-8") as fh:
+            text = fh.read()
+    except Exception:
+        print(json.dumps(_ev_result("error", None, "report-unreadable")))
+        return 0
+    try:
+        resolved = frozenset() if args.ledger == "-" else load_resolved(args.ledger)
+    except Exception as exc:
+        print(json.dumps(_ev_result("error", None, "ledger-unreadable")))
+        print(
+            f"second_review_logic effective: ledger unreadable ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+        return 0
+    print(json.dumps(effective_verdict(text, resolved, required_vendors=required)))
+    return 0
+
+
 def _cmd_consumption(args: argparse.Namespace) -> int:
     """CLI shim over assess_consumption (#1718). Prints the result as one JSON
     line. Exit 0 for verified/unverified, 1 for not_consumed/invalid_usage; the
@@ -1330,6 +1629,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_dig.add_argument("--file", required=True, help="validators summary.json path")
     p_dig.set_defaults(func=_cmd_digest_validators)
+
+    p_eff = sub.add_parser(
+        "effective",
+        help="Ledger-aware effective verdict of a second-review report (#2084). "
+        "Prints one JSON line; exit 0 for any verdict.",
+    )
+    p_eff.add_argument("--file", required=True, help="second-review report path")
+    p_eff.add_argument(
+        "--ledger", required=True, help="convergence ledger path; '-' means no ledger"
+    )
+    p_eff.add_argument(
+        "--vendors",
+        default="",
+        help="optional comma-separated required vendors (subset of agy,codex)",
+    )
+    p_eff.set_defaults(func=_cmd_effective)
 
     p_con = sub.add_parser(
         "consumption",
