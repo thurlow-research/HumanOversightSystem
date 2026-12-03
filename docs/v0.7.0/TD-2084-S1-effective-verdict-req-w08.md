@@ -1,5 +1,6 @@
 # TD-2084-S1: the shared effective second-review verdict, and REQ-W-08 on top of it
 
+**Amended 2026-12-03:** the section "§F2 amendment" at the end of this file was added after bounce 1 of PR #2504 (human ruling `2084 A`). It overrides §1.1 and §2.2 where they conflict, and it adds R-12. It is design-loop iteration 2 and needs architect review before `coder` starts on it.
 **Status:** DRAFT, design-loop iteration 1 of 5. It needs architect review before `coder` starts. §0 lists every point where this TD resolves an ambiguity in the ADR. Q-1 in §0 asks the architect to confirm one of them. It does not block coding if the architect accepts the stated resolution.
 **Issue:** #2084, slice S1 of `docs/v0.7.0/ADR-2084-ledger-aware-second-review-verdict.md`, committed at `a8d2fe663`. The ADR binds this TD. Where this TD departs from the ADR's literal text, §0 gives the reason.
 **Scope:** S1 only, meaning AD-1 and AD-2 plus the S1 rows of AD-6, AD-7 and AD-8. S2a, S2b, #2073's range rule and #2492's coverage proof are **out of scope** and are not designed here. SPEC-317 is **not edited**, per the ADR's AD-2 decision.
@@ -8,7 +9,7 @@
 - REQ-W-08 can now pass a report whose header says `request_changes`, but only when every blocking finding is dispositioned (`fixed` / `filed:#N`) in the step's own ledger, or when the report has no blocking finding at all.
 - REQ-W-08 can now **fail** a report whose header says `approve`, when the body holds an undispositioned blocking finding, a failed vendor section, or no vendor section.
 - Sibling-step reports are no longer judged.
-- Nothing else in the pipeline changes. The runner, the header, `aggregate`, `process` and the evaluator keep today's behaviour.
+- Nothing else in the pipeline changes. The runner, the header, `aggregate`, `process` and the evaluator keep today's behaviour. *(Exception added by §F2: a finding whose severity is missing, not a string, or not a known severity now blocks in every consumer of the core, including `process`. See §F2.4.)*
 
 Line numbers are against `main` at `18f4465fb`. The ADR commit does not touch these files.
 
@@ -28,6 +29,7 @@ Line numbers are against `main` at `18f4465fb`. The ADR commit does not touch th
 | R-8 | AD-1 "Shared core": `compute_verdict_from_set(blocks, seen, *, strict_empty)`. | `compute_verdict` returns counts and `silenced` only. `effective_verdict` needs the list of **new** blocking findings, and needs `nonblocking_count`. | `compute_verdict_from_set` returns the six existing keys, in the same order, followed by two new keys: `new_blocking` and `nonblocking_count`. `compute_verdict` deletes those two keys before it returns, so its result is identical in value and key order (§1). |
 | R-9 | AD-1 CLI: "exits 0 for any verdict. It exits 2 only on a usage error." | The ADR does not cover an unreadable `--file` or `--ledger`. | Both print a full-schema result with `verdict=error`, with `reason=report-unreadable` or `reason=ledger-unreadable`, and exit 0. Exit code 2 is used only for argparse errors and an invalid `--vendors` value (§3). |
 | R-10 | AD-6: "run … `effective` on the reports in the VF-3 table and on #1666's". | This clone's `step1666-20261103T092550.md` has an `approve` header and no findings. It is not the #1666 shape, which was one medium CWE-362 finding filed as `filed:#2083`. That report is not present in the clone. #2014's **latest** report is `step2014-20261201T072725.md` (header `approve`), which is not in the VF-3 table. | The #1666 shape is covered by fixture test 4. The live re-run records the clone's `step1666` report as-is. The REQ-W-08 re-run for #2014 judges `…T072725` (§6). |
+| R-12 *(added by §F2)* | AD-1 "Shared core": "its behaviour stays byte-for-byte the same". | The extracted core inherited a rule that treats a missing severity as `low` and an unknown severity as non-blocking. A `request_changes` block with one valid `medium` finding and one `major` finding therefore recomputes to `approve` (PR #2504 bounce 1, F2, CWE-20). | The core fails closed on any finding with an invalid severity (§F2). `compute_verdict` stays byte-identical on every input whose findings all carry a valid severity. That covers the whole existing test corpus, so ADR test 11 still holds, and all 793 findings in this clone's 527 reports. It is stricter on any other input. The ADR records this scope change in "Consequences and residual risks". **Q-2 to architect:** confirm. |
 | R-11 | AD-2 "Loading": by file path, reusing `_load_oversight_module` from `4fcb3b65a`. | `overseer_second_review.py:41` imports the same module as a package (`from scripts.oversight import second_review_logic`). | Follow the ADR: load by path, relative to `pr_readiness.py`'s `__file__`. S2a decides its own import. Nothing in S1 depends on the two loaders sharing a module object. |
 
 **Change classification: `additive`.** This TD writes the contract for decisions AD-1 and AD-2 already made, which the human's 2026-11-30 ruling already cleared. R-1 to R-11 make the contract stricter or fill a gap. None of them loosens a gate, changes an approval path, or adds a decision the ADR did not make. R-2 is the one resolution that chooses the less strict of two readings, and it keeps today's behaviour, so it goes to the architect as Q-1. Nothing here is `structural`.
@@ -56,7 +58,7 @@ def compute_verdict_from_set(
        - `malformed` when `malformed` is true;
        - `basis-less` otherwise.
 
-       At most one entry per block, matching today's single increment. `malformed` takes precedence over `basis-less`, as it does today.
+       At most one entry per block, matching today's single increment. `malformed` takes precedence over `basis-less`, as it does today. *(§F2 adds a fifth kind, `malformed-severity`, below `basis-less` in precedence, and changes the item loop. §F2 governs.)*
      - **Real** (the new-blocking branch of the item loop, `:579-583`): `{"fingerprint": fingerprint(item), "severity": sev, "summary": _summarize(item)}`. This is the same shape as `silenced` entries. For a degenerate finding, `fingerprint(item)` is still computed: it is a valid string, and it is never in `seen`'s effective domain.
   3. In the item loop, an item that `isinstance(item, dict)` and whose `sev` is **not** in `BLOCKING_SEVERITIES` adds 1 to `nonblocking_count`. Non-dict items add nothing.
 - **Return** keys, in this order: `verdict, highest_severity, blocking_count, new_blocking_count, dedup_count, silenced, new_blocking, nonblocking_count`.
@@ -126,7 +128,7 @@ The function always returns a dict with **exactly** these 7 keys:
 - `fingerprint`: the `validation_logic.fingerprint` string for a real finding, or `None` for a synthetic one.
 - `fp8`: `hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:8]` for a real finding, or `None` for a synthetic one. This is the same definition as TD-2357-S1a C2.
 - `severity`: the lowercased severity of a real finding, or `"blocking"` for a synthetic one.
-- `summary`: `validation_logic._summarize(item)` for a real finding, or `"synthetic:<kind>"` for a synthetic one, where `<kind>` is one of `extraction-error | vendor-error | malformed | basis-less | prose-request-changes`.
+- `summary`: `validation_logic._summarize(item)` for a real finding, or `"synthetic:<kind>"` for a synthetic one, where `<kind>` is one of `extraction-error | vendor-error | malformed | basis-less | malformed-severity | prose-request-changes` (`malformed-severity` added by §F2).
 
 **Order:** entries follow report order of vendor sections. Within a section, the core's order comes first, and the prose synthetic entry, if any, comes last.
 
@@ -610,3 +612,215 @@ CONFIDENCE: MEDIUM-HIGH
 
 - **J3** extracts from `body`, not from `data`. Keep it that way, so a nested agy status envelope is read through `_has_nested_review` rather than taken as the outer dict.
 - **Duplicate counting.** Count duplicates (§2.4 step 6) on the fence-aware split, as written, and not on raw `^## agy` lines. The raw-heading check belongs to the authority runner (S2a).
+
+---
+
+## §F2 amendment (bounce 1 of PR #2504, ruling `2084 A`)
+
+**Source.** The overseer bounced PR #2504 with two codex findings. The human ruled `2084 A` (ScottThurlow, 2026-12-03):
+- **F1** (CWE-697, the ledger fingerprint `(files, class)` collides across severities) is accepted as a residual for S1 and tracked by #2503. The ADR already records it under "Consequences and residual risks". This TD does not change for F1.
+- **F2** (high, CWE-20) must be fixed in S1. The overseer's text: the shared core treats unknown or missing finding severities as non-blocking. A `request_changes` block with one valid `medium` finding has a basis, so a second finding with severity `major` (or a misspelling) adds no synthetic finding, and the recompute returns `approve`. The fix it asks for: validate every finding's severity against the supported set before recomputing approval, and fail closed on missing, non-string or unknown values, including when another finding in the block has a valid severity.
+
+**Classification: `additive`.** One more fail-closed synthetic case of the existing #2032 kind. There is no new interface, no new output key, and no gate is loosened. It changes one ADR statement, AD-1's "byte-for-byte the same", and only in the stricter direction. That is R-12 / Q-2 for the architect.
+
+### F2.1 The predicate (one helper, used in three places)
+
+Add one private helper to `scripts/oversight/validation_logic.py`, next to `_safe_items`:
+
+```python
+def _item_severity(item: object) -> str | None:
+    """Normalized severity of a finding, or None if it has no valid one (#2084 F2)."""
+```
+
+It returns `item["severity"].strip().lower()` when **all** of the following hold, and `None` otherwise:
+1. `isinstance(item, dict)`;
+2. `"severity"` is a key of `item`, and `isinstance(item["severity"], str)` (a `bool`, `int`, `None`, list or dict is not a str);
+3. `item["severity"].strip().lower() in SEVERITIES`.
+
+The valid set is exactly `SEVERITIES` (`critical, high, blocking, warning, medium, low, none`), unchanged. `"none"` and `"warning"` are valid. Whitespace and case are normalized, so `" Medium "` is valid. `"Major"`, `"crit"`, `""`, `"   "` and `"severe"` are not.
+
+An item is **severity-invalid** iff `_item_severity(item) is None`. A non-dict entry (bare string, number, list, `None`) is severity-invalid. **Decision on point 2: yes**, a non-dict entry fails closed the same way. Today it degrades to `"unknown"` and is ignored, which is the same hole.
+
+The three uses:
+- **(a) basis-less.** Rewrite the existing `basis_less` generator to use the helper: `any(_item_severity(i) is not None for i in items)`. The semantics are identical to today's inline predicate. It is a refactor, so the two rules cannot drift apart.
+- **(b) the new block-level flag**, defined below.
+- **(c) the item loop**, defined in F2.3.
+
+Here `items = _safe_items(block, "findings") + _safe_items(block, "attacks")`. Compute it once per block and reuse it in (a), (b) and the item loop.
+
+### F2.2 The block-level synthetic
+
+In the non-error branch, next to `malformed` and `basis_less`:
+
+```
+bad_severity = any(_item_severity(i) is None for i in items)
+synthetic_blocking = malformed or basis_less or bad_severity
+```
+
+- **Decision on point 3: yes.** This applies to every non-error block, whatever its verdict: `request_changes`, `approve`, and verdict-less blocks. The check is on the findings, not the verdict. An `error` block is already synthetic (`vendor-error` / `extraction-error`), and the flag is not evaluated for it.
+- **Kind.** The precedence becomes `extraction-error` / `vendor-error` (error block) > `malformed` > `basis-less` > `malformed-severity`. The `if synthetic_blocking:` branch adds a final arm: `elif basis_less: kind = "basis-less"`, then `else: kind = "malformed-severity"`.
+- **At most one synthetic entry per block. Decision on point 5:** the worker proposed one synthetic per offending item. This TD uses one per **block** instead, for three reasons:
+  1. It keeps the §1.1 invariant "at most one synthetic entry per block".
+  2. The verdict is identical either way.
+  3. Per-item synthetics would change `new_blocking_count` from 1 to 2 for the existing `main` tests in `tests/oversight/test_validation_logic_request_changes_basis.py::test_malformed_or_basisless_block_gates` (`[{}]`, `["string"]`, `[{"severity": "Major"}]`, `[{"severity": ["high"]}]`, `[{"severity": None}]`). Those tests assert exactly 1 and must stay unedited (§5.1 test 3).
+
+  So a `request_changes` block whose only findings are severity-invalid gets exactly **one** synthetic, of kind `basis-less`. A block with two bad items gets one. Two blocks with one bad item each get two, one per block.
+- **The synthetic entry** is the existing shape: `{"fingerprint": None, "severity": "blocking", "summary": "synthetic:malformed-severity"}`. As for every synthetic, it adds 1 to `blocking_count` and 1 to `new_blocking_count`, it is appended to `new_blocking`, and it raises `highest` to at least `"blocking"` (the existing `SEVERITIES.index` comparison). It has no fingerprint, so it is **never ledger-silenced** and never appears in `silenced`. `dedup_count` is unaffected.
+
+### F2.3 The item loop
+
+Replace the `sev = (str(item.get("severity", "low")) … else "unknown")` assignment with:
+
+```
+sev = _item_severity(item)
+if sev is None:
+    continue
+```
+
+Then the existing body runs unchanged for valid items: the `highest` update, the `BLOCKING_SEVERITIES` branch (fingerprint, degenerate check, `seen`, `new_blocking` / `silenced`), and `nonblocking_count`.
+
+Consequences, which the tests pin:
+- A severity-invalid item never adds to `nonblocking_count`, `blocking_count`, `silenced` or `highest`. The block's synthetic (F2.2) carries its effect.
+- The `try/except ValueError` around the `highest` update can no longer fire, because `sev` is always in `SEVERITIES`. Remove it. An unreachable branch hides surviving mutants.
+- The `elif isinstance(item, dict): nonblocking_count += 1` becomes `else: nonblocking_count += 1`, since every item that reaches it is a dict with a valid non-blocking severity. Update the §1.1 item 3 meaning to match: `nonblocking_count` counts items whose `_item_severity` is valid and not in `BLOCKING_SEVERITIES`.
+- Replace the comment block above the loop ("Malformed findings/attacks (security review, #1737 Low …) … can only ever be a no-op here") with one that states the F2 rule: a severity-invalid item contributes nothing in the loop, because its block already carries one unsilenceable `malformed-severity` synthetic (#2084 F2, CWE-20).
+- Update the docstrings of `compute_verdict` and `compute_verdict_from_set` to name the new case: "and (#2084 F2) for a block with any entry whose severity is missing, not a string, or not in `SEVERITIES` (`synthetic:malformed-severity`)". Neither function's first docstring line changes, so `SCRIPTS-INDEX.md` stays unchanged. Confirm this with `regen_all.sh --check`.
+
+`effective_verdict`, `_ev_*`, `load_resolved` and `pr_readiness.py` need **no code change**. Both the JSON path (J3) and the prose path (P2) call the core, so the new synthetic reaches `new_blocking` and makes the vendor `request_changes` / `new-blocking`. The REQ-W-08 FAIL detail renders it as `agy:synthetic:malformed-severity` under the existing synthetic rule (§4.3).
+
+### F2.4 Compatibility note (point 4)
+
+This deliberately changes the behaviour of **every** consumer of the core:
+- `compute_verdict`, and so `validation_logic.py process` (the header rewrite and the #683 ratchet) and the evaluator's recompute;
+- `compute_verdict_from_set`, and so `effective_verdict`, its CLI, and REQ-W-08.
+
+What changes: a finding with **no** `severity` key used to default to `low` (non-blocking, counted as non-blocking, `highest` at least `low`). A finding with an unknown string such as `major` used to count as non-blocking. A non-dict entry used to be ignored. Each of these now adds one NEW, unsilenceable blocking finding per block, so the verdict is `request_changes`.
+
+Measured impact (2026-12-03 read-only survey of this clone, plus a throwaway prototype of F2.1-F2.3):
+- **Live reports:** 527 `step*.md` reports with 793 findings. 0 findings are severity-invalid, so acceptance A and C in §6 are unchanged. C still expects no difference between `main` and the branch.
+- **`main` test corpus:** every pre-existing test in the files that touch the core passes unedited with the prototype. ADR test 11 ("byte-identical across the existing corpus") still holds.
+- **Reviewer schema:** the runner's reviewer schema (`run_second_review.sh`, about `:869`) already asks for `"severity": "critical|high|medium|low"`, so a conforming reviewer is unaffected. A non-conforming reviewer is now bounced instead of silently approved. That is the fix.
+
+### F2.5 Out of scope (point 6): the header aggregators in `second_review_logic.py`
+
+**Confirmed out of scope.** `_aggregate_full` (the `str(f.get("severity", "low"))` site, about `:327`) and `_all_blocking_ledgered` (the `item.get("severity", "low")` site, about `:219`) only compute the **header**, the run record that `run_second_review.sh` writes. After S1, no gate passes on the header alone:
+- REQ-W-08 recomputes through `effective_verdict` (core).
+- The evaluator recomputes through `process` (core).
+- The authority (ADR-2357) runs `aggregate` without `--ledger`, so `_all_blocking_ledgered` never runs there.
+
+A header that says `approve` over a severity-invalid finding is now overridden by every gate (an `approve` header that recomputes to `request_changes` fails, AD-1 rule 4). So neither site has to change for REQ-W-08 to fail closed. AD-1 "What stays unchanged" and §2.1 ("do not modify `_aggregate_full` … `_all_blocking_ledgered`") also forbid changing them in S1.
+
+**One comment-only exception to §2.1.** The comment in `_all_blocking_ledgered` (about `:211-217`) claims that non-dict entries are treated "exactly as compute_verdict treats them … so the two modules agree". After F2 that is false. Replace it with one stating that the header aggregation is intentionally looser than the core on severity-invalid items, that no gate trusts the header alone after #2084 S1, and that alignment is tracked by the follow-up issue below. Only comment lines change. Code tokens and behaviour stay exactly as they are. The worker files that follow-up issue ("align `_aggregate_full` / `_all_blocking_ledgered` severity handling with the core's `_item_severity`", milestone of #2084, not blocking S1) and cites its number in the comment. The same issue should list the runner's issue-creation site `f.get("severity", "low").lower()` (`run_second_review.sh`, about `:627`), which has the same default and raises on a non-string severity. It is not a gate, and S1 does not touch it.
+
+### F2.6 Tests (point 7)
+
+All new tests are appended. Mutation testing must be able to kill every conjunct of `_item_severity`, the `bad_severity` flag, the kind arm, the loop `continue`, and the `nonblocking_count` change. For each test, the list below names the branch it kills.
+
+**`tests/oversight/test_validation_logic.py`** (via `compute_verdict_from_set(..., frozenset())` unless stated):
+
+- **F2-T1, the exact attack.** `[{"verdict": "request_changes", "findings": [{"severity": "medium", "file": "m.py", "category": "x", "finding": "m"}, {"severity": "major", "file": "a.py", "category": "logic-error", "finding": "bad"}]}]`.
+  - Expect `verdict == "request_changes"`, `new_blocking == [{"fingerprint": None, "severity": "blocking", "summary": "synthetic:malformed-severity"}]`, `blocking_count == new_blocking_count == 1`, `dedup_count == 0`, `highest_severity == "blocking"`, `nonblocking_count == 1`.
+  - Also assert `compute_verdict([same block], <empty tmp ledger>)["verdict"] == "request_changes"` (the `process` path).
+  - Kills: `in SEVERITIES`, and the `bad_severity` disjunct.
+- **F2-T2, severity-invalid values, parametrized.** Each item sits next to one valid `medium` item in a `request_changes` block, so the block has a basis and only F2 can fire. The values are: the key missing (`{"file": "a.py", "category": "x"}`), `None`, `["high"]`, `3`, `True`, `{"v": "high"}`, `""`, `"   "`, `"Major"`, `"crit"`. Each expects the T1 result shape (one `synthetic:malformed-severity`, `nonblocking_count == 1`). Kills: the key-presence check, `isinstance(…, str)`, and `in SEVERITIES`.
+- **F2-T3, non-dict entries, parametrized.** The entries are `"string"`, `7`, `None` and `["high"]`, each next to a valid `medium` in `findings`. Expect one `synthetic:malformed-severity` and `nonblocking_count == 1`. Kills: `isinstance(item, dict)`.
+- **F2-T4, valid values normalize and do not fire, parametrized.** The values are `" Medium "`, `"LOW"`, `"none"`, `"warning"`, `"medium\n"`, each in an `approve` block. Expect `verdict == "approve"`, `new_blocking == []`, `nonblocking_count == 1`. A `" HIGH "` item expects `new_blocking == [{"fingerprint": fingerprint(item), "severity": "high", …}]`, with no synthetic. Kills: dropping `.strip()` or `.lower()`, and inverting the flag.
+- **F2-T5, verdict independence, parametrized over blocks with one `major` item.** Expected kinds:
+  - `approve` + valid `low` → `malformed-severity`;
+  - verdict-less (no `verdict` key) + valid `low` → `malformed-severity`;
+  - `approve` with the `major` item in `attacks`, not `findings` → `malformed-severity` (kills a mutant that checks only `findings`);
+  - `request_changes` whose only item is `major` → exactly one entry, `basis-less`;
+  - `{"verdict": "lgtm", "findings": [major]}` → exactly one entry, `malformed`;
+  - `{"verdict": "error", "findings": [major]}` → exactly one entry, `vendor-error`.
+
+  Each asserts `new_blocking_count == 1`. Kills: the kind precedence, and the at-most-one rule.
+- **F2-T6, one per block.** One `approve` block with two `major` items gives exactly 1 synthetic. Two `approve` blocks with one `major` item each give exactly 2. Kills a per-item counting mutant.
+- **F2-T7, never silenced by the ledger.** The item is `{"severity": "major", "file": "a.py", "category": "logic-error"}` in an `approve` block. Write a tmp ledger line `{"files": ["a.py"], "class": "logic-error", "disposition": "fixed"}`, and assert as a precondition that `validation_logic.fingerprint(item) in load_ledger(<ledger>)`. That way the test would fail if the item were ever fingerprinted and looked up. Then call `compute_verdict_from_set` with that set, and also `compute_verdict` with the ledger path. Expect `request_changes`, `silenced == []`, `dedup_count == 0`, and the synthetic present. Repeat with `"severity"` missing.
+- **F2-T8, a valid blocking finding beside a bad one stays fingerprinted.** An `approve` block with `[_HIGH_A, major]` and `seen = {fingerprint(_HIGH_A)}` gives `silenced` with exactly `_HIGH_A`'s entry, `new_blocking` with exactly the one synthetic, `blocking_count == 2`, and `dedup_count == 1`. This proves the `continue` skips only the bad item.
+- **F2-T9, the helper directly, parametrized.** Assert `_item_severity` returns `"medium"` for `{"severity": " Medium "}`, and `None` for every F2-T2/F2-T3 value, and for a dict with `"severity": "high"` stored under a different key casing (`{"Severity": "high"}`).
+
+**`tests/oversight/test_second_review_logic.py`** (reuse `_HEADER` / `_section`):
+
+- **F2-T10, `effective_verdict` end to end with the attack.**
+  - The header is `request_changes`. The agy section holds the F2-T1 block as fenced JSON, with `resolved=frozenset()`. Expect `verdict == "request_changes"`, `reason == "new-blocking:agy"`, `vendors["agy"] == {"status": "request_changes", "parsed_from": "json", "reason": "new-blocking"}`, `new_blocking == [{"vendor": "agy", "fingerprint": None, "fp8": None, "severity": "blocking", "summary": "synthetic:malformed-severity"}]`, `dispositioned == []`, and `nonblocking_count == 1`.
+  - Repeat with the header `approve` and the JSON verdict `approve`: same result.
+  - Repeat with `resolved = load_resolved(<tmp ledger containing the major item's files/class as fixed>)`: still `request_changes`, and `dispositioned == []`.
+- **F2-T11, the prose path.** A prose section `"Looks good, approve."` followed by an embedded `{"verdict": "approve", "findings": [{"severity": "major", "file": "a.py", "category": "x"}]}`. Expect `request_changes` / `new-blocking:agy`, with `parsed_from == "prose"`.
+- **F2-T12, closed sets.** Extend the closed synthetic-summary set used by the existing reason/summary closed-set assertions to include `synthetic:malformed-severity`, if any such assertion enumerates summaries.
+
+**`tests/automation/test_pr_readiness.py`:**
+
+- **F2-T13, REQ-W-08 fails on the attack.** Write `step1-<ts>.md` with header `request_changes` and the F2-T1 agy section, plus an empty `step1-ledger.jsonl`. `_check_second_review(tmp_path, 1, "HIGH")` FAILs. The detail contains `effective=request_changes`, `reason=new-blocking:agy` and `agy:synthetic:malformed-severity`. Repeat with header `approve`.
+
+**Existing S1-branch tests that must be edited.** These were added by this slice's own commit `df5c9d8f9` and are not on `main`, so editing them is in scope. The "existing tests are not edited" rule in §5 covers `main` tests and stays in force. The prototype showed exactly these three failing:
+1. `test_compute_verdict_from_set_invariants`:
+   - add `"synthetic:malformed-severity"` to the `synthetic` set;
+   - change `expected_nonblocking` to count items where `validation_logic._item_severity(i)` is not `None` and not in `BLOCKING_SEVERITIES`;
+   - add F2-T1's block and a block with a non-dict entry to `_core_corpus()`.
+2. `test_core_new_blocking_vs_silenced_split_and_nonblocking_count`:
+   - the block holds `"junk"` and `3`, so it now gets one `malformed-severity` synthetic;
+   - update the expected `new_blocking` to the synthetic followed by the `other` critical entry, and `nonblocking_count` stays 2;
+   - the counts become `(3, 2, 1)`.
+   - Alternatively, move `"junk"` and `3` into a separate test. Either is acceptable, as long as the assertions are exact.
+3. `test_core_non_blocking_severities_never_block`: remove `"Major"` from the parametrize list. F2-T2 covers it, with the opposite expectation.
+
+No `main` test is edited. The acceptance tables in §6 stay valid as written.
+
+### F2.7 Files touched by the amendment
+
+`scripts/oversight/validation_logic.py` (F2.1-F2.3), `scripts/oversight/second_review_logic.py` (the F2.5 comment only), and the three test files (F2.6). All of them are already in §7. The prompt artifact `prompts/scripts/oversight/second_review_logic.v2084.md` gets the re-entry coder brief appended by the worker. No new file is added.
+
+### F2.8 Startup-gap recovery and affected sign-offs
+
+- **Should this have been settled in the initial TD?** **Yes.** §1.1 moved the item loop "unchanged", and its `severity` default of `low` sat next to the #2032 basis rule, which already treated `"Major"` as "no basis". The inconsistency was visible before coding. The worker should annotate #2084 with a `startup-artifact-gap` note that cites this section.
+- **Affected sign-offs.** This changes the contract for behaviour already built and reviewed in S1:
+  - **Must re-review against §F2:** the code-review, security, reliability and unit-test sign-offs on `validation_logic.py` and its tests. Their approval of the core's item loop is orphaned.
+  - **The S1 second review must be re-run:** a FINAL review on the full range, because the core changes.
+  - **Stand:** the sign-offs on `effective_verdict`, `load_resolved`, the `effective` CLI and `pr_readiness.py`. Their code does not change. Their tests gain cases but no existing assertion changes, except the three S1 tests named in F2.6.
+  - **Stand:** ADR-2357 S1a-S1c and #2014 S1a (PR #2494). They do not use the changed path in a way the live corpus exercises (0 severity-invalid findings).
+
+### F2.9 Architect review requested (iteration 2)
+
+Please confirm **Q-2 (R-12)**: the core fails closed on severity-invalid findings for all consumers, at the cost of AD-1's unconditional "byte-for-byte". The alternative is a flag that applies the rule only in `effective_verdict`. That keeps `process` byte-identical but breaks AD-1's "one rule" and the "gates agree" consequence, which the ADR used to reject a one-gate fix for F1. Please also confirm the per-block decision in F2.2.
+
+RISK: HIGH
+CONFIDENCE: HIGH (prototype-checked: only the three S1 tests named in F2.6 change outcome; 0 severity-invalid findings in the live corpus)
+
+## Human Review Required (§F2)
+- **What:** the shared second-review core now blocks on any finding whose severity is missing, not a string, or not in `SEVERITIES`. This applies to `process`, the evaluator recompute, `effective_verdict` and REQ-W-08.
+- **Why HIGH:** it changes a hard gate's shared rule, and it narrows AD-1's byte-identity promise to inputs with valid severities.
+- **Watch:**
+  - F2.2's one-synthetic-per-block choice;
+  - the F2.5 decision to leave the header aggregators loose, with a follow-up issue;
+  - the three S1-branch tests edited in F2.6.
+- **Classification:** `additive` (stricter only; no new interface).
+
+## Architect review (2026-12-03, iteration 2: §F2)
+
+**Verdict: APPROVED, with two binding additions (A-1, A-2) and one corrected rationale (F2.5) recorded here.** These additions override §F2 where they conflict. Coding may start on §F2 as amended by this section.
+
+**Q-2 (R-12): confirmed. The narrowing of AD-1's byte-identity promise is accepted.** The promise only existed to support AD-1's real invariant: one rule, and all gates agree. The alternative, a flag that applies the rule only in `effective_verdict`, keeps `process` byte-identical at the cost of that invariant. The ADR already rejected that trade for F1. Accepting it for F2 would leave the evaluator and the header able to approve something REQ-W-08 fails. The change is stricter-only: on a valid-severity input the output is unchanged, and on any other input the only change is an added unsilenceable blocking finding. I re-checked the impact independently with a read-only survey of every `.md` file under `.claudetmp/` and `audit/` that carries a `verdict:` header. That covers 599 files and 965 findings/attacks, and includes the `validate_agents.sh`, `validate_scripts.sh` and `validate_self.sh` outputs, which also call `process` and which the TD's `step*.md` survey did not cover. 0 items are severity-invalid. The prompt schemas of all three `validate_*` scripts and the runner ask only for values in `SEVERITIES`. No live outcome changes.
+
+**Product boundary: cleared, not newly opened.** The new failure mode is "a reviewer that emits an off-schema severity now blocks the step". The human's ruling `2084 A` ordered F2 fixed fail-closed, on the overseer's stated remedy. That clears the boundary. One operational consequence must be stated, and F2.4 is amended to state it. The synthetic has no fingerprint, so **no ledger disposition can clear it**. A step whose reviewer keeps emitting a bad severity converges only on a re-run that produces valid output. Otherwise it hits the loop cap and escalates. That is the intended fail-closed behaviour. It is not a defect, and the coder must not add a disposition path for it.
+
+**F2.2, one synthetic per block: confirmed.** The verdict is the same either way. The synthetic carries no fingerprint, so a second copy adds no ledger or dedup information. Only the diagnostic count would change, and per-item counting would break the §1.1 invariant and the unedited `main` test `test_malformed_or_basisless_block_gates`. The precedence `error > malformed > basis-less > malformed-severity` is correct. Each earlier kind is a superset diagnosis for its block: a `request_changes` block whose only items are severity-invalid really is basis-less. Keeping it `basis-less` preserves today's kind for the five existing `main` cases.
+
+**F2.5, header aggregators out of scope: confirmed, but the stated rationale is incomplete. This corrected rationale governs.**
+- **The stronger reason, which the TD omits.** In `run_second_review.sh` (about `:1203-1240`), `process` runs **after** `aggregate` on both the worker path and the `--authority` path. Its ratchet never downgrades and always lets a stronger computed verdict land (#683, #982). After F2, the header *as finally written* is therefore strict. Only the intermediate, pre-`process` header is loose. The loose aggregators are never the last writer.
+- **An omission that must be fixed: the authority's own classifier.** `scripts/automation/lib/overseer_second_review.py` `_vendor_status` (about `:930-936`) has its own severity loop: `str(item.get("severity")).strip().lower()` checked against `BLOCKING_SEVERITIES`. Take an `approve` block with one `{"severity": "major"}` item. `_vendor_status` classifies it `approve`. **This is the F2 hole on the merge-authority path, on `main` today**, because the pre-F2 header also says `approve`. After F2, `classify_run` stays fail-closed only through its header cross-check: `process` writes `verdict: request_changes` and `new_blocking_count >= 1`, the vendor statuses all say `approve`, and so `verdict != "approve" or not counts_clean` gives a `review-inconsistent` **hold**, never a `final approve`. A hold is the correct direction, but the classification is wrong: it should be `request_changes`, and so this belongs in the follow-up. F2.5's line "the authority runs `aggregate` without `--ledger`, so `_all_blocking_ledgered` never runs there" is true but beside the point. It does not cover `_vendor_status`.
+- **A-1 (binding): the follow-up issue's scope is widened.** The follow-up the worker files under F2.5 must list four sites to align with `_item_severity`: `_aggregate_full` (`second_review_logic.py` about `:327`), `_all_blocking_ledgered` (about `:219`), **`overseer_second_review.py` `_vendor_status` (about `:935`)**, and the runner's issue-creation site (`run_second_review.sh` about `:627`). The issue must state that the authority path is fail-closed after S1 only through `classify_run`'s header cross-check (a hold, not `request_changes`). `_vendor_status` stays unchanged in S1, because S1 does not own ADR-2357 code.
+- **A-2 (binding): pin the authority claim with one new test, F2-T14,** in `tests/automation/test_overseer_second_review.py`. Reuse the existing `classify_run` fixture helpers (the `sh.out` / `sh.a` / `sh.b` pattern, about `:2086`). Build an authority-shaped report whose single `agy` section holds `{"verdict": "approve", "findings": [{"severity": "major", "file": "a.py", "category": "logic-error", "finding": "x"}]}`, with the header as `aggregate` writes it (`verdict: approve`, counts 0). Run `validation_logic.py process --file <report> --ledger <nonexistent> --strict-empty` on it, through `main()` or a subprocess. Then assert two things:
+  - the header now reads `verdict: request_changes` and `new_blocking_count: 1`;
+  - `classify_run(CmdResult(2, "", ""), …)` does **not** return `("final", "approve")`. It returns a hold with reason `review-inconsistent`.
+
+  This is the only evidence that the merge authority is closed by S1 rather than left open. Without it the claim in the corrected F2.5 is unpinned. F2.7's file list gains this test file. That changes no code scope.
+
+**F2.8 affected sign-offs: amended.** "ADR-2357 S1a-S1c stand" holds: no code of theirs changes, and the live corpus holds 0 severity-invalid findings. Their *behaviour* on one input class does change, from `final approve` to a `review-inconsistent` hold, which is stricter. A-2 records that change. No re-review of those sign-offs is required. Everything else in F2.8 stands as written, including the full FINAL second review on the S1 range.
+
+**Checked and correct, with what could still go wrong:**
+- **F2.1 (a).** Rewriting `basis_less` through `_item_severity` is semantically identical to today's inline predicate: dict, a `str` severity, and strip/lower in `SEVERITIES`. Risk: a coder "simplifies" the helper to `str(item.get("severity", ""))`. That would make `True` → `"true"` invalid, which is still correct, but would make a missing key fall back to `""`. F2-T2 and F2-T9 pin both.
+- **F2.3.** With `continue` for invalid items, the `highest` update can no longer raise, so removing the `try/except` is right. Risk: the coder places the `continue` after the `highest` update. F2-T1's `highest_severity == "blocking"` together with a `low`-only variant catches that. Coder: include an `approve` + valid `low` + `major` assertion of `highest_severity == "blocking"`, which F2-T5 can carry.
+- **The `process` ratchet's `new_blocking == 0 → 1` floor** is unaffected. The synthetic already makes it at least 1.
+- **`SEVERITIES` includes `"blocking"`, `"warning"` and `"none"`.** A reviewer that emits `"none"` on a finding remains non-blocking. That is today's behaviour, out of F2's scope, and not a regression.
+
+RISK: HIGH (shared hard-gate rule). CONFIDENCE: HIGH. I verified the corpus claim and the run order of `process` after `aggregate` against the code.

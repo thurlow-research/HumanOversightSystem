@@ -51,3 +51,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Self-flag per AGENTS.md (RISK/CONFIDENCE/BLAST RADIUS) in your final report, list commits, test
 counts, gate results, and any point where you deviated from the TD and why.
 ```
+
+---
+
+## Design amendment note (bounce 1 of PR #2504, ruling `2084 A`, 2026-12-03)
+
+The Description above ("`compute_verdict` is split into a set-based core with unchanged output") is narrowed by TD-2084-S1 §F2. The core now fails closed on any finding whose severity is missing, not a string, or not in `validation_logic.SEVERITIES` after strip/lower. Each such block gets one `synthetic:malformed-severity` NEW blocking finding, which is never ledger-silenced. Output is unchanged for inputs whose findings all carry a valid severity. The worker appends the re-entry coder brief below this note.
