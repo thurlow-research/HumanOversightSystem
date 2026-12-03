@@ -781,6 +781,9 @@ def test_cmd_process_exactly_cap_has_no_more_line(tmp_path, capsys):
 # ── #2084: compute_verdict_from_set core ──────────────────────────────────────
 _HIGH_A = {"severity": "high", "file": "a.py", "category": "logic-error", "finding": "x"}
 _DEGEN = {"severity": "high", "files": ["a.py"], "finding": "no class"}
+_MEDIUM_M = {"severity": "medium", "file": "m.py", "category": "x", "finding": "m"}
+_MAJOR_A = {"severity": "major", "file": "a.py", "category": "logic-error", "finding": "bad"}
+_SYNTH_MS = {"fingerprint": None, "severity": "blocking", "summary": "synthetic:malformed-severity"}
 
 
 def _core_corpus():
@@ -813,6 +816,8 @@ def _core_corpus():
         ),
         ([{"verdict": "approve", "findings": [1, "x", None, {"severity": "medium"}]}], [], False),
         ([{"attacks": [_HIGH_A], "findings": [{"severity": "low"}]}], [fixed, "not json"], False),
+        ([{"verdict": "request_changes", "findings": [_MEDIUM_M, _MAJOR_A]}], [], False),
+        ([{"verdict": "approve", "findings": [_MEDIUM_M, "string", 7]}], [], False),
     ]
 
 
@@ -849,6 +854,7 @@ def test_compute_verdict_from_set_invariants(tmp_path):
         "synthetic:vendor-error",
         "synthetic:malformed",
         "synthetic:basis-less",
+        "synthetic:malformed-severity",
     }
     for blocks, lines, strict in _core_corpus():
         core = validation_logic.compute_verdict_from_set(
@@ -866,9 +872,8 @@ def test_compute_verdict_from_set_invariants(tmp_path):
             for b in blocks
             for key in ("findings", "attacks")
             for i in (b.get(key) if isinstance(b.get(key), list) else [])
-            if isinstance(i, dict)
-            and str(i.get("severity", "low")).strip().lower()
-            not in validation_logic.BLOCKING_SEVERITIES
+            if validation_logic._item_severity(i) is not None
+            and validation_logic._item_severity(i) not in validation_logic.BLOCKING_SEVERITIES
         )
         assert core["nonblocking_count"] == expected_nonblocking
 
@@ -901,13 +906,15 @@ def test_core_new_blocking_vs_silenced_split_and_nonblocking_count():
     core = validation_logic.compute_verdict_from_set(
         [{"findings": [_HIGH_A, other, medium, {"severity": "low"}, "junk", 3]}], seen
     )
-    assert [(e["severity"], e["summary"]) for e in core["new_blocking"]] == [
+    # "junk" and 3 are severity-invalid: one synthetic for the block (#2084 F2).
+    assert core["new_blocking"][0] == _SYNTH_MS
+    assert [(e["severity"], e["summary"]) for e in core["new_blocking"][1:]] == [
         ("critical", validation_logic._summarize(other))
     ]
-    assert core["new_blocking"][0]["fingerprint"] == validation_logic.fingerprint(other)
+    assert core["new_blocking"][1]["fingerprint"] == validation_logic.fingerprint(other)
     assert [e["fingerprint"] for e in core["silenced"]] == [validation_logic.fingerprint(_HIGH_A)]
     assert core["nonblocking_count"] == 2
-    assert (core["blocking_count"], core["new_blocking_count"], core["dedup_count"]) == (2, 1, 1)
+    assert (core["blocking_count"], core["new_blocking_count"], core["dedup_count"]) == (3, 2, 1)
 
 
 @pytest.mark.parametrize("sev", ["critical", "high", "blocking"])
@@ -919,7 +926,7 @@ def test_core_blocking_severities_each_block(sev):
     assert core["nonblocking_count"] == 0
 
 
-@pytest.mark.parametrize("sev", ["medium", "low", "none", "Major"])
+@pytest.mark.parametrize("sev", ["medium", "low", "none"])
 def test_core_non_blocking_severities_never_block(sev):
     item = {"severity": sev, "file": "q.py", "category": "c", "finding": "f"}
     core = validation_logic.compute_verdict_from_set([{"findings": [item]}], frozenset())
@@ -934,3 +941,164 @@ def test_core_seen_is_used_only_through_membership():
 
     core = validation_logic.compute_verdict_from_set([{"findings": [_HIGH_A]}], _Seen())
     assert core["verdict"] == "approve" and core["dedup_count"] == 1
+
+
+# ── #2084 F2: severity-invalid findings fail closed ───────────────────────────
+def _core(blocks, seen=frozenset()):
+    return validation_logic.compute_verdict_from_set(blocks, seen)
+
+
+_SEV_INVALID = [
+    pytest.param({"file": "a.py", "category": "x"}, id="missing-key"),
+    pytest.param({"severity": None, "file": "a.py", "category": "x"}, id="none"),
+    pytest.param({"severity": ["high"], "file": "a.py", "category": "x"}, id="list"),
+    pytest.param({"severity": 3, "file": "a.py", "category": "x"}, id="int"),
+    pytest.param({"severity": True, "file": "a.py", "category": "x"}, id="bool"),
+    pytest.param({"severity": {"v": "high"}, "file": "a.py", "category": "x"}, id="dict"),
+    pytest.param({"severity": "", "file": "a.py", "category": "x"}, id="empty"),
+    pytest.param({"severity": "   ", "file": "a.py", "category": "x"}, id="blank"),
+    pytest.param({"severity": "Major", "file": "a.py", "category": "x"}, id="Major"),
+    pytest.param({"severity": "crit", "file": "a.py", "category": "x"}, id="crit"),
+]
+_NON_DICT = [
+    pytest.param("string", id="str"),
+    pytest.param(7, id="int"),
+    pytest.param(None, id="none"),
+    pytest.param(["high"], id="list"),
+]
+
+
+def _assert_one_synthetic_ms(core, nonblocking=1):
+    assert core["verdict"] == "request_changes"
+    assert core["new_blocking"] == [_SYNTH_MS]
+    assert core["blocking_count"] == core["new_blocking_count"] == 1
+    assert core["dedup_count"] == 0
+    assert core["silenced"] == []
+    assert core["highest_severity"] == "blocking"
+    assert core["nonblocking_count"] == nonblocking
+
+
+def test_f2_exact_attack_medium_plus_major(tmp_path):
+    block = {"verdict": "request_changes", "findings": [_MEDIUM_M, _MAJOR_A]}
+    _assert_one_synthetic_ms(_core([block]))
+    empty = _seen_from(tmp_path, [])
+    assert validation_logic.compute_verdict([block], empty)["verdict"] == "request_changes"
+
+
+@pytest.mark.parametrize("bad", _SEV_INVALID)
+def test_f2_severity_invalid_values_fail_closed(bad):
+    block = {"verdict": "request_changes", "findings": [_MEDIUM_M, bad]}
+    _assert_one_synthetic_ms(_core([block]))
+
+
+@pytest.mark.parametrize("bad", _NON_DICT)
+def test_f2_non_dict_entries_fail_closed(bad):
+    block = {"verdict": "request_changes", "findings": [_MEDIUM_M, bad]}
+    _assert_one_synthetic_ms(_core([block]))
+
+
+@pytest.mark.parametrize("sev", [" Medium ", "LOW", "none", "warning", "medium\n"])
+def test_f2_valid_values_normalize_and_do_not_fire(sev):
+    item = {"severity": sev, "file": "n.py", "category": "x", "finding": "f"}
+    core = _core([{"verdict": "approve", "findings": [item]}])
+    assert core["verdict"] == "approve"
+    assert core["new_blocking"] == []
+    assert core["nonblocking_count"] == 1
+
+
+def test_f2_valid_blocking_value_normalizes_without_synthetic():
+    item = {"severity": " HIGH ", "file": "h.py", "category": "x", "finding": "f"}
+    core = _core([{"verdict": "approve", "findings": [item]}])
+    assert core["new_blocking"] == [
+        {
+            "fingerprint": validation_logic.fingerprint(item),
+            "severity": "high",
+            "summary": validation_logic._summarize(item),
+        }
+    ]
+
+
+_LOW = {"severity": "low", "file": "l.py", "category": "x", "finding": "l"}
+
+
+@pytest.mark.parametrize(
+    "block, kind, nonblocking",
+    [
+        ({"verdict": "approve", "findings": [_LOW, _MAJOR_A]}, "malformed-severity", 1),
+        ({"findings": [_LOW, _MAJOR_A]}, "malformed-severity", 1),
+        (
+            {"verdict": "approve", "findings": [_LOW], "attacks": [_MAJOR_A]},
+            "malformed-severity",
+            1,
+        ),
+        ({"verdict": "approve", "attacks": [_MAJOR_A]}, "malformed-severity", 0),
+        ({"verdict": "request_changes", "findings": [_MAJOR_A]}, "basis-less", 0),
+        ({"verdict": "lgtm", "findings": [_MAJOR_A]}, "malformed", 0),
+        ({"verdict": "error", "findings": [_MAJOR_A]}, "vendor-error", 0),
+    ],
+)
+def test_f2_kind_precedence_and_verdict_independence(block, kind, nonblocking):
+    core = _core([block])
+    assert core["verdict"] == "request_changes"
+    assert core["new_blocking_count"] == 1
+    assert core["new_blocking"] == [
+        {"fingerprint": None, "severity": "blocking", "summary": f"synthetic:{kind}"}
+    ]
+    assert core["highest_severity"] == "blocking"
+    assert core["nonblocking_count"] == nonblocking
+
+
+def test_f2_one_synthetic_per_block_not_per_item():
+    two_bad = {"verdict": "approve", "findings": [_MAJOR_A, "x"]}
+    assert _core([two_bad])["new_blocking"] == [_SYNTH_MS]
+    one_bad = {"verdict": "approve", "findings": [_MAJOR_A]}
+    core = _core([one_bad, dict(one_bad)])
+    assert core["new_blocking"] == [_SYNTH_MS, _SYNTH_MS]
+    assert core["new_blocking_count"] == 2
+
+
+@pytest.mark.parametrize("drop_severity", [False, True])
+def test_f2_synthetic_is_never_ledger_silenced(tmp_path, drop_severity):
+    item = {"severity": "major", "file": "a.py", "category": "logic-error"}
+    if drop_severity:
+        del item["severity"]
+    ledger = _seen_from(
+        tmp_path,
+        [json.dumps({"files": ["a.py"], "class": "logic-error", "disposition": "fixed"})],
+    )
+    seen = load_ledger(ledger)
+    assert validation_logic.fingerprint(item) in seen
+    block = {"verdict": "approve", "findings": [item]}
+    for core in (
+        _core([block], seen),
+        {**validation_logic.compute_verdict([block], ledger), "nonblocking_count": 0},
+    ):
+        assert core["verdict"] == "request_changes"
+        assert core["silenced"] == []
+        assert core["dedup_count"] == 0
+        assert core["blocking_count"] == core["new_blocking_count"] == 1
+    assert _core([block], seen)["new_blocking"] == [_SYNTH_MS]
+
+
+def test_f2_valid_blocking_beside_bad_item_stays_fingerprinted():
+    core = _core(
+        [{"verdict": "approve", "findings": [_HIGH_A, _MAJOR_A]}],
+        frozenset({validation_logic.fingerprint(_HIGH_A)}),
+    )
+    assert core["silenced"] == [
+        {
+            "fingerprint": validation_logic.fingerprint(_HIGH_A),
+            "severity": "high",
+            "summary": validation_logic._summarize(_HIGH_A),
+        }
+    ]
+    assert core["new_blocking"] == [_SYNTH_MS]
+    assert core["blocking_count"] == 2
+    assert core["dedup_count"] == 1
+
+
+def test_f2_item_severity_direct():
+    assert validation_logic._item_severity({"severity": " Medium "}) == "medium"
+    assert validation_logic._item_severity({"Severity": "high"}) is None
+    for param in _SEV_INVALID + _NON_DICT:
+        assert validation_logic._item_severity(param.values[0]) is None, param.id

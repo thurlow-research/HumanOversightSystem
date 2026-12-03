@@ -3471,3 +3471,41 @@ def test_int05_the_changed_paths_come_from_a_real_git_diff_over_the_range(tmp_pa
     assert sorted(osr._changed_paths(ctx)) == ["a b.py", "café.py", "f"]
     ctx.base = "0" * 40
     assert osr._changed_paths(ctx) is None
+
+
+def test_f2_severity_invalid_finding_cannot_reach_a_final_approve(tmp_path):
+    # #2084 F2-T14 (A-2): `_vendor_status` classifies this approve block `approve`
+    # (it has its own loose severity loop, follow-up #2505), so the authority is
+    # closed only because `process` rewrites the header and `classify_run`'s
+    # header cross-check holds it.
+    body = {
+        "verdict": "approve",
+        "findings": [
+            {"severity": "major", "file": "a.py", "category": "logic-error", "finding": "x"}
+        ],
+    }
+    report = make_report(sections=[section("agy", body)])
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    path = run_dir / "r.md"
+    path.write_text(report)
+    assert _header(path.read_text())["verdict"] == "approve"
+
+    rc = osr.validation_logic.main(
+        [
+            "process",
+            "--file",
+            str(path),
+            "--ledger",
+            str(tmp_path / "no-such-ledger.jsonl"),
+            "--strict-empty",
+        ]
+    )
+    assert rc == 0
+    header = _header(path.read_text())
+    assert header["verdict"] == "request_changes"
+    assert header["new_blocking_count"] == "1"
+
+    outcome = osr.classify_run(osr.CmdResult(2, "", ""), run_dir, "agy", MB, HEAD)
+    assert (outcome.kind, outcome.verdict) != ("final", "approve")
+    assert (outcome.kind, outcome.reason) == ("hold", "review-inconsistent")
