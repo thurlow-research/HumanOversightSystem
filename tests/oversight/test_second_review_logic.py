@@ -1743,3 +1743,52 @@ def test_ev_status_envelope_wrapping_error_never_approves(inner):
         effective_verdict(_ev_report("approve", _jsec("agy — X", envelope)), frozenset())
     )
     assert res["verdict"] != "approve"
+
+
+# ── #2084 F2: severity-invalid findings through effective_verdict ─────────────
+_F2_MEDIUM = {"severity": "medium", "file": "m.py", "category": "x", "finding": "m"}
+_F2_MAJOR = {"severity": "major", "file": "a.py", "category": "logic-error", "finding": "bad"}
+_F2_BLOCK = {"verdict": "request_changes", "findings": [_F2_MEDIUM, _F2_MAJOR]}
+_F2_SYNTH = {
+    "vendor": "agy",
+    "fingerprint": None,
+    "fp8": None,
+    "severity": "blocking",
+    "summary": "synthetic:malformed-severity",
+}
+
+
+def _f2_assert_blocked(res):
+    assert res["verdict"] == "request_changes"
+    assert res["reason"] == "new-blocking:agy"
+    assert res["vendors"]["agy"] == {
+        "status": "request_changes",
+        "parsed_from": "json",
+        "reason": "new-blocking",
+    }
+    assert res["new_blocking"] == [_F2_SYNTH]
+    assert res["dispositioned"] == []
+    assert res["nonblocking_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "header, verdict", [("request_changes", "request_changes"), ("approve", "approve")]
+)
+def test_f2_effective_verdict_blocks_severity_invalid_attack(tmp_path, header, verdict):
+    block = {**_F2_BLOCK, "verdict": verdict}
+    report = _ev_report(header, _jsec("agy — Correctness", block))
+    _f2_assert_blocked(_assert_schema(effective_verdict(report, frozenset())))
+    resolved = load_resolved(_ledger(tmp_path, [_led(_F2_MAJOR, "fixed")]))
+    assert _vl.fingerprint(_F2_MAJOR) in resolved
+    _f2_assert_blocked(_assert_schema(effective_verdict(report, resolved)))
+
+
+def test_f2_effective_verdict_prose_path_with_embedded_bad_severity():
+    prose = "Looks good, approve.\n" + json.dumps(
+        {"verdict": "approve", "findings": [{"severity": "major", "file": "a.py", "category": "x"}]}
+    )
+    report = _ev_report("approve", _section("agy — Correctness", prose))
+    res = _assert_schema(effective_verdict(report, frozenset()))
+    assert (res["verdict"], res["reason"]) == ("request_changes", "new-blocking:agy")
+    assert res["vendors"]["agy"]["parsed_from"] == "prose"
+    assert [e["summary"] for e in res["new_blocking"]] == ["synthetic:malformed-severity"]

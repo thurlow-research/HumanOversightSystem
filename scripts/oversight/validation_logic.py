@@ -290,6 +290,17 @@ def _safe_items(block: dict, key: str) -> list:
     return items if isinstance(items, list) else []
 
 
+def _item_severity(item: object) -> str | None:
+    """Normalized severity of a finding, or None if it has no valid one (#2084 F2)."""
+    if not isinstance(item, dict) or "severity" not in item:
+        return None
+    raw = item["severity"]
+    if not isinstance(raw, str):
+        return None
+    sev = raw.strip().lower()
+    return sev if sev in SEVERITIES else None
+
+
 def _files_of(obj: dict) -> list[str]:
     """Files for a finding (`files` list, or a singular `file`), sorted."""
     files = obj.get("files")
@@ -490,7 +501,9 @@ def compute_verdict(
     (`findings`/`attacks` present but not a list, or a present `verdict` that is
     not approve/request_changes/error) and for a basis-less `request_changes`
     block: one with no dict entry in findings+attacks whose `severity` is a
-    string naming a known severity (a placeholder like `{}` is not a basis).
+    string naming a known severity (a placeholder like `{}` is not a basis), and
+    (#2084 F2) for a block with any entry whose severity is missing, not a
+    string, or not in `SEVERITIES` (`synthetic:malformed-severity`).
     `request_changes` blocks with such a finding keep fingerprint/ledger
     semantics. The ledger at `ledger_path` supplies the seen-fingerprint set.
 
@@ -520,8 +533,10 @@ def compute_verdict_from_set(
 
     Returns the six `compute_verdict` keys followed by `new_blocking` (one
     {fingerprint, severity, summary} per NEW blocking finding; a synthetic one has
-    fingerprint None and summary `synthetic:<kind>`) and `nonblocking_count`
-    (dict findings whose severity is not blocking). `seen` is used only through
+    fingerprint None and summary `synthetic:<kind>`, where kind is
+    extraction-error, vendor-error, malformed, basis-less or, for a block with a
+    severity-invalid entry (#2084 F2), malformed-severity) and `nonblocking_count`
+    (items with a valid, non-blocking severity). `seen` is used only through
     `in`."""
     findings = blocks
     highest = "none"
@@ -535,6 +550,7 @@ def compute_verdict_from_set(
         has_verdict = "verdict" in block
         block_verdict = str(block.get("verdict", "")).strip().lower()
         synthetic_blocking = False
+        items = _safe_items(block, "findings") + _safe_items(block, "attacks")
         # A reviewer that failed to review (timeout → verdict "error") is a
         # blocking signal in its own right, regardless of its (empty) findings.
         # It always counts as NEW blocking: an operational failure has no stable
@@ -551,11 +567,16 @@ def compute_verdict_from_set(
             #  - malformed: `findings`/`attacks` present but not a list, or a
             #    present `verdict` outside approve/request_changes/error. An
             #    ABSENT verdict is legitimate (verdict-less findings blocks).
-            #  - basis-less request_changes: no dict entry in findings+attacks
-            #    whose `severity` is a str naming a known severity. `{}`,
-            #    `{"severity":"Major"}` and `{"severity":["high"]}` are
-            #    placeholders, not a basis. An explicit low/medium finding IS a
-            #    basis (severity-keyed design; ADR-2033 AD-8 shape).
+            #  - basis-less request_changes: no entry in findings+attacks with a
+            #    valid `_item_severity`. `{}`, `{"severity":"Major"}` and
+            #    `{"severity":["high"]}` are placeholders, not a basis. An
+            #    explicit low/medium finding IS a basis (severity-keyed design;
+            #    ADR-2033 AD-8 shape).
+            #  - malformed-severity (#2084 F2, CWE-20): any entry in
+            #    findings+attacks whose severity is missing, not a str, or not in
+            #    SEVERITIES (a non-dict entry included), whatever the block's
+            #    verdict. Otherwise one valid finding would give a block a basis
+            #    and let a `major` sibling pass unseen. Lowest precedence.
             # request_changes blocks WITH dict findings keep fingerprint/ledger
             # semantics (convergence below); the `routed_from_verdict` audit
             # field is deliberately ignored (ADR-2033 AD-8).
@@ -565,12 +586,10 @@ def compute_verdict_from_set(
                 or (has_verdict and block_verdict not in _KNOWN_VERDICTS)
             )
             basis_less = block_verdict == "request_changes" and not any(
-                isinstance(i, dict)
-                and isinstance(i.get("severity"), str)
-                and i["severity"].strip().lower() in SEVERITIES
-                for i in _safe_items(block, "findings") + _safe_items(block, "attacks")
+                _item_severity(i) is not None for i in items
             )
-            synthetic_blocking = malformed or basis_less
+            bad_severity = any(_item_severity(i) is None for i in items)
+            synthetic_blocking = malformed or basis_less or bad_severity
         if synthetic_blocking:
             blocking_count += 1
             new_blocking_count += 1
@@ -578,35 +597,27 @@ def compute_verdict_from_set(
                 kind = "extraction-error" if "extraction_error" in block else "vendor-error"
             elif malformed:
                 kind = "malformed"
-            else:
+            elif basis_less:
                 kind = "basis-less"
+            else:
+                kind = "malformed-severity"
             new_blocking.append(
                 {"fingerprint": None, "severity": "blocking", "summary": f"synthetic:{kind}"}
             )
             if SEVERITIES.index("blocking") < SEVERITIES.index(highest):
                 highest = "blocking"
 
-        # Malformed findings/attacks (security review, #1737 Low, same class
-        # of bug as second_review_logic.py's _aggregate_full — these two
-        # modules are the defence-in-depth pair, so both must tolerate the
-        # same attacker-influenceable shapes): `findings`/`attacks` may be
-        # `null`, a non-list, or contain non-dict entries. `_safe_items`
-        # coerces the former to `[]`; a non-dict entry degrades to "unknown"
-        # severity here rather than raising AttributeError out of `.get()`.
-        # Fail-closed direction preserved: "unknown" never counts as a NEW
-        # critical/high/blocking finding, so a malformed entry can only ever
-        # be a no-op here, never lower an already-established severity.
-        for item in _safe_items(block, "findings") + _safe_items(block, "attacks"):
-            sev = (
-                str(item.get("severity", "low")).strip().lower()
-                if isinstance(item, dict)
-                else "unknown"
-            )
-            try:
-                if SEVERITIES.index(sev) < SEVERITIES.index(highest):
-                    highest = sev
-            except ValueError:
-                pass
+        # `findings`/`attacks` may be `null`, a non-list, or contain non-dict
+        # entries (#1737 Low); `_safe_items` coerces the former to `[]`. A
+        # severity-invalid item contributes nothing in this loop, because its
+        # block already carries one unsilenceable `malformed-severity` synthetic
+        # (#2084 F2, CWE-20).
+        for item in items:
+            sev = _item_severity(item)
+            if sev is None:
+                continue
+            if SEVERITIES.index(sev) < SEVERITIES.index(highest):
+                highest = sev
             if sev in BLOCKING_SEVERITIES:
                 blocking_count += 1
                 # A degenerate (file-less, class-less) finding has no stable
@@ -632,7 +643,7 @@ def compute_verdict_from_set(
                             "summary": _summarize(item),
                         }
                     )
-            elif isinstance(item, dict):
+            else:
                 nonblocking_count += 1
 
     # Verdict keyed on NEW (un-ledgered) blocking findings: convergence is "zero

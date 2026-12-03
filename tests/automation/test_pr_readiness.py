@@ -1169,3 +1169,25 @@ def test_render_new_blocking_never_emits_reviewer_text_without_fingerprint():
     assert (
         render(entries) == "agy:<no-fingerprint>, codex:<no-fingerprint>, agy:synthetic:malformed"
     )
+
+
+_SR_F2_BLOCK = {
+    "verdict": "request_changes",
+    "findings": [
+        {"severity": "medium", "file": "m.py", "category": "x", "finding": "m"},
+        {"severity": "major", "file": "a.py", "category": "logic-error", "finding": "bad"},
+    ],
+}
+
+
+@pytest.mark.parametrize("header", ["request_changes", "approve"])
+def test_second_review_severity_invalid_finding_fails(tmp_path, header):
+    # #2084 F2-T13: a valid medium finding must not give a `major` sibling a free pass.
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", header, _sr_sec("agy — Correctness", _SR_F2_BLOCK))
+    _sr_ledger(d, 1, [])
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "effective=request_changes" in check.detail
+    assert "reason=new-blocking:agy" in check.detail
+    assert "agy:synthetic:malformed-severity" in check.detail

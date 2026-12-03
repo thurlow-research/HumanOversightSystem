@@ -213,8 +213,10 @@ def _all_blocking_ledgered(data: dict, seen: set[str]) -> bool:
         if not isinstance(items, list):
             return False
         for item in items:
-            # Non-dict entries are ignored, exactly as compute_verdict treats them
-            # (severity "unknown", never blocking), so the two modules agree.
+            # NOT aligned with validation_logic: since #2084 F2 the core fails
+            # closed on severity-invalid entries (non-dict, missing or unknown
+            # severity); this header aggregation is intentionally looser. No gate
+            # trusts the header alone after #2084 S1. Alignment: #2505.
             if isinstance(item, dict):
                 sev = str(item.get("severity", "low")).strip().lower()
                 if sev in vl.BLOCKING_SEVERITIES:
