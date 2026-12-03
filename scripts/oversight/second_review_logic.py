@@ -507,6 +507,15 @@ def _ev_judge_section(sec: str, head: str, resolved: frozenset[str] | set[str]) 
     return _out("approve", "json", "ok", core)
 
 
+def _ev_cross_check(report_text: str, resolved: frozenset[str] | set[str]) -> dict:
+    """The whole-report recompute (TD-2084-S1 §F3): the shared core over every
+    review-shaped block in the report, with the caller's `resolved` set."""
+    vl = _load_validation_logic()
+    return vl.compute_verdict_from_set(
+        vl.extract_json_objects(report_text), resolved, strict_empty=False
+    )
+
+
 def effective_verdict(
     report_text: str,
     resolved: frozenset[str] | set[str],
@@ -537,6 +546,11 @@ def effective_verdict(
          approve. A `request_changes` header recomputes to approve only when every
          vendor section does; an `approve` header can still fail.
       5. NEVER RAISES — any internal failure returns error / recompute-failed.
+      6. CROSS-CHECK — approve also requires the whole-report recompute (the
+         shared core over extract_json_objects(report_text), same resolved,
+         strict_empty=False) to approve; otherwise request_changes /
+         cross-check-blocking, with entries attributed to vendor "report". A
+         forged section boundary cannot hide a JSON finding (#2084 §F3).
 
     `resolved` is the caller's disposition set of fingerprints (the worker passes
     its step ledger via `load_resolved`; the authority passes `frozenset()`).
@@ -622,6 +636,17 @@ def effective_verdict(
         statuses = {v["status"] for v in vendors.values()}
         verdict = next(s for s in _EV_PRECEDENCE if s in statuses)
         if verdict == "approve":
+            cross = _ev_cross_check(report_text, resolved)
+            if cross["verdict"] != "approve":
+                return {
+                    "verdict": "request_changes",
+                    "header_verdict": header,
+                    "reason": "cross-check-blocking",
+                    "vendors": vendors,
+                    "new_blocking": [_ev_entry("report", e) for e in cross["new_blocking"]],
+                    "dispositioned": dispositioned,
+                    "nonblocking_count": nonblocking_count,
+                }
             reason = "ok" if header == "approve" else "recomputed-approve"
         else:
             first = next(v for v, info in vendors.items() if info["status"] == verdict)
