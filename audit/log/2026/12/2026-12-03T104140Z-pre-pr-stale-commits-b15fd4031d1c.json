@@ -1,0 +1,1 @@
+{"base":"main","branch":"worker-2084-s1-reentry-f2-261203090501-1948785","event":"pre-pr-stale-commits","redundant_in_main":[],"redundant_in_prs":{"2504":["5fc6cf0bc76579a0d97a66bcbba27991ce3c3b7a","f92b96def70950410613717f08d8a2c759820523","df5c9d8f955b1ebbbe02685cb66a89bad7d84a1d"]},"role":"worker","timestamp":"2026-12-03T10:41:40Z"}
