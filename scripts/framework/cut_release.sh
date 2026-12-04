@@ -19,6 +19,7 @@
 #   ./scripts/framework/cut_release.sh --notes FILE    # release notes from FILE (else auto)
 #   ./scripts/framework/cut_release.sh --skip-validation   # DANGER: cut without the validation suite (step 2b still runs)
 #   ./scripts/framework/cut_release.sh --allow-dirty --allow-branch   # relax preconditions
+#   Step 2b (install smoke test) needs the local v0.6.0 tag: run `git fetch --tags` first.
 #   Extra args after `--` pass through to run_framework_validation.sh
 #   (e.g. `-- --skip-codex`).
 #
@@ -110,6 +111,9 @@ if git rev-parse "origin/$RELEASE_BRANCH" &>/dev/null; then
   fi
   ok "in sync with origin/$RELEASE_BRANCH"
 fi
+if $ALLOW_DIRTY || $ALLOW_BRANCH; then
+  warn "relaxed preconditions: the install smoke test (step 2b) and the validation suite run against the working tree, which may differ from the commit that is tagged"
+fi
 
 # ── Resolve version ───────────────────────────────────────────────────────────
 hdr "2. Version"
@@ -146,6 +150,7 @@ fi
 # --skip-validation does NOT bypass this step and it has no bypass flag of its
 # own; a red run is a deterministic statement that an install is broken.
 # Design: docs/v0.7.0/TD-2137-S1-install-upgrade-smoke.md.
+# Must stay ahead of tagging/publishing (step 4): nothing is cut if this fails.
 hdr "2b. Consumer install/upgrade smoke test (#2137)"
 _smoke_module="tests/framework/test_release_install_smoke.py"
 if $DRY_RUN; then
