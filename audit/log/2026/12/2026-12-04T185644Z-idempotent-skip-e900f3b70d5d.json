@@ -1,0 +1,1 @@
+{"event":"idempotent-skip","head_sha":"bc3fbaa664f73d1af48045d360849bd92d9d09f7","pr":2514,"reason":"same head; overseer verdict 6192956999 stands; human ruling A + human-proxy bounce (comment 7420770412) applied needs-ai, PR is with the worker","timestamp":"2026-12-04T18:56:44Z"}
