@@ -686,6 +686,13 @@ def test_n4_cron_block_is_loud_and_does_not_export(negative_run):
     ]
     assert audit, cron.out
     assert cron.result.get("TMPDIR") != str(expected_role_dir(negative_run.target, "Worker"))
+    # The fallback is loud and leaves the inherited temp location untouched: no variable
+    # is exported on failure (an exported wrong dir would still differ from the role dir).
+    both = cron.out + cron.err
+    assert "WARN: HOS tmp root unusable (" in both and "TMPDIR left as-is" in both, both
+    assert cron.result.get("TMPDIR") == str(negative_run.base / "inherited-tmp"), both
+    assert cron.result.get("CLAUDE_CODE_TMPDIR") == ""
+    assert cron.result.get("HOS_TMP_DIR") == ""
 
 
 @pytest.mark.slow
@@ -773,6 +780,13 @@ def test_ts1_cut_release_step_ordering_and_no_bypass():
         "ALLOW_BRANCH",
     ):
         assert token not in step, f"step 2b must not be gated by {token}"
+
+
+def test_ts2b_step_reads_no_ambient_environment():
+    """No env-conditional bypass: step 2b may expand only DRY_RUN, PYBIN and its own locals."""
+    step = _cut_step(_cut_text())
+    names = set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", step))
+    assert names <= {"DRY_RUN", "PYBIN", "_smoke_module", "_smoke_rc"}, sorted(names)
 
 
 _STUB = (
