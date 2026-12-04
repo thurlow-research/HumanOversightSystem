@@ -24,7 +24,7 @@
 | R-3 | The issue says "isolated `HOME`/registry". | `HOME` isolation alone does **not** isolate the registry or `~` expansion: the resolver derives home from `pwd.getpwuid` (`bootstrap/lib/hos_tmp_root.py:136-137`), not `$HOME`. Every subprocess therefore gets an explicit per-fixture `HOS_TMP_REGISTRY_FILE` (the resolver's test override, `:255-260`), as well as an isolated `HOME`. |
 | R-4 | Once S4a lands, a **lone-clone** non-interactive install writes `HOS_TMP_ROOT="~/.local/state/hos/tmp/<slug>"` (S4a TD I-8b, I-11e). That would create role dirs under the real passwd home, outside `$TMPDIR`. | Every fixture uses the **multi-clone layout**: the target is `<base>/proj/Worker`, and the isolated `HOME` has a `projects.conf` that registers it as a worker root (§3.1). `install_default` then returns `../.tmp` (`:585-610`). Role dirs land in `<base>/proj/.tmp/<Role>` both before and after S4a. |
 | R-5 | `--skip-validation` exists. Should it skip the smoke test? | No. The step runs regardless of `--skip-validation` and has no bypass flag (§2.3). `--skip-validation` exists because the AI review may not converge. The smoke test is deterministic and offline, so that reason does not apply. A human who truly needs to ship past a red smoke test must change the protected script, which needs human approval. **Q-1 to the architect: confirm.** |
-| R-6 | The v0.6.0 tag may be absent, for example in a shallow clone (#1630). | The upgrade fixture **fails** (`pytest.fail`, never `skip`) when `refs/tags/v0.6.0` does not resolve, or does not resolve to the pinned commit `7b1220e48cfe53cc014c94da8b41c5cb91eee2e2`. `cut_release.sh` runs `git fetch --tags` at `:105` before step 2b, so a normal cut has the tag. |
+| R-6 | The v0.6.0 tag may be absent, for example in a shallow clone (#1630). | The upgrade fixture **fails** (`pytest.fail`, never `skip`) when `refs/tags/v0.6.0` does not resolve, or does not resolve to the pinned commit `7b1220e48` (the test pins the full 40-character SHA). `cut_release.sh` runs `git fetch --tags` at `:105` before step 2b, so a normal cut has the tag. |
 | R-7 | Comment of 2026-10-28 on #2137: also run the MCP-policy check (`mcp_policy_logic.py --installed`) after install and after upgrade. | **Out of scope** (§7). It needs the oversight venv and `pip install -r requirements.txt` from the network inside the fixture. That makes the result depend on PyPI availability and resolver timing, and it costs minutes. This gate must be offline and deterministic. #2197's acceptance should be checked by its own release-time step. The worker should note this on #2197 (§8). |
 
 ### 0.1 Architect rulings (2026-12-04, binding)
@@ -95,7 +95,7 @@ They are unchanged in meaning: a smoke failure is "1 precondition/validation fai
 ### 3.1 Constants and helpers
 
 - `ROOT = Path(__file__).resolve().parents[2]`. `INSTALL_SH = ROOT / "bootstrap/hos_install.sh"`.
-- `V060_TAG = "v0.6.0"`. `V060_COMMIT = "7b1220e48cfe53cc014c94da8b41c5cb91eee2e2"`.
+- `V060_TAG = "v0.6.0"`. `V060_COMMIT` = the full 40-character SHA of `v0.6.0`, abbreviated here as `7b1220e48` (`git rev-parse v0.6.0^{commit}`); the test pins the full SHA.
 - `LOCAL_RELEASE = "LOCAL (unvalidated working copy)"`. This is the value `--local` writes (`bootstrap/hos_install.sh:368`).
 - `PROJECT_AGENT = "code-reviewer"`. Its CORE region changed between v0.6.0 and `main` (verified), and it has a PROJECT region in both.
 - `PROJECT_SENTINEL = b"SMOKE-2137 consumer PROJECT body: must survive the upgrade.\n"`.
@@ -109,20 +109,20 @@ They are unchanged in meaning: a smoke failure is "1 precondition/validation fai
 
 ### 3.2 Fixture layout and environment
 
-Each install fixture is **module-scoped** and uses `tmp_path_factory.mktemp(<name>)` as `<base>`:
+Each install fixture is **module-scoped** and uses `tmp_path_factory.mktemp(<name>)` as `<base>`. The fixture's isolated home directory is the subdirectory `home` of `<base>` (`<base> / "home"` in the test code), written `<iso-home>` below:
 
 ```
-<base>/home/                         isolated HOME
-<base>/home/.config/hos/projects.conf   "smoke_config_dir=<base>/home/.config/hos\nsmoke_worker_root=<base>/proj/Worker\n"
-<base>/home/.local/state/hos/tmp-roots.json   registry (HOS_TMP_REGISTRY_FILE points here)
+<iso-home>                           isolated HOME (the subdirectory home of <base>)
+<iso-home>/.config/hos/projects.conf   "smoke_config_dir=<iso-home>/.config/hos\nsmoke_worker_root=<base>/proj/Worker\n"
+<iso-home>/.local/state/hos/tmp-roots.json   registry (HOS_TMP_REGISTRY_FILE points here)
 <base>/proj/Worker/                  the consumer target (git repo)
 <base>/proj/.tmp/<Role>/             role dirs (created by the resolver, never by the test, except in the negative fixture)
 <base>/inherited-tmp/                the TMPDIR the launcher harness inherits (sentinel)
 ```
 
 **`_env(base)`** builds every subprocess environment **from scratch**, then passes it through `child_env` so the session's `TMPDIR` is carried in:
-- `HOME=<base>/home`, `PATH=os.environ["PATH"]`, `LANG=C.UTF-8`, `GIT_CONFIG_NOSYSTEM=1`;
-- `HOS_TMP_REGISTRY_FILE=<base>/home/.local/state/hos/tmp-roots.json`.
+- `HOME=<iso-home>`, `PATH=os.environ["PATH"]`, `LANG=C.UTF-8`, `GIT_CONFIG_NOSYSTEM=1`;
+- `HOS_TMP_REGISTRY_FILE=<iso-home>/.local/state/hos/tmp-roots.json`.
 
 Nothing else is inherited. In particular `HOS_NO_CONFIG`, `HOS_TMP_ROOT`, `HOS_TMP_DIR`, `CLAUDE_CODE_TMPDIR`, `GH_TOKEN` and `PYTEST_ADDOPTS` must not reach a child. `HOS_NO_CONFIG` is deliberately not set: a consumer's non-interactive install does not set it, and stdin is `/dev/null`.
 
