@@ -1,0 +1,1 @@
+{"agent":"overseer","escalation_thread":"PRRT_kwDOS4BZNs6_5D7p","event":"human-required","head_sha":"6633305f94ec1ce2c0c3ab4e38eebfffc765dd89","pr":2521,"reason_category":"OTHER","summary":"evaluator CONDITIONAL_PROCEED with 11 open human-review items (item 11 unruled) on a protected/CODEOWNERS path; lenses and second review clean.","tier":"HIGH","verdict_review_id":6196111626}
