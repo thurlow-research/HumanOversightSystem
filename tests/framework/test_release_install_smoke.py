@@ -715,9 +715,12 @@ def test_n4_cron_block_is_loud_and_does_not_export(negative_run):
     # Fallback-only: a launcher that refuses instead (#2100 S2) may exit before the epilogue.
     if any(ln.startswith("AUDIT cycle-tmp-root-fallback ") for ln in cron.out.splitlines()):
         assert "WARN: HOS tmp root unusable (" in both and "TMPDIR left as-is" in both, both
+    # Whichever audit name the launcher uses, a refusal must not export any temp variable.
+    # If the block exited before the epilogue there is no result and nothing was exported.
+    if cron.result:
         assert cron.result.get("TMPDIR") == str(negative_run.base / "inherited-tmp"), both
-        assert cron.result.get("CLAUDE_CODE_TMPDIR") == ""
-        assert cron.result.get("HOS_TMP_DIR") == ""
+        assert cron.result.get("CLAUDE_CODE_TMPDIR") == "", both
+        assert cron.result.get("HOS_TMP_DIR") == "", both
 
 
 @pytest.mark.slow
