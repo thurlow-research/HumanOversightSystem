@@ -17,7 +17,7 @@
 #   ./scripts/framework/cut_release.sh --dry-run       # show what would happen, no writes
 #   ./scripts/framework/cut_release.sh --prerelease    # mark the GitHub release as pre-release
 #   ./scripts/framework/cut_release.sh --notes FILE    # release notes from FILE (else auto)
-#   ./scripts/framework/cut_release.sh --skip-validation   # DANGER: cut without the gate
+#   ./scripts/framework/cut_release.sh --skip-validation   # DANGER: cut without the validation suite (step 2b still runs)
 #   ./scripts/framework/cut_release.sh --allow-dirty --allow-branch   # relax preconditions
 #   Extra args after `--` pass through to run_framework_validation.sh
 #   (e.g. `-- --skip-codex`).
@@ -138,6 +138,30 @@ if [[ "$BUMP" == "minor" || "$BUMP" == "major" || "$VERSION" =~ \.0$ ]]; then
   fi
   ok "authored release notes present: ${_notes_path}"
   [[ -z "${NOTES_FILE:-}" ]] && NOTES_FILE="$_notes_path"
+fi
+
+# ── Consumer install/upgrade smoke test (#2137) ───────────────────────────────
+# Deterministic, offline and REQUIRED: a fresh install, a v0.6.0 upgrade and the
+# launcher's first-cycle temp root must work before any release is cut.
+# --skip-validation does NOT bypass this step and it has no bypass flag of its
+# own; a red run is a deterministic statement that an install is broken.
+# Design: docs/v0.7.0/TD-2137-S1-install-upgrade-smoke.md.
+hdr "2b. Consumer install/upgrade smoke test (#2137)"
+_smoke_module="tests/framework/test_release_install_smoke.py"
+if $DRY_RUN; then
+  info "[dry] would run: env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS $PYBIN -m pytest -p no:cacheprovider -rfEsxX $_smoke_module"
+else
+  info "running consumer install/upgrade smoke test (fresh install, v0.6.0 upgrade, first-cycle temp root)..."
+  _smoke_rc=0
+  env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS "$PYBIN" -m pytest -p no:cacheprovider -rfEsxX "$_smoke_module" || _smoke_rc=$?
+  if [[ "$_smoke_rc" -ne 0 ]]; then
+    err "consumer install/upgrade smoke test FAILED (exit $_smoke_rc) — refusing to cut a release."
+    err "This gate is deterministic and offline; --skip-validation does not bypass it."
+    err "Fix the install/upgrade path, or a missing v0.6.0 tag (git fetch --tags), then re-run."
+    err "If pytest itself is missing, run ./bootstrap/hos_bootstrap.sh first."
+    exit 1
+  fi
+  ok "consumer install/upgrade smoke test passed"
 fi
 
 # ── Validation gate ───────────────────────────────────────────────────────────
