@@ -19,9 +19,11 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -715,9 +717,12 @@ def test_n4_cron_block_is_loud_and_does_not_export(negative_run):
     # Fallback-only: a launcher that refuses instead (#2100 S2) may exit before the epilogue.
     if any(ln.startswith("AUDIT cycle-tmp-root-fallback ") for ln in cron.out.splitlines()):
         assert "WARN: HOS tmp root unusable (" in both and "TMPDIR left as-is" in both, both
+    # Whichever audit name the launcher uses, a refusal must not export any temp variable.
+    # If the block exited before the epilogue there is no result and nothing was exported.
+    if cron.result:
         assert cron.result.get("TMPDIR") == str(negative_run.base / "inherited-tmp"), both
-        assert cron.result.get("CLAUDE_CODE_TMPDIR") == ""
-        assert cron.result.get("HOS_TMP_DIR") == ""
+        assert cron.result.get("CLAUDE_CODE_TMPDIR") == "", both
+        assert cron.result.get("HOS_TMP_DIR") == "", both
 
 
 @pytest.mark.slow
@@ -863,7 +868,7 @@ def test_ts2_step_behaviour(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "smoke test passed" in proc.stdout
     assert record.read_text(encoding="utf-8").splitlines() == [
-        "-m", "pytest", "-p", "no:cacheprovider", "-rfEsxX",
+        "-m", "pytest", "-p", "no:cacheprovider", "-o", "addopts=", "-rfEsxX",
         "tests/framework/test_release_install_smoke.py",
         "PYTEST_ADDOPTS=<unset>",
         "PYTEST_PLUGINS=<unset>",
@@ -881,8 +886,70 @@ def test_ts2_step_behaviour(tmp_path):
     proc, record = _run_step(tmp_path, "true", 0)
     assert proc.returncode == 0
     assert "[dry] would run:" in proc.stdout
+    assert (
+        "-p no:cacheprovider -o addopts= -rfEsxX tests/framework/test_release_install_smoke.py"
+        in proc.stdout
+    )
     assert "tests/framework/test_release_install_smoke.py" in proc.stdout
     assert not record.exists()
+
+
+def _step_pytest_flags() -> list[str]:
+    """The pytest flags step 2b passes, parsed from the script so the test cannot drift."""
+    live = next(
+        ln for ln in _cut_step(_cut_text()).splitlines() if ln.lstrip().startswith("env -u")
+    )
+    after = live.split("-m pytest", 1)[1].split('"$_smoke_module"', 1)[0]
+    return shlex.split(after)
+
+
+def _collect_slow_under_config_addopts(tmp_path: Path, flags: list[str]) -> list[str]:
+    ini = tmp_path / "pytest.ini"
+    ini.write_text(
+        '[pytest]\naddopts = -m "not slow"\nmarkers =\n    slow: slow\n    integration: integration\n',
+        encoding="utf-8",
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PYTEST_ADDOPTS": "-m 'not slow'",
+    }
+    proc = subprocess.run(
+        ["env", "-u", "PYTEST_ADDOPTS", "-u", "PYTEST_PLUGINS",
+         sys.executable, "-m", "pytest", *flags, "-c", str(ini), "--rootdir", str(ROOT),
+         "--collect-only", "-q", str(THIS_FILE)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+        cwd=ROOT,
+        timeout=120,
+    )  # fmt: skip
+    assert proc.returncode in (0, 5), proc.stdout + proc.stderr
+    return [ln for ln in proc.stdout.splitlines() if "::test_" in ln]
+
+
+def test_ts7_step_flags_collect_slow_tests_despite_config_addopts(tmp_path):
+    """A config-level addopts -m "not slow" must not deselect the install tests (bounce F1)."""
+    flags = _step_pytest_flags()
+    assert "addopts=" in flags, flags
+    src = THIS_FILE.read_text(encoding="utf-8")
+    slow_names = re.findall(r"@pytest\.mark\.slow\n(?:@.*\n)*def (test_\w+)", src)
+    assert {"test_f1_fresh_install_succeeds", "test_u1_upgrade_succeeds"} <= set(slow_names)
+
+    got = {
+        ln.split("::")[1].split("[")[0]
+        for ln in _collect_slow_under_config_addopts(tmp_path, flags)
+    }
+    assert set(slow_names) <= got, sorted(set(slow_names) - got)
+
+    # negative control: without -o addopts= the same config deselects every slow test
+    bare = [f for f in flags if f not in ("-o", "addopts=")]
+    assert bare != flags
+    deselected = {
+        ln.split("::")[1].split("[")[0] for ln in _collect_slow_under_config_addopts(tmp_path, bare)
+    }
+    assert not (set(slow_names) & deselected), sorted(set(slow_names) & deselected)
 
 
 def test_ts3_module_has_no_skips_and_at_most_one_strict_xfail():

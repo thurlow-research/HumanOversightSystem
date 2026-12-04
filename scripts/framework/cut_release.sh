@@ -154,11 +154,13 @@ fi
 hdr "2b. Consumer install/upgrade smoke test (#2137)"
 _smoke_module="tests/framework/test_release_install_smoke.py"
 if $DRY_RUN; then
-  info "[dry] would run: env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS $PYBIN -m pytest -p no:cacheprovider -rfEsxX $_smoke_module"
+  info "[dry] would run: env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS $PYBIN -m pytest -p no:cacheprovider -o addopts= -rfEsxX $_smoke_module"
 else
   info "running consumer install/upgrade smoke test (fresh install, v0.6.0 upgrade, first-cycle temp root)..."
   _smoke_rc=0
-  env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS "$PYBIN" -m pytest -p no:cacheprovider -rfEsxX "$_smoke_module" || _smoke_rc=$?
+  # -o addopts= also drops addopts from repo config (pyproject.toml); env -u covers only the env var.
+  # A config-level -m "not slow" would otherwise deselect every install test and exit 0.
+  env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS "$PYBIN" -m pytest -p no:cacheprovider -o addopts= -rfEsxX "$_smoke_module" || _smoke_rc=$?
   if [[ "$_smoke_rc" -ne 0 ]]; then
     err "consumer install/upgrade smoke test FAILED (exit $_smoke_rc) — refusing to cut a release."
     err "This gate is deterministic and offline; --skip-validation does not bypass it."
