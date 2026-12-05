@@ -1201,6 +1201,7 @@ def test_read_regular_text_default_cap_admits_large_legitimate_file(tmp_path):
     assert len(load_ledger(str(f))) == 1
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd (Linux)")
 def test_read_regular_text_closes_descriptor_on_success_and_refusal(tmp_path):
     def open_fds() -> int:
         return len(os.listdir("/proc/self/fd"))
