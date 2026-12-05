@@ -587,6 +587,14 @@ def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str)
         return CheckResult(
             "REQ-W-08", False, f"{latest.name} unreadable ({type(exc).__name__}) — failing closed"
         )
+    except Exception as exc:
+        # read_report_text lazily loads validation_logic.py; a broken sibling module
+        # (ImportError, SyntaxError, ...) must fail closed, not escape (#2502).
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            f"cannot load validation_logic ({type(exc).__name__}) — failing closed",
+        )
     try:
         resolved = srl.load_resolved(str(review_dir / ledger_name))
     except Exception as exc:

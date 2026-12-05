@@ -493,7 +493,9 @@ def load_ledger(ledger_path: str) -> set[str]:
         text = read_regular_text(ledger_path)
     except FileNotFoundError:
         return seen
-    for line in text.split("\n"):
+    # Universal newlines (\r\n, \r, \n), as the old text-mode iteration did; not
+    # str.splitlines(), which also splits on U+2028 and other separators.
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         line = line.strip()
         if not line:
             continue

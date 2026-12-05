@@ -1298,3 +1298,18 @@ def test_second_review_oversize_report_and_ledger_fail_closed(tmp_path):
     (d / "step1-ledger.jsonl").write_bytes(b" " * (cap + 1))
     check = _check_second_review(tmp_path, 1, "HIGH")
     assert check.passed is False and "ledger step1-ledger.jsonl unreadable" in check.detail
+
+
+def test_second_review_helper_load_failure_fails_closed(tmp_path, monkeypatch):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    srl = pr_readiness._load_oversight_module("second_review_logic.py")
+
+    def broken():
+        raise ImportError("broken sibling")
+
+    monkeypatch.setattr(srl, "_load_validation_logic", broken)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "cannot load validation_logic (ImportError) — failing closed" in check.detail
+    assert "broken sibling" not in check.detail

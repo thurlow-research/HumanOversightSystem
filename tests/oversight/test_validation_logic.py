@@ -1170,3 +1170,22 @@ def test_read_regular_text_cap_boundary(tmp_path):
 def test_read_regular_text_missing_is_file_not_found(tmp_path):
     with pytest.raises(FileNotFoundError):
         validation_logic.read_regular_text(str(tmp_path / "nope"))
+
+
+def test_load_ledger_universal_newlines_and_no_unicode_split(tmp_path):
+    a = json.dumps({"files": ["a"], "class": "x", "disposition": "fixed"})
+    b = json.dumps({"files": ["b"], "class": "y", "disposition": "filed:#42"})
+    lf = tmp_path / "lf.jsonl"
+    lf.write_bytes(f"{a}\n{b}\n".encode())
+    cr = tmp_path / "cr.jsonl"
+    cr.write_bytes(f"{a}\r{b}\r".encode())
+    crlf = tmp_path / "crlf.jsonl"
+    crlf.write_bytes(f"{a}\r\n{b}\r\n".encode())
+    expected = load_ledger(str(lf))
+    assert len(expected) == 2
+    assert load_ledger(str(cr)) == expected
+    assert load_ledger(str(crlf)) == expected
+    # U+2028 is not a line separator here: the two entries stay one malformed line.
+    ls = tmp_path / "ls.jsonl"
+    ls.write_bytes(f"{a}\u2028{b}\n".encode())
+    assert load_ledger(str(ls)) == set()
