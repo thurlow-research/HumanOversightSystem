@@ -623,7 +623,7 @@ def _second_review_verdict(srl, dir_fd: int, step: Union[str, int]) -> CheckResu
         return CheckResult(
             "REQ-W-08",
             False,
-            f"{latest}: ledger {ledger_name} unreadable ({type(exc).__name__}) " "— failing closed",
+            f"{latest}: ledger {ledger_name} unreadable ({type(exc).__name__}) — failing closed",
         )
     try:
         res = srl.effective_verdict(text, resolved)
@@ -816,9 +816,9 @@ def _check_evaluator_verdict(repo_root: Path, step: Union[str, int]) -> CheckRes
         return CheckResult(
             "REQ-W-13",
             False,
-            f"{latest} recommendation={verdict!r} — not PROCEED/CONDITIONAL_PROCEED",
+            f"{latest.name} recommendation={verdict!r} — not PROCEED/CONDITIONAL_PROCEED",
         )
-    return CheckResult("REQ-W-13", True, f"{latest} recommendation={verdict}")
+    return CheckResult("REQ-W-13", True, f"{latest.name} recommendation={verdict}")
 
 
 def _check_handoff_artifacts(repo_root: Path, step: Union[str, int]) -> CheckResult:
