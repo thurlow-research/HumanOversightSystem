@@ -95,3 +95,18 @@ and fix anything red (black formatting included). Self-flag per AGENTS.md (RISK 
 BLAST RADIUS). Report: the commit SHAs, the files changed, the load_ledger consumer audit, and
 the test and gate results.
 ```
+
+---
+
+## Review-round addition (outside the original brief)
+
+The brief above covers findings F2–F6 only. One further change was made during review and is **not** in that brief. It is recorded here so the artifact matches what was built.
+
+- **What was found.** The first full cross-vendor second review (codex, report `step2502-20261205T113743.md`) raised a HIGH CWE-367 (time-of-check/time-of-use) on REQ-W-08. `_check_second_review` checked that `.claudetmp/second-review` and the report were not symlinks, then opened them by path. A directory swapped in between the check and the open could redirect the reads.
+- **What was added.**
+  - A new shared primitive, `open_dir_nofollow(root, components)` in `scripts/oversight/validation_logic.py`. It walks from a root fd and opens each component with `O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` relative to the parent fd, then returns the final directory fd.
+  - An optional keyword-only `dir_fd` argument on the four readers: `read_regular_text` and `load_ledger` (`validation_logic.py`), and `read_report_text` and `load_resolved` (`second_review_logic.py`).
+  - `_check_second_review` (`scripts/automation/lib/pr_readiness.py`) now walks repo root → `.claudetmp` → `second-review` through `open_dir_nofollow`, holds that fd, and lists the directory, reads the report and reads the ledger relative to it. It closes the fd on every path. A symlinked `.claudetmp` or `second-review` now fails REQ-W-08 closed, naming the component.
+- **Commits.** `8b960af10` (the held-fd walk and the `dir_fd` keyword), `5f65b2829` (tests that kill the walk's mutants: ELOOP mapping and fd-leak accounting) and `769c3fce7` (restores the REQ-W-13 `latest.name` message changed by a rename in `8b960af10`, and merges a string literal).
+- **Why it was built without a new brief.** It was a review finding on the change under review, fixed within the same files and the same REQ-W-08 path. The security-reviewer and code-reviewer re-reviewed it, and the final second review at `769c3fce7` approves.
+- **Follow-up.** The final agy second review raised two low defensive gaps in `open_dir_nofollow`: no validation of path components (`..`, separators, absolute paths), and the close-before-reassign ordering in the walk. Neither is reachable from the single current caller, which passes the literal components `(".claudetmp", "second-review")`. Both are tracked in **#2533**.
