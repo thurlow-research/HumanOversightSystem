@@ -3023,6 +3023,305 @@ def test_dh19_open_pr_from_other_repo_does_not_block_delete(repo, capsys):
     assert "refs/heads/fix/x" not in origin_refs(repo)
 
 
+# ---------------------------------------------------------------------------
+# #2288 S4 branch-counts (TD-2288-S4 C1-C14)
+# ---------------------------------------------------------------------------
+
+# Copied from bin/hos-cron (_BC_RE), like RO_EVENT_RE, so the regex and the output
+# cannot drift apart.
+BC_RE = re.compile(
+    r"^BRANCH-COUNTS role=(worker|overseer) local=([0-9]+|unknown)"
+    r" local_recorded=([0-9]+|unknown) remote=([0-9]+|unknown|skipped)"
+    r" threshold=([0-9]+) over=([01])$"
+)
+BC_SHA = "a" * 40
+
+
+def bc_heads(*names):
+    return lambda pat: [(n, BC_SHA) for n in names]
+
+
+def bc(repo, capsys, **kw):
+    kw.setdefault("slug", ("o", "r"))
+    rc = readopt.branch_counts(repo, role=kw.pop("role", "worker"), **kw)
+    out = capsys.readouterr().out.splitlines()
+    report = [ln for ln in out if ln.startswith("BRANCH-COUNTS")]
+    assert len(report) == 1
+    return rc, report[0], out
+
+
+def bc_branches(repo, *names, current=None):
+    for n in names:
+        make_branch(repo, n)
+    if current:
+        git(repo, "checkout", "-q", current)
+
+
+def test_c1_local_excludes_protected_and_current(repo, capsys):
+    bc_branches(repo, "cur", "a", "b", "release/x", current="cur")
+    rc, line, out = bc(repo, capsys, remote_heads=bc_heads("main"), pulls=fake_pulls([]))
+    assert rc == 0
+    assert "local=2 " in line and "remote=0 " in line and line.endswith("over=0")
+    assert out == [line]
+
+
+def test_c2_branch_in_other_worktree_not_counted(repo, capsys, tmp_path):
+    bc_branches(repo, "a")
+    git(repo, "worktree", "add", "-q", "-b", "w", str(tmp_path / "wt"), "main")
+    _, line, _ = bc(repo, capsys, local_only=True)
+    assert "local=1 " in line
+
+
+def test_c3_remote_strays(repo, capsys):
+    heads = bc_heads("main", "audit-log", "fix/open", "fix/stray", "worker-1-x")
+    prs = fake_pulls([pr("fix/open", BC_SHA, state="open", number=5)])
+    _, line, _ = bc(repo, capsys, remote_heads=heads, pulls=prs)
+    assert "remote=2 " in line
+
+
+def test_c4_fork_pr_does_not_shield_head(repo, capsys):
+    fork = pr("fix/stray", BC_SHA, state="open", number=6)
+    fork["head"]["repo"]["full_name"] = "stranger/proj"
+    _, line, _ = bc(
+        repo, capsys, remote_heads=bc_heads("main", "fix/stray"), pulls=fake_pulls([fork])
+    )
+    assert "remote=1 " in line
+
+
+def test_c5_remote_failures_give_unknown(repo, capsys, monkeypatch):
+    bc_branches(repo, *[f"x{i}" for i in range(7)])
+
+    def api_down(state):
+        raise readopt.github.GitHubError("api down")
+
+    _, line, _ = bc(repo, capsys, remote_heads=bc_heads("main"), pulls=api_down)
+    assert "remote=unknown" in line and "local=7 " in line and line.endswith("over=1")
+
+    def ls_fail(pat):
+        raise readopt.GitError("ls-remote failed")
+
+    rc, line, _ = bc(repo, capsys, remote_heads=ls_fail, pulls=fake_pulls([]))
+    assert rc == 0 and "remote=unknown" in line and "local=7 " in line
+
+    git(repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    rc, line, out = bc(repo, capsys)
+    assert rc == 0 and "remote=unknown" in line and "local=7 " in line
+    assert any("GH_TOKEN unset" in ln for ln in out)
+
+
+def test_c5_unknown_remote_alone_is_not_over(repo, capsys):
+    def api_down(state):
+        raise readopt.github.GitHubError("api down")
+
+    _, line, _ = bc(repo, capsys, remote_heads=bc_heads("main"), pulls=api_down)
+    assert "remote=unknown" in line and line.endswith("over=0")
+
+
+def test_c6_local_only_never_touches_remote(repo, capsys):
+    calls = []
+
+    def heads(pat):
+        calls.append("heads")
+        return []
+
+    def pulls(state):
+        calls.append("pulls")
+        return []
+
+    _, line, _ = bc(repo, capsys, local_only=True, remote_heads=heads, pulls=pulls)
+    assert "remote=skipped" in line and calls == []
+
+
+def test_c7_threshold_boundaries(repo, capsys):
+    bc_branches(repo, *[f"x{i}" for i in range(5)])
+    _, line, out = bc(repo, capsys, local_only=True, threshold=5)
+    assert line.endswith("over=0") and out == [line]
+    bc_branches(repo, "x5")
+    _, line, out = bc(repo, capsys, local_only=True, threshold=5)
+    assert line.endswith("over=1")
+    assert out[1].startswith("WARN: branch count above threshold role=worker local=6 ")
+    assert out[1].endswith("(#2288)")
+    _, line, _ = bc(repo, capsys, local_only=True, threshold=0)
+    assert line.endswith("over=1")
+
+
+def test_c8_never_deletes(repo, capsys, monkeypatch):
+    bc_branches(repo, "a", "b")
+    git(repo, "push", "-q", "origin", "a")
+    seen = []
+    base = readopt.make_git(repo)
+
+    def recording(args):
+        seen.append(list(args))
+        return base(args)
+
+    def forbidden(*a, **k):
+        raise AssertionError("branch-counts must never delete")
+
+    monkeypatch.setattr(readopt, "_push_delete", forbidden)
+    monkeypatch.setattr(readopt, "_delete_branch", forbidden)
+    refs = lambda: git(repo, "for-each-ref")  # noqa: E731
+    local_before = refs()
+    origin = repo.parent / "origin.git"
+    remote_before = git(origin, "for-each-ref")
+    readopt.branch_counts(
+        repo,
+        role="worker",
+        git=recording,
+        remote_heads=bc_heads("main", "a"),
+        pulls=fake_pulls([]),
+        slug=("o", "r"),
+    )
+    capsys.readouterr()
+    for argv in seen:
+        assert argv[0] not in ("push", "update-ref")
+        assert not (argv[0] == "branch" and "-D" in argv)
+    assert refs() == local_before and git(origin, "for-each-ref") == remote_before
+
+
+def test_c9_unsafe_remote_names_counted_not_printed(repo, capsys):
+    heads = bc_heads("main", "-weird", "naïve", "bad\nname")
+    _, line, out = bc(repo, capsys, remote_heads=heads, pulls=fake_pulls([]))
+    assert "remote=3 " in line and BC_RE.match(line)
+    text = "\n".join(out)
+    assert "weird" not in text and "ve" not in text.replace("remote", "").replace("over", "")
+    assert "ï" not in text and "bad" not in text
+
+
+def test_c10_for_each_ref_failure_gives_unknown_local(repo, capsys):
+    base = readopt.make_git(repo)
+
+    def failing(args):
+        return (1, "") if args[0] == "for-each-ref" else base(args)
+
+    rc, line, _ = bc(repo, capsys, git=failing, local_only=True)
+    assert rc == 0 and "local=unknown local_recorded=unknown" in line
+
+
+def test_c11_report_line_matches_cron_regex(repo, capsys):
+    for kw in ({"local_only": True}, {"remote_heads": bc_heads("main"), "pulls": fake_pulls([])}):
+        for role in ("worker", "overseer"):
+            _, line, _ = bc(repo, capsys, role=role, **kw)
+            assert BC_RE.match(line)
+
+
+def test_c12_recorded_subcount(repo, capsys):
+    bc_branches(repo, "cur", "a", "b", current="cur")
+    write_record(repo, "a")
+    write_record(repo, "cur")
+    _, line, _ = bc(repo, capsys, local_only=True)
+    assert "local=2 local_recorded=1 " in line
+
+
+def test_c12_recorded_branches_still_count_toward_over(repo, capsys):
+    names = [f"x{i}" for i in range(6)]
+    bc_branches(repo, *names)
+    for n in names:
+        write_record(repo, n)
+    _, line, _ = bc(repo, capsys, local_only=True, threshold=5)
+    assert "local=6 local_recorded=6 " in line and line.endswith("over=1")
+
+
+def test_c13_detached_head_is_normal_and_rc128_is_unknown(repo, capsys):
+    bc_branches(repo, "a", "b")
+    git(repo, "checkout", "-q", "--detach")
+    _, line, _ = bc(repo, capsys, local_only=True)
+    assert "local=2 " in line
+    base = readopt.make_git(repo)
+
+    def broken(args):
+        return (128, "") if args[0] == "symbolic-ref" else base(args)
+
+    _, line, _ = bc(repo, capsys, git=broken, local_only=True)
+    assert "local=unknown local_recorded=unknown" in line
+
+
+def test_c14_store_dir_failure_gives_unknown_recorded(repo, capsys, monkeypatch):
+    bc_branches(repo, "a", "b")
+
+    def boom(git_, repo_):
+        raise readopt.GitError("no store")
+
+    monkeypatch.setattr(readopt, "store_dir", boom)
+    rc, line, _ = bc(repo, capsys, local_only=True)
+    assert rc == 0 and "local=2 local_recorded=unknown" in line
+
+
+def test_branch_counts_cli_always_exits_zero(repo, capsys):
+    assert (
+        readopt.main(["--repo", str(repo), "branch-counts", "--role", "overseer", "--local-only"])
+        == 0
+    )
+    assert BC_RE.match(capsys.readouterr().out.strip())
+    with pytest.raises(SystemExit) as exc:
+        readopt.main(["--repo", str(repo), "branch-counts", "--role", "bogus"])
+    assert exc.value.code == 2
+
+
+def test_c5_no_origin_gives_unknown_remote_and_warns(repo, capsys):
+    git(repo, "remote", "remove", "origin")
+    bc_branches(repo, "a")
+    rc, line, out = bc(repo, capsys)
+    assert rc == 0 and "remote=unknown" in line and "local=1 " in line
+    assert "WARN: remote phase skipped — no origin remote" in out
+
+
+def test_c9_unsafe_names_never_printed_exact_output(repo, capsys):
+    heads = bc_heads("main", "-weird", "naïve", "bad\nname")
+    _, line, out = bc(repo, capsys, remote_heads=heads, pulls=fake_pulls([]))
+    # Exactly the one report line (counts only): no branch name fragment can appear.
+    assert out == [line]
+    assert line == "BRANCH-COUNTS role=worker local=0 local_recorded=0 remote=3 threshold=5 over=0"
+
+
+def test_c8_never_calls_remote_delete(repo, capsys, monkeypatch):
+    calls = []
+    monkeypatch.setattr(readopt, "_push_delete", lambda *a, **k: calls.append("push"))
+    monkeypatch.setattr(
+        readopt, "reap_orphans", lambda *a, **k: calls.append("reap") or 0, raising=False
+    )
+    bc(repo, capsys, remote_heads=bc_heads("main", "fix/stray"), pulls=fake_pulls([]))
+    assert calls == []
+
+
+def _run_cli(repo, *args):
+    root = Path(readopt.__file__).resolve().parents[2]
+    env = {**os.environ, "GH_TOKEN": ""}
+    return subprocess.run(
+        ["python3", "-u", "-m", "scripts.automation.readopt", "--repo", str(repo), *args],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_real_cli_output_passes_the_shell_regex(repo):
+    """Real subprocess output (stdout+stderr merged as hos-cron does) must match the
+    regex extracted from bin/hos-cron, evaluated by bash itself."""
+    src = (Path(readopt.__file__).resolve().parents[2] / "bin" / "hos-cron").read_text()
+    m = re.search(r"^\s*_BC_RE='([^']+)'$", src, re.M)
+    assert m, "_BC_RE not found in bin/hos-cron"
+    for role, extra in (("overseer", ["--local-only"]), ("worker", [])):
+        r = _run_cli(repo, "branch-counts", "--role", role, *extra)
+        assert r.returncode == 0, r.stderr
+        # Worker with an unparseable origin prints a WARN first; hos-cron scans for the
+        # first fully matching line, so the report may follow other output.
+        reports = [
+            ln for ln in (r.stdout + r.stderr).splitlines() if ln.startswith("BRANCH-COUNTS")
+        ]
+        assert len(reports) == 1, r.stdout + r.stderr
+        first = reports[0]
+        check = subprocess.run(
+            ["bash", "-c", '[[ "$1" =~ $2 ]] && echo "${BASH_REMATCH[1]}"', "_", first, m.group(1)],
+            capture_output=True,
+            text=True,
+        )
+        assert check.stdout.strip() == role, (first, check.stderr)
+
+
 # =============================================================================
 # #2293 archive-before-delete (refs/archive/reap/*) and --list-archives
 # =============================================================================

@@ -144,6 +144,34 @@ stripped from the child git env; every exit-2 path (store dir, base tree, for-ea
 prints a final `SUMMARY ... aborted=1` line; the remote-head grace uses the tip commit date
 (accepted and documented, TD section 10 post-review note, behaviour unchanged).
 
+## #2288 S4 branch-counts
+
+Date 2026-11-09, model claude-opus-5-5, risk MEDIUM (bin/hos-cron is a protected surface). The
+`coder` subagent was dispatched by the worker with this brief (condensed):
+
+```
+Implement the APPROVED technical design docs/v0.7.0/TECHNICAL-DESIGN-2288-S4-branch-counts.md
+exactly, including its binding section 10 architect corrections (detached HEAD via the
+symbolic-ref exit code, threshold from the environment only, first-matching-line plus
+role-equals-$ROLE audit rule, cron test stub that dispatches on its subcommand,
+`local_recorded` sub-count, the docs/CRON-SETUP.md idle-cycle note). Files: scripts/automation/
+readopt.py, bin/hos-cron, tests/automation/test_readopt.py (C1-C14), tests/automation/
+test_hos_cron.py (H1-H8), scripts/automation/lib/cycle_log.py (docstring), docs/CRON-SETUP.md.
+Reuse the existing readopt.py helpers; do not reimplement listing or redaction. The new
+subcommand must never delete anything.
+```
+
+Intent: a read-only `readopt.py branch-counts` subcommand printing one `BRANCH-COUNTS` line
+(`local`, `local_recorded`, `remote`, `threshold`, `over`; counts only, never branch names) and a
+WARN above the threshold, always exiting 0; plus a bounded, fail-open `bin/hos-cron` step after
+`reap-landed` that echoes the line and writes one `cycle-branch-counts` audit record from the
+anchored regex captures only. The overseer runs it with `--local-only`.
+
+Design-contract deviations found while building (the TD has the contract, the code is right):
+`branch_counts` takes an extra injectable `git` runner (as `reap_orphans` does) so the
+recording, failing and rc-128 runners of C8, C10 and C13 can be injected; the audit helper
+stores numeric fields as integers, so the H-tests compare `3`/`0` rather than strings.
+
 ## #2314 archive-before-delete for prune-attempts, exception safety, shallow-clone refusal
 
 Risk HIGH. Intent, as built (PR #2400):

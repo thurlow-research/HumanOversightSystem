@@ -610,6 +610,21 @@ Everything needs an age of at least 24 h (`--min-age-hours`, raise-only) **and**
 
 Useful flags: `--dry-run` (decide exactly as a real run, delete nothing, print `WOULD-REAP`), `--measure` (delete nothing; report `user_bytes`, the real per-user quota and any `WARN large-unowned` entry over 100 MiB), `--no-scratch`, `--max-seconds`. Start with `--dry-run`; the first run after a long gap can remove a large backlog.
 
+## 5b. Branch counts (#2288 S4)
+
+Each worker and overseer cycle that gets past the work-selection early exits runs `python3 -m scripts.automation.readopt branch-counts`, a read-only step (it never deletes) that prints one line to the cycle log and writes one `cycle-branch-counts` audit record:
+
+```
+BRANCH-COUNTS role=<role> local=<N|unknown> local_recorded=<N|unknown> remote=<N|unknown|skipped> threshold=<N> over=<0|1>
+```
+
+- `local` counts local branches other than protected ones, the current branch and branches checked out in another worktree. `local_recorded` is the part of `local` that has an ownership record (so `local - local_recorded` is the unrecorded, orphan-candidate part). `remote` counts remote heads that are neither protected nor the head of a same-repo open PR. The overseer counts locals only (`remote=skipped`; both clones share one remote, which the worker counts).
+- `over=1` (plus a `WARN: branch count above threshold` line) when a known `local` or `remote` exceeds the threshold. `local_recorded` never sets it, and `unknown` never does. The WARN is log-only: nothing scrapes it. Parked or escalated local branches count toward `local`, so the WARN is expected until they are resolved.
+- Two environment variables, read from the environment only (for example on the crontab line; `bin/hos-cron` does not read them from `config.sh`): `HOS_BRANCH_COUNT_WARN` (non-negative integer, default `5`; an invalid value logs a WARN and uses 5) and `HOS_BRANCH_COUNTS=0` (skip the step).
+- Check the trend: `grep -h 'readopt: BRANCH-COUNTS ' <cycle logs>`.
+- **Idle cycles print no count line.** They exit before git sync by design (#1395), so the step does not run there. Counts cannot change on an idle cycle except through outside pushes, which the next non-idle cycle sees.
+- The step is bounded at 90 s and fail-open: on a crash, timeout or garbage output the cycle logs `WARN: readopt branch-counts failed` and continues, auditing all counts as `unknown`. The metrics export (`hos_local_branches`, `hos_remote_stray_branches`) waits for #2282.
+
 ## 6. Verify it works
 
 Run the wrapper once by hand:
