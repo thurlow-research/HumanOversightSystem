@@ -1189,3 +1189,33 @@ def test_load_ledger_universal_newlines_and_no_unicode_split(tmp_path):
     ls = tmp_path / "ls.jsonl"
     ls.write_bytes(f"{a}\u2028{b}\n".encode())
     assert load_ledger(str(ls)) == set()
+
+
+def test_read_regular_text_default_cap_admits_large_legitimate_file(tmp_path):
+    # Pins the cap's magnitude: a ~1 MiB committed ledger must still load under the
+    # default cap (a cap collapsed to a few KiB would reject real ledgers).
+    line = json.dumps({"files": ["a"], "class": "x", "disposition": "fixed"}) + "\n"
+    f = tmp_path / "big.jsonl"
+    f.write_text(line * (1024 * 1024 // len(line)))
+    assert len(validation_logic.read_regular_text(str(f))) > 1024 * 1024 - len(line)
+    assert len(load_ledger(str(f))) == 1
+
+
+def test_read_regular_text_closes_descriptor_on_success_and_refusal(tmp_path):
+    def open_fds() -> int:
+        return len(os.listdir("/proc/self/fd"))
+
+    ok = tmp_path / "ok.txt"
+    ok.write_text("abc")
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    before = open_fds()
+    for _ in range(20):
+        validation_logic.read_regular_text(str(ok))
+        with pytest.raises(OSError):
+            validation_logic.read_regular_text(str(ok), max_bytes=1)  # oversize refusal
+        with pytest.raises(OSError):
+            validation_logic.read_regular_text(str(fifo))  # non-regular refusal
+        with pytest.raises(OSError):
+            validation_logic.read_regular_text(str(tmp_path))  # directory refusal
+    assert open_fds() == before
