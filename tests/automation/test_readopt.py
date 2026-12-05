@@ -3146,6 +3146,17 @@ def test_c7_threshold_boundaries(repo, capsys):
     assert line.endswith("over=1")
 
 
+def test_c7_remote_count_alone_drives_over_at_threshold_boundary(repo, capsys):
+    five = bc_heads("main", *[f"s{i}" for i in range(5)])
+    _, line, out = bc(repo, capsys, remote_heads=five, pulls=fake_pulls([]), threshold=5)
+    assert "local=0 " in line and "remote=5 " in line and line.endswith("over=0")
+    assert out == [line]
+    six = bc_heads("main", *[f"s{i}" for i in range(6)])
+    _, line, out = bc(repo, capsys, remote_heads=six, pulls=fake_pulls([]), threshold=5)
+    assert "local=0 " in line and "remote=6 " in line and line.endswith("over=1")
+    assert out[1].startswith("WARN: branch count above threshold ")
+
+
 def test_c8_never_deletes(repo, capsys, monkeypatch):
     bc_branches(repo, "a", "b")
     git(repo, "push", "-q", "origin", "a")

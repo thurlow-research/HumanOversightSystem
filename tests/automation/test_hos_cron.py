@@ -4369,7 +4369,10 @@ class TestOverseerBranchHygiene:
 
     def _invocations(self, cron):
         log = cron.readopt_log
-        return log.read_text().splitlines() if log.exists() else []
+        lines = log.read_text().splitlines() if log.exists() else []
+        # #2288 S4: the read-only branch-counts call is covered by TestBranchCounts; these
+        # reap-mode tests pin only the reap invocations.
+        return [ln for ln in lines if not ln.startswith("branch-counts")]
 
     def stamp(self, cron):
         return cron.state / "branch-reap" / "overseer-hos.last"
@@ -5322,6 +5325,8 @@ class TestWorkerBranchReap:
         assert calls == [
             "--kill-after=10 120 python3 -u -m scripts.automation.readopt reap-landed --grace-secs 300",
             "--kill-after=10 300 python3 -u -m scripts.automation.readopt reap-orphans --max-deletions 25",
+            # #2288 S4: the read-only count is bounded at 90s.
+            "--kill-after=10 90 python3 -u -m scripts.automation.readopt branch-counts --role worker --threshold 5",
         ]
 
     def test_w18_remote_skipped_field_must_be_exactly_1(self, cron):
