@@ -19,6 +19,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import signal
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -1102,3 +1105,182 @@ def test_f2_item_severity_direct():
     assert validation_logic._item_severity({"Severity": "high"}) is None
     for param in _SEV_INVALID + _NON_DICT:
         assert validation_logic._item_severity(param.values[0]) is None, param.id
+
+
+# ── safe-read hardening (#2502 Part 1, F2/F3) ─────────────────────────────────
+@contextmanager
+def _hang_guard(seconds: int = 5):
+    """Fail the test instead of hanging if a read blocks (FIFO regression)."""
+
+    def _boom(signum, frame):
+        raise AssertionError(f"read hung for more than {seconds}s")
+
+    old = signal.signal(signal.SIGALRM, _boom)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_load_ledger_refuses_symlink(tmp_path):
+    real = tmp_path / "real.jsonl"
+    real.write_text(json.dumps({"files": ["a"], "class": "x", "disposition": "fixed"}) + "\n")
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(real)
+    with pytest.raises(OSError):
+        load_ledger(str(link))
+
+
+def test_load_ledger_dangling_symlink_is_not_missing(tmp_path):
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(tmp_path / "gone.jsonl")
+    with pytest.raises(OSError):
+        load_ledger(str(link))
+
+
+def test_load_ledger_fifo_fails_closed_without_hanging(tmp_path):
+    fifo = tmp_path / "ledger.jsonl"
+    os.mkfifo(fifo)
+    with _hang_guard(), pytest.raises(OSError):
+        load_ledger(str(fifo))
+
+
+def test_load_ledger_directory_raises(tmp_path):
+    with pytest.raises(IsADirectoryError):
+        load_ledger(str(tmp_path))
+
+
+def test_load_ledger_oversize_refused_not_truncated(tmp_path):
+    big = tmp_path / "ledger.jsonl"
+    big.write_bytes(b"\n" * (validation_logic.MAX_READ_BYTES + 1))
+    with pytest.raises(validation_logic.UnsafeReadError):
+        load_ledger(str(big))
+
+
+def test_read_regular_text_cap_boundary(tmp_path):
+    f = tmp_path / "f.txt"
+    f.write_text("abcd")
+    assert validation_logic.read_regular_text(str(f), max_bytes=4) == "abcd"
+    with pytest.raises(validation_logic.UnsafeReadError):
+        validation_logic.read_regular_text(str(f), max_bytes=3)
+
+
+def test_read_regular_text_missing_is_file_not_found(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        validation_logic.read_regular_text(str(tmp_path / "nope"))
+
+
+def test_load_ledger_universal_newlines_and_no_unicode_split(tmp_path):
+    a = json.dumps({"files": ["a"], "class": "x", "disposition": "fixed"})
+    b = json.dumps({"files": ["b"], "class": "y", "disposition": "filed:#42"})
+    lf = tmp_path / "lf.jsonl"
+    lf.write_bytes(f"{a}\n{b}\n".encode())
+    cr = tmp_path / "cr.jsonl"
+    cr.write_bytes(f"{a}\r{b}\r".encode())
+    crlf = tmp_path / "crlf.jsonl"
+    crlf.write_bytes(f"{a}\r\n{b}\r\n".encode())
+    expected = load_ledger(str(lf))
+    assert len(expected) == 2
+    assert load_ledger(str(cr)) == expected
+    assert load_ledger(str(crlf)) == expected
+    # U+2028 is not a line separator here: the two entries stay one malformed line.
+    ls = tmp_path / "ls.jsonl"
+    ls.write_bytes(f"{a}\u2028{b}\n".encode())
+    assert load_ledger(str(ls)) == set()
+
+
+def test_read_regular_text_default_cap_admits_large_legitimate_file(tmp_path):
+    # Pins the cap's magnitude: a ~1 MiB committed ledger must still load under the
+    # default cap (a cap collapsed to a few KiB would reject real ledgers).
+    line = json.dumps({"files": ["a"], "class": "x", "disposition": "fixed"}) + "\n"
+    f = tmp_path / "big.jsonl"
+    f.write_text(line * (1024 * 1024 // len(line)))
+    assert len(validation_logic.read_regular_text(str(f))) > 1024 * 1024 - len(line)
+    assert len(load_ledger(str(f))) == 1
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd (Linux)")
+def test_read_regular_text_closes_descriptor_on_success_and_refusal(tmp_path):
+    def open_fds() -> int:
+        return len(os.listdir("/proc/self/fd"))
+
+    ok = tmp_path / "ok.txt"
+    ok.write_text("abc")
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    before = open_fds()
+    for _ in range(20):
+        validation_logic.read_regular_text(str(ok))
+        with pytest.raises(OSError):
+            validation_logic.read_regular_text(str(ok), max_bytes=1)  # oversize refusal
+        with pytest.raises(OSError):
+            validation_logic.read_regular_text(str(fifo))  # non-regular refusal
+        with pytest.raises(OSError):
+            validation_logic.read_regular_text(str(tmp_path))  # directory refusal
+    assert open_fds() == before
+
+
+def test_read_regular_text_universal_newlines_keeps_u2028(tmp_path):
+    f = tmp_path / "r.md"
+    f.write_bytes("a\r\nb\rc\u2028d\n".encode())
+    assert validation_logic.read_regular_text(str(f)) == "a\nb\nc\u2028d\n"
+
+
+def test_read_regular_text_dir_fd_and_open_dir_nofollow(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f.txt").write_text("hi")
+    fd = validation_logic.open_dir_nofollow(str(tmp_path), ("a",))
+    try:
+        assert validation_logic.read_regular_text("f.txt", dir_fd=fd) == "hi"
+        assert validation_logic.load_ledger("nope.jsonl", dir_fd=fd) == set()
+    finally:
+        os.close(fd)
+
+
+def test_open_dir_nofollow_refuses_symlink_and_file_components(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    (tmp_path / "file").write_text("x")
+    for name in ("link", "file"):
+        with pytest.raises(validation_logic.UnsafeReadError, match=name):
+            validation_logic.open_dir_nofollow(str(tmp_path), (name,))
+    with pytest.raises(FileNotFoundError):
+        validation_logic.open_dir_nofollow(str(tmp_path), ("nope",))
+
+
+def test_open_dir_nofollow_maps_eloop_to_unsafe_read_error(tmp_path, monkeypatch):
+    # On Linux O_DIRECTORY|O_NOFOLLOW reports a symlink as ENOTDIR; other platforms
+    # report ELOOP. Both must name the component as an unsafe (non-plain) directory.
+    import errno as _errno
+
+    (tmp_path / "a").mkdir()
+    real_open = os.open
+
+    def eloop(path, flags, *args, **kwargs):
+        if path == "a":
+            raise OSError(_errno.ELOOP, "too many levels of symbolic links")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", eloop)
+    with pytest.raises(validation_logic.UnsafeReadError, match="a"):
+        validation_logic.open_dir_nofollow(str(tmp_path), ("a",))
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd (Linux)")
+def test_open_dir_nofollow_leaks_no_descriptors_on_success_or_failure(tmp_path):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "a")
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(20):
+        # success: only the final fd stays open, the root and parent fds are closed
+        fd = validation_logic.open_dir_nofollow(str(tmp_path), ("a", "b"))
+        assert len(os.listdir("/proc/self/fd")) == before + 1
+        os.close(fd)
+        # failure after a successful component: nothing may stay open
+        with pytest.raises(FileNotFoundError):
+            validation_logic.open_dir_nofollow(str(tmp_path), ("a", "missing"))
+        with pytest.raises(validation_logic.UnsafeReadError):
+            validation_logic.open_dir_nofollow(str(tmp_path), ("link",))
+    assert len(os.listdir("/proc/self/fd")) == before

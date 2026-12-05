@@ -19,8 +19,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -960,14 +963,14 @@ def test_second_review_unreadable_report_fails_closed(tmp_path):
 
 def test_second_review_directory_listing_error_fails_closed(tmp_path, monkeypatch):
     _sr_dir(tmp_path)
-    real_iterdir = Path.iterdir
+    real_listdir = os.listdir
 
-    def flaky(self):
-        if self.name == "second-review":
+    def flaky(path="."):
+        if isinstance(path, int):  # the held review-directory fd
             raise PermissionError("denied")
-        return real_iterdir(self)
+        return real_listdir(path)
 
-    monkeypatch.setattr(Path, "iterdir", flaky)
+    monkeypatch.setattr(os, "listdir", flaky)
     check = _check_second_review(tmp_path, 1, "HIGH")
     assert check.passed is False
     assert "second-review directory unreadable (PermissionError)" in check.detail
@@ -1219,3 +1222,179 @@ def test_second_review_fence_escape_finding_fails(tmp_path, header, balanced):
     )
     assert f"report:{fp8}:high" in check.detail
     assert "SQL injection" not in check.detail
+
+
+# -- #2502 Part 1: REQ-W-08 refuses symlinks, FIFOs, oversize reads ----------- #
+@contextmanager
+def _hang_guard(seconds: int = 5):
+    """Fail the test instead of hanging if a read blocks (FIFO regression)."""
+
+    def _boom(signum, frame):
+        raise AssertionError(f"read hung for more than {seconds}s")
+
+    old = signal.signal(signal.SIGALRM, _boom)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_second_review_symlinked_report_fails_closed(tmp_path):
+    d = _sr_dir(tmp_path)
+    real = tmp_path / "elsewhere.md"
+    real.write_text("# Second Review\nverdict: approve\n\n" + _SR_CLEAN)
+    (d / "step1-20260802T060000Z.md").symlink_to(real)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "step1-20260802T060000Z.md is a symlink" in check.detail
+
+
+def test_second_review_symlinked_ledger_fails_closed(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    real = tmp_path / "elsewhere.jsonl"
+    real.write_text("")
+    (d / "step1-ledger.jsonl").symlink_to(real)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "step1-ledger.jsonl is a symlink" in check.detail
+
+
+def test_second_review_symlinked_review_dir_fails_closed(tmp_path):
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    _sr_report(real, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    (tmp_path / ".claudetmp").mkdir()
+    (tmp_path / ".claudetmp" / "second-review").symlink_to(real)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "second-review: not a plain directory" in check.detail
+
+
+def test_second_review_fifo_report_fails_closed_without_hanging(tmp_path):
+    d = _sr_dir(tmp_path)
+    os.mkfifo(d / "step1-20260802T060000Z.md")
+    with _hang_guard():
+        check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "unreadable" in check.detail
+
+
+def test_second_review_fifo_ledger_fails_closed_without_hanging(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    os.mkfifo(d / "step1-ledger.jsonl")
+    with _hang_guard():
+        check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "ledger step1-ledger.jsonl unreadable" in check.detail
+
+
+def test_second_review_oversize_report_and_ledger_fail_closed(tmp_path):
+    d = _sr_dir(tmp_path)
+    cap = pr_readiness._load_oversight_module("validation_logic.py").MAX_READ_BYTES
+    (d / "step1-20260802T060000Z.md").write_bytes(b" " * (cap + 1))
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "unreadable" in check.detail
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    (d / "step1-ledger.jsonl").write_bytes(b" " * (cap + 1))
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "ledger step1-ledger.jsonl unreadable" in check.detail
+
+
+def test_second_review_helper_load_failure_fails_closed(tmp_path, monkeypatch):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    srl = pr_readiness._load_oversight_module("second_review_logic.py")
+
+    def broken():
+        raise ImportError("broken sibling")
+
+    monkeypatch.setattr(srl, "_load_validation_logic", broken)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "cannot load validation_logic (ImportError) — failing closed" in check.detail
+    assert "broken sibling" not in check.detail
+
+
+def test_second_review_symlinked_claudetmp_fails_closed(tmp_path):
+    real = tmp_path / "elsewhere"
+    _sr_report(
+        _sr_dir(tmp_path / "elsewhere-root"), "step1-20260802T060000Z.md", "approve", _SR_CLEAN
+    )
+    real.symlink_to(tmp_path / "elsewhere-root" / ".claudetmp")
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".claudetmp").symlink_to(real)
+    check = _check_second_review(root, 1, "HIGH")
+    assert check.passed is False and ".claudetmp: not a plain directory" in check.detail
+
+
+def test_second_review_missing_dirs_keep_no_file_message(tmp_path):
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "no second-review file matching" in check.detail
+    (tmp_path / ".claudetmp").mkdir()
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "no second-review file matching" in check.detail
+
+
+def test_second_review_reads_go_through_held_dir_fd(tmp_path, monkeypatch):
+    """Swap the review directory for a symlink to an approving decoy right after the
+    walk; the check must still judge the ORIGINAL directory (a blocking report)."""
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "request_changes", _sr_rc(_SR_HIGH))
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    _sr_report(decoy, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    vl = pr_readiness._load_oversight_module("second_review_logic.py")._load_validation_logic()
+    real_open = vl.open_dir_nofollow
+
+    def swapping(root, components):
+        fd = real_open(root, components)
+        d.rename(tmp_path / "moved-away")
+        d.symlink_to(decoy)
+        return fd
+
+    monkeypatch.setattr(vl, "open_dir_nofollow", swapping)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "effective=request_changes" in check.detail
+
+
+def test_second_review_crlf_report_same_verdict_as_lf(tmp_path):
+    d = _sr_dir(tmp_path)
+    body = "# Second Review — Step 1\nverdict: approve\nreviewed_range: x..y\n\n" + _SR_CLEAN
+    (d / "step1-20260802T060000Z.md").write_bytes(body.encode())
+    lf = _check_second_review(tmp_path, 1, "HIGH")
+    (d / "step1-20260802T060000Z.md").write_bytes(body.replace("\n", "\r\n").encode())
+    crlf = _check_second_review(tmp_path, 1, "HIGH")
+    assert lf.passed is True and crlf.passed is True and crlf.detail == lf.detail
+
+
+def test_second_review_validation_logic_missing_is_load_failure(tmp_path, monkeypatch):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    srl = pr_readiness._load_oversight_module("second_review_logic.py")
+
+    def missing():
+        raise FileNotFoundError("validation_logic.py")
+
+    monkeypatch.setattr(srl, "_load_validation_logic", missing)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "cannot load validation_logic (FileNotFoundError) — failing closed" in check.detail
+    assert "unreadable" not in check.detail
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd (Linux)")
+def test_second_review_check_closes_held_dir_fd_on_every_path(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    other = tmp_path / "other"
+    other.mkdir()
+    _sr_report(_sr_dir(other), "step1-20260802T060000Z.md", "request_changes", _sr_rc(_SR_HIGH))
+    empty = tmp_path / "empty"
+    _sr_dir(empty)
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(10):
+        assert _check_second_review(tmp_path, 1, "HIGH").passed is True  # approving
+        assert _check_second_review(other, 1, "HIGH").passed is False  # blocking verdict
+        assert _check_second_review(empty, 1, "HIGH").passed is False  # no matching file
+    assert len(os.listdir("/proc/self/fd")) == before

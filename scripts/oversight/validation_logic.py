@@ -50,8 +50,11 @@ appends exactly one ledger line (its defined operation). No other side effects.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
 import re
+import stat
 import sys
 from collections.abc import Collection
 from datetime import datetime, timezone
@@ -432,9 +435,87 @@ def is_ledger_resolved(item, seen: set[str]) -> bool:
     return fingerprint(item) in seen
 
 
-def load_ledger(ledger_path: str) -> set[str]:
+# Cap for a report or ledger read (#2502). The largest real second-review report
+# is ~18 KB; 4 MiB leaves two orders of magnitude of headroom.
+MAX_READ_BYTES = 4 * 1024 * 1024
+
+
+class UnsafeReadError(OSError):
+    """A governance file is not a plain, bounded, regular file (#2502)."""
+
+
+def open_dir_nofollow(root: str, components: Collection[str]) -> int:
+    """Open `root`, then each of `components` in turn, as a directory fd with
+    O_NOFOLLOW relative to its parent fd, and return the final fd (the caller
+    closes it). A symlinked or non-directory component raises UnsafeReadError
+    naming that component (CWE-59/CWE-367: every check is atomic with its open, and
+    reads through the returned fd cannot be redirected by a later swap). A missing
+    component raises FileNotFoundError; any other failure raises OSError. `root`
+    itself is the caller's trusted anchor and is opened normally (#2502)."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    fd = os.open(root, flags)
+    try:
+        for name in components:
+            try:
+                child = os.open(name, flags | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise UnsafeReadError(f"{name}: not a plain directory (symlink?)") from None
+                raise
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_regular_text(
+    path: str, max_bytes: int = MAX_READ_BYTES, *, dir_fd: int | None = None
+) -> str:
+    """Read a UTF-8 text file that must be a regular file no larger than
+    `max_bytes` (#2502, CWE-59/CWE-400). The single safe-read for report and
+    ledger inputs. Returns universal-newline text (\\r\\n and \\r become \\n,
+    as text-mode open() did); U+2028 and other separators are left alone.
+
+    Opens O_NOFOLLOW (a symlinked final component raises ELOOP) and O_NONBLOCK (a
+    FIFO with no writer cannot hang open), then fstat's the descriptor and
+    requires a regular file, so the check and the read cannot be raced apart.
+    Anything over the cap is refused, not truncated. A missing file raises
+    FileNotFoundError; every other failure raises OSError (UnsafeReadError for
+    non-regular/oversize) or UnicodeDecodeError. Error text never carries file
+    contents. With `dir_fd`, `path` is resolved relative to that held directory fd
+    (see `open_dir_nofollow`); without it, symlinked parent directories are the
+    caller's concern."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, "is a directory", os.path.basename(path))
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafeReadError(f"{os.path.basename(path)}: not a regular file")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise UnsafeReadError(f"{os.path.basename(path)}: larger than {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    text = b"".join(chunks).decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def load_ledger(ledger_path: str, *, dir_fd: int | None = None) -> set[str]:
     """Read a JSONL ledger and return the set of SILENCING fingerprints. Tolerates
-    a missing file (empty set) and malformed lines (skipped). (Spec R1.)
+    a missing file (empty set) and malformed lines (skipped). (Spec R1.) Every
+    other read failure (symlink, FIFO, directory, oversize, any OSError) raises,
+    so callers fail closed (#2502; see `read_regular_text`). With `dir_fd`,
+    `ledger_path` is a name relative to that held directory fd.
 
     Only entries with a RESOLVING disposition (`fixed`/`filed:#N`) and a non-
     degenerate fingerprint contribute a silencing key: a `noise`/`residual` or
@@ -442,32 +523,34 @@ def load_ledger(ledger_path: str) -> set[str]:
     silence a later, materially different blocking finding (#983)."""
     seen: set[str] = set()
     try:
-        with open(ledger_path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except Exception:
-                    continue
-                if not _is_resolving(entry.get("disposition", "")):
-                    continue
-                # Normalize BEFORE the degeneracy check, with the same rule
-                # `_ledger_fingerprint` uses below. Checking the raw value here
-                # while hashing the normalized one let a whitespace-only class
-                # ("   ") pass as non-degenerate and then store the degenerate
-                # key `[[<file>], ""]` — reintroducing the exact file-granular
-                # silencing this fix removes, for any consumer without its own
-                # finding-side degenerate check (`run_panel.sh` is one). The
-                # invariant has to hold here, not only at `_cmd_record`: the
-                # ledger is a committed, append-only baseline that is also
-                # hand-edited and written directly via `record_ledger_entry`.
-                if _is_degenerate(_files_of(entry), _normalize_class(entry.get("class", ""))):
-                    continue
-                seen.add(_ledger_fingerprint(entry))
+        text = read_regular_text(ledger_path, dir_fd=dir_fd)
     except FileNotFoundError:
-        pass
+        return seen
+    # read_regular_text already gave universal newlines; split("\n"), not
+    # splitlines(), so U+2028 and other separators do not split a line.
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except Exception:
+            continue
+        if not _is_resolving(entry.get("disposition", "")):
+            continue
+        # Normalize BEFORE the degeneracy check, with the same rule
+        # `_ledger_fingerprint` uses below. Checking the raw value here
+        # while hashing the normalized one let a whitespace-only class
+        # ("   ") pass as non-degenerate and then store the degenerate
+        # key `[[<file>], ""]` — reintroducing the exact file-granular
+        # silencing this fix removes, for any consumer without its own
+        # finding-side degenerate check (`run_panel.sh` is one). The
+        # invariant has to hold here, not only at `_cmd_record`: the
+        # ledger is a committed, append-only baseline that is also
+        # hand-edited and written directly via `record_ledger_entry`.
+        if _is_degenerate(_files_of(entry), _normalize_class(entry.get("class", ""))):
+            continue
+        seen.add(_ledger_fingerprint(entry))
     return seen
 
 
