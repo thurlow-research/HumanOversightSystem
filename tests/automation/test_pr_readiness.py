@@ -1381,3 +1381,20 @@ def test_second_review_validation_logic_missing_is_load_failure(tmp_path, monkey
     assert check.passed is False
     assert "cannot load validation_logic (FileNotFoundError) — failing closed" in check.detail
     assert "unreadable" not in check.detail
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd (Linux)")
+def test_second_review_check_closes_held_dir_fd_on_every_path(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    other = tmp_path / "other"
+    other.mkdir()
+    _sr_report(_sr_dir(other), "step1-20260802T060000Z.md", "request_changes", _sr_rc(_SR_HIGH))
+    empty = tmp_path / "empty"
+    _sr_dir(empty)
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(10):
+        assert _check_second_review(tmp_path, 1, "HIGH").passed is True  # approving
+        assert _check_second_review(other, 1, "HIGH").passed is False  # blocking verdict
+        assert _check_second_review(empty, 1, "HIGH").passed is False  # no matching file
+    assert len(os.listdir("/proc/self/fd")) == before

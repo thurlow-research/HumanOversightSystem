@@ -1248,3 +1248,39 @@ def test_open_dir_nofollow_refuses_symlink_and_file_components(tmp_path):
             validation_logic.open_dir_nofollow(str(tmp_path), (name,))
     with pytest.raises(FileNotFoundError):
         validation_logic.open_dir_nofollow(str(tmp_path), ("nope",))
+
+
+def test_open_dir_nofollow_maps_eloop_to_unsafe_read_error(tmp_path, monkeypatch):
+    # On Linux O_DIRECTORY|O_NOFOLLOW reports a symlink as ENOTDIR; other platforms
+    # report ELOOP. Both must name the component as an unsafe (non-plain) directory.
+    import errno as _errno
+
+    (tmp_path / "a").mkdir()
+    real_open = os.open
+
+    def eloop(path, flags, *args, **kwargs):
+        if path == "a":
+            raise OSError(_errno.ELOOP, "too many levels of symbolic links")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", eloop)
+    with pytest.raises(validation_logic.UnsafeReadError, match="a"):
+        validation_logic.open_dir_nofollow(str(tmp_path), ("a",))
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd (Linux)")
+def test_open_dir_nofollow_leaks_no_descriptors_on_success_or_failure(tmp_path):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "a")
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(20):
+        # success: only the final fd stays open, the root and parent fds are closed
+        fd = validation_logic.open_dir_nofollow(str(tmp_path), ("a", "b"))
+        assert len(os.listdir("/proc/self/fd")) == before + 1
+        os.close(fd)
+        # failure after a successful component: nothing may stay open
+        with pytest.raises(FileNotFoundError):
+            validation_logic.open_dir_nofollow(str(tmp_path), ("a", "missing"))
+        with pytest.raises(validation_logic.UnsafeReadError):
+            validation_logic.open_dir_nofollow(str(tmp_path), ("link",))
+    assert len(os.listdir("/proc/self/fd")) == before
