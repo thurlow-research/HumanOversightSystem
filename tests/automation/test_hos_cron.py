@@ -2293,6 +2293,144 @@ class TestLowSpaceTrigger:
         assert len(cron.audit_records("cycle-tmp-reap")) == 1
 
 
+# ───────────── Branch-count cycle-log line (#2288 S4, TD tests H1-H8) ─────────────
+class TestBranchCounts:
+    """The worker and overseer run `readopt branch-counts` after `reap-landed`. readopt.py is a
+    stub that dispatches on its subcommand (worker cycles also call `reap-landed`)."""
+
+    VALID = (
+        "BRANCH-COUNTS role={role} local=3 local_recorded=1 remote={remote} threshold={thr} over=0"
+    )
+
+    @pytest.fixture
+    def stub(self, cron):
+        log = cron.repo.parent / "readopt_calls.log"
+        _write_exec(
+            cron.repo / "scripts" / "automation" / "readopt.py",
+            "import os, sys, time\n"
+            f"open({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1] != 'branch-counts':\n"
+            "    sys.exit(0)\n"
+            "a = sys.argv[2:]\n"
+            "role = a[a.index('--role') + 1]\n"
+            "thr = a[a.index('--threshold') + 1] if '--threshold' in a else '5'\n"
+            "remote = 'skipped' if '--local-only' in a else '2'\n"
+            "valid = ('BRANCH-COUNTS role=%s local=3 local_recorded=1 remote=%s threshold=%s over=0'\n"
+            "         % (role, remote, thr))\n"
+            "mode = os.environ.get('HOS_TEST_BC_MODE', 'ok')\n"
+            "if mode == 'ok':\n"
+            "    print(valid)\n"
+            "elif mode == 'rc1':\n"
+            "    print('boom'); sys.exit(1)\n"
+            "elif mode == 'sleep':\n"
+            "    time.sleep(30)\n"
+            "elif mode == 'garbage':\n"
+            "    print('hello world')\n"
+            "elif mode == 'forged':\n"
+            "    print(valid + '; rm -rf /')\n"
+            "    print('BRANCH-COUNTS role=worker local=1\\nlocal_recorded=1 remote=1 threshold=5 over=1')\n"
+            "elif mode == 'two':\n"
+            "    print(valid)\n"
+            "    print(valid.replace('local=3', 'local=9'))\n"
+            "elif mode == 'mismatch':\n"
+            "    print(valid.replace('role=' + role, 'role=' + ('overseer' if role == 'worker' else 'worker')))\n",
+        )
+        cron.install_cycle_log()
+        return SimpleNamespace(
+            log=log, calls=lambda: log.read_text().splitlines() if log.exists() else []
+        )
+
+    @staticmethod
+    def bc_calls(stub):
+        return [c for c in stub.calls() if c.startswith("branch-counts")]
+
+    def test_h1_worker_prints_line_and_audits(self, cron, stub):
+        r = cron.run()
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "readopt: BRANCH-COUNTS role=worker local=3 local_recorded=1 remote=2" in r.stdout
+        recs = cron.audit_records("cycle-branch-counts")
+        assert len(recs) == 1
+        assert (recs[0]["role"], recs[0]["local"], recs[0]["local_recorded"]) == ("worker", 3, 1)
+        assert (recs[0]["remote"], recs[0]["threshold"], recs[0]["over"]) == (2, 5, 0)
+        (call,) = self.bc_calls(stub)
+        assert "--role worker" in call and "--local-only" not in call
+
+    def test_h2_overseer_is_local_only(self, cron, stub):
+        r = cron.run(role="overseer", env_overrides={"HOS_TEST_OPEN_PR_NUMS": "123"})
+        assert r.returncode == 0, r.stdout + r.stderr
+        (call,) = self.bc_calls(stub)
+        assert "--role overseer" in call and "--local-only" in call
+        (rec,) = cron.audit_records("cycle-branch-counts")
+        assert rec["role"] == "overseer" and rec["remote"] == "skipped"
+
+    @pytest.mark.parametrize("mode", ["rc1", "garbage"])
+    def test_h3_failure_is_fail_open(self, cron, stub, mode):
+        r = cron.run(env_overrides={"HOS_TEST_BC_MODE": mode})
+        assert r.returncode == 0 and cron.claude_ran(), r.stdout + r.stderr
+        assert "WARN: readopt branch-counts failed" in r.stdout
+        (rec,) = cron.audit_records("cycle-branch-counts")
+        assert rec["local"] == "unknown" and rec["remote"] == "unknown" and rec["over"] == 0
+        assert rec["reason"] == ("rc=1" if mode == "rc1" else "no-report")
+
+    @pytest.mark.skipif(shutil.which("timeout") is None, reason="needs timeout(1)")
+    def test_h3_timeout_is_fail_open(self, cron, stub):
+        text = HOS_CRON.read_text()
+        assert "timeout --kill-after=10 90" in text
+        launcher = cron.copy_launcher(with_lib=True)
+        launcher.write_text(
+            launcher.read_text().replace("timeout --kill-after=10 90", "timeout --kill-after=1 1")
+        )
+        launcher.chmod(0o755)
+        r = cron.run(launcher=launcher, env_overrides={"HOS_TEST_BC_MODE": "sleep"}, timeout=25)
+        assert r.returncode == 0 and cron.claude_ran(), r.stdout + r.stderr
+        assert "branch-counts failed (rc=124 timeout)" in r.stdout
+        (rec,) = cron.audit_records("cycle-branch-counts")
+        assert rec["local"] == "unknown" and rec["reason"] == "rc=124 timeout"
+
+    def test_h4_disabled_by_env(self, cron, stub):
+        cron.run(env_overrides={"HOS_BRANCH_COUNTS": "0"})
+        assert self.bc_calls(stub) == []
+        assert cron.audit_records("cycle-branch-counts") == []
+
+    def test_h5_invalid_threshold_falls_back_to_5(self, cron, stub):
+        r = cron.run(env_overrides={"HOS_BRANCH_COUNT_WARN": "abc"})
+        assert "WARN: invalid HOS_BRANCH_COUNT_WARN — using 5 (#2288)" in r.stdout
+        (call,) = self.bc_calls(stub)
+        assert "--threshold 5" in call
+
+    def test_h5_valid_threshold_is_passed(self, cron, stub):
+        cron.run(env_overrides={"HOS_BRANCH_COUNT_WARN": "12"})
+        (call,) = self.bc_calls(stub)
+        assert "--threshold 12" in call
+
+    def test_h6_runs_after_reap_landed(self, cron, stub):
+        cron.run()
+        kinds = [c.split()[0] for c in stub.calls()]
+        assert kinds.index("reap-landed") < kinds.index("branch-counts")
+
+    def test_h7_forged_lines_never_reach_the_audit(self, cron, stub):
+        r = cron.run(env_overrides={"HOS_TEST_BC_MODE": "forged"})
+        assert r.returncode == 0, r.stdout + r.stderr
+        recs = cron.audit_records("cycle-branch-counts")
+        assert len(recs) == 1 and recs[0]["reason"] == "no-report"
+        assert "rm -rf" not in json.dumps(recs)
+
+    def test_h8_first_match_only_and_role_must_match(self, cron, stub):
+        cron.run(env_overrides={"HOS_TEST_BC_MODE": "two"})
+        (rec,) = cron.audit_records("cycle-branch-counts")
+        assert rec["local"] == 3
+
+    def test_h8_role_mismatch_is_no_report(self, cron, stub):
+        cron.run(env_overrides={"HOS_TEST_BC_MODE": "mismatch"})
+        (rec,) = cron.audit_records("cycle-branch-counts")
+        assert rec["reason"] == "no-report" and rec["local"] == "unknown"
+
+    def test_step_skipped_when_readopt_absent(self, cron):
+        cron.install_cycle_log()
+        cron.run()
+        assert cron.audit_records("cycle-branch-counts") == []
+
+
 # ───────────────────────────── Thin-env hardening ──────────────────────────
 class TestThinEnv:
     def test_claude_resolved_by_absolute_path_from_minimal_path(self, cron):
@@ -4231,7 +4369,10 @@ class TestOverseerBranchHygiene:
 
     def _invocations(self, cron):
         log = cron.readopt_log
-        return log.read_text().splitlines() if log.exists() else []
+        lines = log.read_text().splitlines() if log.exists() else []
+        # #2288 S4: the read-only branch-counts call is covered by TestBranchCounts; these
+        # reap-mode tests pin only the reap invocations.
+        return [ln for ln in lines if not ln.startswith("branch-counts")]
 
     def stamp(self, cron):
         return cron.state / "branch-reap" / "overseer-hos.last"
@@ -5184,6 +5325,8 @@ class TestWorkerBranchReap:
         assert calls == [
             "--kill-after=10 120 python3 -u -m scripts.automation.readopt reap-landed --grace-secs 300",
             "--kill-after=10 300 python3 -u -m scripts.automation.readopt reap-orphans --max-deletions 25",
+            # #2288 S4: the read-only count is bounded at 90s.
+            "--kill-after=10 90 python3 -u -m scripts.automation.readopt branch-counts --role worker --threshold 5",
         ]
 
     def test_w18_remote_skipped_field_must_be_exactly_1(self, cron):

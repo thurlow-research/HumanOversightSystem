@@ -20,6 +20,9 @@ reap-orphans   #2286: delete orphaned local branches (recorded or not) and
                head, #2288) by PR, issue and content state, after
                a grace period. Never touches open-PR heads or unlanded work on
                open issues.
+branch-counts  #2288: read-only. Print one ``BRANCH-COUNTS`` line with the local
+               branch count, its recorded sub-count and the remote stray-head count.
+               Never deletes anything.
 
 Usage
 -----
@@ -33,11 +36,13 @@ Usage
       [--remote-scope worker|all] [--no-issue-closed]
   python3 -m scripts.automation.readopt reap-orphans --list-archives [--archive-age-days 90]
   python3 -m scripts.automation.readopt delete-head --pr <N>
+  python3 -m scripts.automation.readopt branch-counts --role worker|overseer|human \\
+      [--threshold 5] [--local-only]
 
 Exit codes
 ----------
   0 — success (``reap-landed`` exits 0 even when it skipped branches; skips
-      are printed as WARN lines)
+      are printed as WARN lines; ``branch-counts`` always exits 0)
   2 — git / usage error. For ``review-path`` a caller MUST treat exit 2 as
       ``full`` (fail closed: never skip review on uncertainty). For
       ``reap-orphans`` a failed listing also exits 2, having deleted nothing.
@@ -1846,6 +1851,96 @@ def delete_head(
 
 
 # ---------------------------------------------------------------------------
+# #2288 S4 branch-counts (read-only)
+# ---------------------------------------------------------------------------
+
+DEFAULT_BRANCH_COUNT_THRESHOLD = 5
+
+
+def _local_branch_count(git: GitRunner, repo: Path) -> "tuple[Optional[int], Optional[int]]":
+    """(local, local_recorded); each None when unknown. Read-only."""
+    try:
+        out = _git_ok(git, "for-each-ref", "--format=%(refname)", "refs/heads/")
+        rc, current = git(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        if rc not in (0, 1):  # rc 1 is a detached HEAD: normal, excludes nothing
+            return None, None
+        wt_out = _git_ok(git, "worktree", "list", "--porcelain")
+    except GitError:
+        return None, None
+    excluded = {current} if rc == 0 and current else set()
+    prefix = "branch refs/heads/"
+    for line in wt_out.splitlines():
+        if line.startswith(prefix):
+            excluded.add(line[len(prefix) :])
+    names = [line[len("refs/heads/") :] for line in _lines(out) if line.startswith("refs/heads/")]
+    counted = [n for n in names if not is_protected_branch(n) and n not in excluded]
+    try:
+        recorded = {b for b, _ in read_records(store_dir(git, repo))}
+    except GitError:
+        return len(counted), None
+    return len(counted), sum(1 for n in counted if n in recorded)
+
+
+def _remote_stray_count(
+    git: GitRunner,
+    repo: Path,
+    remote_heads: Optional[RemoteHeads],
+    pulls: Optional[PullsLookup],
+    slug: "Optional[tuple[str, str]]",
+) -> Optional[int]:
+    """Remote heads that are neither protected nor the head of a same-repo open PR;
+    None (unknown) on any failure. Read-only: the only remote command is ls-remote."""
+    try:
+        if remote_heads is None:
+            ops = _remote_ops(git, repo)
+            if ops is None:
+                return None
+            url, run = ops
+            remote_heads = lambda pat: _ls_remote(run, url, pat)  # noqa: E731
+        heads = remote_heads("refs/heads/*")
+        slug = slug or _slug_from_origin(git)
+        pulls = pulls or _github_pulls(slug)
+        open_heads = _index_pulls(pulls("open"), slug)
+    except Exception as exc:
+        print(f"WARN: remote branch count unavailable: {_one_line(exc)}")
+        return None
+    names = {name for name, _ in heads}
+    return sum(1 for n in names if not is_protected_branch(n) and n not in open_heads)
+
+
+def branch_counts(
+    repo: Path,
+    *,
+    role: str,
+    threshold: int = DEFAULT_BRANCH_COUNT_THRESHOLD,
+    local_only: bool = False,
+    git: Optional[GitRunner] = None,
+    remote_heads: Optional[RemoteHeads] = None,
+    pulls: Optional[PullsLookup] = None,
+    slug: "Optional[tuple[str, str]]" = None,
+) -> int:
+    """#2288 S4: print one ``BRANCH-COUNTS`` line (counts only, never branch names)
+    and a WARN when a known count exceeds ``threshold``. Never deletes. Always 0."""
+    git = git or make_git(repo)
+    local, recorded = _local_branch_count(git, repo)
+    remote = None if local_only else _remote_stray_count(git, repo, remote_heads, pulls, slug)
+
+    def show(value: Optional[int]) -> str:
+        return "unknown" if value is None else str(value)
+
+    remote_txt = "skipped" if local_only else show(remote)
+    over = int(any(v is not None and v > threshold for v in (local, remote)))
+    fields = (
+        f"role={role} local={show(local)} local_recorded={show(recorded)}"
+        f" remote={remote_txt} threshold={threshold}"
+    )
+    print(_redact(f"BRANCH-COUNTS {fields} over={over}"))
+    if over:
+        print(_redact(f"WARN: branch count above threshold {fields} (#2288)"))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -1965,6 +2060,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     dh = sub.add_parser("delete-head", help="#2288: delete the remote head of one closed PR")
     dh.add_argument("--pr", type=_positive_int, required=True)
 
+    bc = sub.add_parser("branch-counts", help="#2288: read-only local/remote branch counts")
+    bc.add_argument("--role", required=True, choices=("worker", "overseer", "human"))
+    bc.add_argument("--threshold", type=_non_negative_int, default=DEFAULT_BRANCH_COUNT_THRESHOLD)
+    bc.add_argument("--local-only", action="store_true")
+
     args = ap.parse_args(argv)
     if args.cmd == "reap-orphans" and args.local_only and args.remote_scope is not None:
         ap.error("--remote-scope cannot be combined with --local-only")
@@ -1992,6 +2092,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
         if args.cmd == "delete-head":
             return delete_head(repo, args.pr, git=git)
+        if args.cmd == "branch-counts":
+            return branch_counts(
+                repo,
+                role=args.role,
+                threshold=args.threshold,
+                local_only=args.local_only,
+                git=git,
+            )
         if args.cmd == "reap-orphans" and args.list_archives:
             return list_archives(repo, git=git, age_days=args.archive_age_days)
         if args.cmd == "reap-orphans":
