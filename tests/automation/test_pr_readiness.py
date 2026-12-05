@@ -19,8 +19,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -1219,3 +1222,79 @@ def test_second_review_fence_escape_finding_fails(tmp_path, header, balanced):
     )
     assert f"report:{fp8}:high" in check.detail
     assert "SQL injection" not in check.detail
+
+
+# -- #2502 Part 1: REQ-W-08 refuses symlinks, FIFOs, oversize reads ----------- #
+@contextmanager
+def _hang_guard(seconds: int = 5):
+    """Fail the test instead of hanging if a read blocks (FIFO regression)."""
+
+    def _boom(signum, frame):
+        raise AssertionError(f"read hung for more than {seconds}s")
+
+    old = signal.signal(signal.SIGALRM, _boom)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_second_review_symlinked_report_fails_closed(tmp_path):
+    d = _sr_dir(tmp_path)
+    real = tmp_path / "elsewhere.md"
+    real.write_text("# Second Review\nverdict: approve\n\n" + _SR_CLEAN)
+    (d / "step1-20260802T060000Z.md").symlink_to(real)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False
+    assert "step1-20260802T060000Z.md is a symlink" in check.detail
+
+
+def test_second_review_symlinked_ledger_fails_closed(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    real = tmp_path / "elsewhere.jsonl"
+    real.write_text("")
+    (d / "step1-ledger.jsonl").symlink_to(real)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "step1-ledger.jsonl is a symlink" in check.detail
+
+
+def test_second_review_symlinked_review_dir_fails_closed(tmp_path):
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    _sr_report(real, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    (tmp_path / ".claudetmp").mkdir()
+    (tmp_path / ".claudetmp" / "second-review").symlink_to(real)
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "directory is a symlink" in check.detail
+
+
+def test_second_review_fifo_report_fails_closed_without_hanging(tmp_path):
+    d = _sr_dir(tmp_path)
+    os.mkfifo(d / "step1-20260802T060000Z.md")
+    with _hang_guard():
+        check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "unreadable" in check.detail
+
+
+def test_second_review_fifo_ledger_fails_closed_without_hanging(tmp_path):
+    d = _sr_dir(tmp_path)
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    os.mkfifo(d / "step1-ledger.jsonl")
+    with _hang_guard():
+        check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "ledger step1-ledger.jsonl unreadable" in check.detail
+
+
+def test_second_review_oversize_report_and_ledger_fail_closed(tmp_path):
+    d = _sr_dir(tmp_path)
+    cap = pr_readiness._load_oversight_module("validation_logic.py").MAX_READ_BYTES
+    (d / "step1-20260802T060000Z.md").write_bytes(b" " * (cap + 1))
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "unreadable" in check.detail
+    _sr_report(d, "step1-20260802T060000Z.md", "approve", _SR_CLEAN)
+    (d / "step1-ledger.jsonl").write_bytes(b" " * (cap + 1))
+    check = _check_second_review(tmp_path, 1, "HIGH")
+    assert check.passed is False and "ledger step1-ledger.jsonl unreadable" in check.detail

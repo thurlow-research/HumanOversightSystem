@@ -534,6 +534,14 @@ def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str)
     if not _tier_gte(risk_tier, "MEDIUM"):
         return CheckResult("REQ-W-08", True, f"tier {risk_tier} below MEDIUM — not required")
     review_dir = repo_root / ".claudetmp" / "second-review"
+    # CWE-59 (#2502): the open() below only refuses a symlinked final component, so a
+    # symlinked review directory is refused here. Names only, never contents.
+    if review_dir.is_symlink():
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            "second-review directory is a symlink — refusing to follow it, failing closed",
+        )
     # fullmatch over iterdir, not glob: `step1657` must not match `step1657-r4-…`,
     # and a step id with glob metacharacters must not widen the match (#2084).
     name_re = re.compile(rf"step{re.escape(str(step))}-\d{{8}}T\d{{6}}Z?\.md")
@@ -554,13 +562,6 @@ def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str)
             "REQ-W-08", False, f"no second-review file matching {_second_review_pattern(step)}"
         )
     latest = matches[-1]
-    # Read locally, not via _read_text: that lets a UnicodeDecodeError escape.
-    try:
-        text = latest.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        return CheckResult(
-            "REQ-W-08", False, f"{latest.name} unreadable ({type(exc).__name__}) — failing closed"
-        )
     try:
         srl = _load_oversight_module("second_review_logic.py")
     except Exception as exc:
@@ -570,6 +571,22 @@ def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str)
             f"cannot load second_review_logic ({type(exc).__name__}) — failing closed",
         )
     ledger_name = f"step{step}-ledger.jsonl"
+    for linked in (latest, review_dir / ledger_name):
+        if linked.is_symlink():
+            return CheckResult(
+                "REQ-W-08",
+                False,
+                f"{linked.name} is a symlink — refusing to follow it, failing closed",
+            )
+    # Safe-read (#2502): refuses a symlink, FIFO or other non-regular file and
+    # anything over the size cap. UnicodeDecodeError is not an OSError, so it is
+    # named here too (that is why this is not _read_text).
+    try:
+        text = srl.read_report_text(str(latest))
+    except (OSError, UnicodeDecodeError) as exc:
+        return CheckResult(
+            "REQ-W-08", False, f"{latest.name} unreadable ({type(exc).__name__}) — failing closed"
+        )
     try:
         resolved = srl.load_resolved(str(review_dir / ledger_name))
     except Exception as exc:

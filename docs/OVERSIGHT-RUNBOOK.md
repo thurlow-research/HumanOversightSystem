@@ -840,6 +840,7 @@ cat .claudetmp/signoffs/stepN-register.md
 head -10 .claudetmp/second-review/stepN-<ts>.md
 # Second review verdict REQ-W-08 applies: the latest stepN-<ts>.md recomputed against the step ledger (#2084)
 python3 scripts/oversight/second_review_logic.py effective --file <latest stepN-<ts>.md> --ledger .claudetmp/second-review/stepN-ledger.jsonl
+# Shell callers checking $? add --fail-exit: exit 0 only on an `approve` verdict, 1 for every other verdict including `error` (default exit is 0 for all)
 
 # Risk tier for the current step — read the risk-assessment artifact
 #   (risk-assessor writes this file; it does not emit an audit-log event)

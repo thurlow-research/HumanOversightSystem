@@ -191,7 +191,12 @@ def _load_validation_logic():
             raise ImportError(f"cannot load {path}")
         mod = importlib.util.module_from_spec(spec)
         sys.modules[name] = mod
-        spec.loader.exec_module(mod)
+        try:
+            spec.loader.exec_module(mod)
+        except BaseException:
+            # No half-initialised module may stay cached after a failed load (#2502).
+            sys.modules.pop(name, None)
+            raise
     return mod
 
 
@@ -516,6 +521,80 @@ def _ev_cross_check(report_text: str, resolved: frozenset[str] | set[str]) -> di
     )
 
 
+def _ev_header(report_text: str) -> tuple[str | None, dict | None]:
+    """Rule 1: the header `verdict:` (region = lines before the first "## "
+    line). Returns (header, None) when it is a recomputable approve/request_changes,
+    else (header-or-None, the final result dict). Pure."""
+    region: list[str] = []
+    for line in report_text.splitlines():
+        if line.startswith("## "):
+            break
+        region.append(line)
+    verdict_lines = [ln.strip() for ln in region if ln.strip().lower().startswith("verdict:")]
+    values = [ln.split(":", 1)[1].strip().lower()[:_EV_HEADER_MAX] for ln in verdict_lines]
+    if len(values) >= 2:
+        return values[0], _ev_result("error", values[0], "header-duplicate")
+    if not values or not values[0]:
+        return None, _ev_result("unparseable", None, "header-missing")
+    header = values[0]
+    if header in _EV_HEADER_PASSTHROUGH:
+        return header, _ev_result(header, header, f"header-{header}")
+    if header not in ("approve", "request_changes"):
+        return header, _ev_result("unparseable", header, "header-unknown")
+    return header, None
+
+
+def _ev_collect_sections(
+    report_text: str,
+    resolved: frozenset[str] | set[str],
+    required: frozenset[str] | None,
+) -> tuple[dict[str, dict], list[dict], list[dict], int]:
+    """Rule 2: judge each agy/codex section independently. Returns (vendors,
+    new_blocking, dispositioned, nonblocking_count). Pure."""
+    by_vendor: dict[str, list[tuple[str, str, bool]]] = {}
+    for sec in _split_sections(report_text):
+        lines = sec.splitlines()
+        head = lines[0] if lines else ""
+        vendor, skipped = _ev_section_vendor(head)
+        if vendor is not None:
+            by_vendor.setdefault(vendor, []).append((sec, head, skipped))
+
+    vendors: dict[str, dict] = {}
+    new_blocking: list[dict] = []
+    dispositioned: list[dict] = []
+    nonblocking_count = 0
+    for vendor, secs in by_vendor.items():
+        if len(secs) >= 2:
+            vendors[vendor] = {
+                "status": "error",
+                "parsed_from": "none",
+                "reason": "review-inconsistent",
+            }
+            continue
+        sec, head, skipped = secs[0]
+        if skipped:
+            if required is not None and vendor in required:
+                vendors[vendor] = {
+                    "status": "skipped",
+                    "parsed_from": "none",
+                    "reason": "vendor-skipped",
+                }
+            continue
+        judged = _ev_judge_section(sec, head, resolved)
+        vendors[vendor] = {k: judged[k] for k in ("status", "parsed_from", "reason")}
+        new_blocking += [_ev_entry(vendor, e) for e in judged["new_blocking"]]
+        dispositioned += [_ev_entry(vendor, e) for e in judged["silenced"]]
+        nonblocking_count += judged["nonblocking_count"]
+    for vendor in sorted(required or ()):
+        if vendor not in by_vendor:
+            vendors[vendor] = {
+                "status": "skipped",
+                "parsed_from": "none",
+                "reason": "vendor-missing",
+            }
+    return vendors, new_blocking, dispositioned, nonblocking_count
+
+
 def effective_verdict(
     report_text: str,
     resolved: frozenset[str] | set[str],
@@ -569,66 +648,13 @@ def effective_verdict(
             if not required or not required <= frozenset(_EV_VENDORS):
                 return _ev_result("error", None, "required-vendors-invalid")
 
-        # Rule 1: header region = lines before the first "## " line.
-        region: list[str] = []
-        for line in report_text.splitlines():
-            if line.startswith("## "):
-                break
-            region.append(line)
-        verdict_lines = [ln.strip() for ln in region if ln.strip().lower().startswith("verdict:")]
-        values = [ln.split(":", 1)[1].strip().lower()[:_EV_HEADER_MAX] for ln in verdict_lines]
-        if len(values) >= 2:
-            return _ev_result("error", values[0], "header-duplicate")
-        if not values or not values[0]:
-            return _ev_result("unparseable", None, "header-missing")
-        header = values[0]
-        if header in _EV_HEADER_PASSTHROUGH:
-            return _ev_result(header, header, f"header-{header}")
-        if header not in ("approve", "request_changes"):
-            return _ev_result("unparseable", header, "header-unknown")
+        header, early = _ev_header(report_text)
+        if early is not None:
+            return early
 
-        # Rule 2: sections.
-        by_vendor: dict[str, list[tuple[str, str, bool]]] = {}
-        for sec in _split_sections(report_text):
-            lines = sec.splitlines()
-            head = lines[0] if lines else ""
-            vendor, skipped = _ev_section_vendor(head)
-            if vendor is not None:
-                by_vendor.setdefault(vendor, []).append((sec, head, skipped))
-
-        vendors: dict[str, dict] = {}
-        new_blocking: list[dict] = []
-        dispositioned: list[dict] = []
-        nonblocking_count = 0
-        for vendor, secs in by_vendor.items():
-            if len(secs) >= 2:
-                vendors[vendor] = {
-                    "status": "error",
-                    "parsed_from": "none",
-                    "reason": "review-inconsistent",
-                }
-                continue
-            sec, head, skipped = secs[0]
-            if skipped:
-                if required is not None and vendor in required:
-                    vendors[vendor] = {
-                        "status": "skipped",
-                        "parsed_from": "none",
-                        "reason": "vendor-skipped",
-                    }
-                continue
-            judged = _ev_judge_section(sec, head, resolved)
-            vendors[vendor] = {k: judged[k] for k in ("status", "parsed_from", "reason")}
-            new_blocking += [_ev_entry(vendor, e) for e in judged["new_blocking"]]
-            dispositioned += [_ev_entry(vendor, e) for e in judged["silenced"]]
-            nonblocking_count += judged["nonblocking_count"]
-        for vendor in sorted(required or ()):
-            if vendor not in by_vendor:
-                vendors[vendor] = {
-                    "status": "skipped",
-                    "parsed_from": "none",
-                    "reason": "vendor-missing",
-                }
+        vendors, new_blocking, dispositioned, nonblocking_count = _ev_collect_sections(
+            report_text, resolved, required
+        )
 
         # Rule 4: aggregate.
         if not vendors:
@@ -662,6 +688,13 @@ def effective_verdict(
         }
     except Exception as exc:
         return _ev_result("error", header, f"recompute-failed:{type(exc).__name__}")
+
+
+def read_report_text(path: str) -> str:
+    """A second-review report read through the shared safe-read (regular file,
+    no symlink, size-capped; #2502). Raises OSError/UnicodeDecodeError on any
+    failure, including a missing file — the caller fails closed."""
+    return _load_validation_logic().read_regular_text(path)
 
 
 def load_resolved(ledger_path: str) -> frozenset[str]:
@@ -1552,10 +1585,20 @@ def _cmd_digest_validators(args: argparse.Namespace) -> int:
     return 0
 
 
+def _effective_exit(args: argparse.Namespace, verdict: object) -> int:
+    """Exit code for `effective`. Default 0 for every verdict. With --fail-exit,
+    0 only for exactly "approve" (an allowlist) and 1 for anything else (#2502)."""
+    if not args.fail_exit:
+        return 0
+    return 0 if verdict == "approve" else 1
+
+
 def _cmd_effective(args: argparse.Namespace) -> int:
     """CLI shim over effective_verdict (#2084). Prints one JSON line in the full
-    schema. Exit 0 for every computed or failure verdict (an unreadable report or
-    ledger is a printed `error`); exit 2 only for an invalid --vendors value."""
+    schema. By default exit 0 for every computed or failure verdict (an unreadable
+    report or ledger is a printed `error`); with --fail-exit, exit 0 only when the
+    verdict is exactly "approve" and 1 otherwise, so a shell caller checking $?
+    cannot fail open (#2502). Exit 2 only for an invalid --vendors value."""
     required = None
     if args.vendors:
         parts = [p.strip() for p in args.vendors.split(",")]
@@ -1568,11 +1611,10 @@ def _cmd_effective(args: argparse.Namespace) -> int:
             return 2
         required = frozenset(parts)
     try:
-        with open(args.file, encoding="utf-8") as fh:
-            text = fh.read()
+        text = read_report_text(args.file)
     except Exception:
         print(json.dumps(_ev_result("error", None, "report-unreadable")))
-        return 0
+        return _effective_exit(args, "error")
     try:
         resolved = frozenset() if args.ledger == "-" else load_resolved(args.ledger)
     except Exception as exc:
@@ -1581,9 +1623,10 @@ def _cmd_effective(args: argparse.Namespace) -> int:
             f"second_review_logic effective: ledger unreadable ({type(exc).__name__})",
             file=sys.stderr,
         )
-        return 0
-    print(json.dumps(effective_verdict(text, resolved, required_vendors=required)))
-    return 0
+        return _effective_exit(args, "error")
+    result = effective_verdict(text, resolved, required_vendors=required)
+    print(json.dumps(result))
+    return _effective_exit(args, result.get("verdict"))
 
 
 def _cmd_consumption(args: argparse.Namespace) -> int:
@@ -1660,7 +1703,7 @@ def main(argv: list[str] | None = None) -> int:
     p_eff = sub.add_parser(
         "effective",
         help="Ledger-aware effective verdict of a second-review report (#2084). "
-        "Prints one JSON line; exit 0 for any verdict.",
+        "Prints one JSON line; exit 0 for any verdict unless --fail-exit.",
     )
     p_eff.add_argument("--file", required=True, help="second-review report path")
     p_eff.add_argument(
@@ -1670,6 +1713,12 @@ def main(argv: list[str] | None = None) -> int:
         "--vendors",
         default="",
         help="optional comma-separated required vendors (subset of agy,codex)",
+    )
+    p_eff.add_argument(
+        "--fail-exit",
+        action="store_true",
+        help="exit 0 only when the verdict is exactly 'approve', 1 for every other "
+        "verdict including error (for shell callers checking $?); usage errors stay 2",
     )
     p_eff.set_defaults(func=_cmd_effective)
 

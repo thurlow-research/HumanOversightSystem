@@ -19,7 +19,11 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
+import sys
+import types
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -2007,3 +2011,116 @@ def test_f3_t10_cli_reports_cross_check_blocking(tmp_path, capsys):
     assert code == 0 and len(out.splitlines()) == 1
     res = _assert_schema(json.loads(out))
     assert res["reason"] == "cross-check-blocking"
+
+
+# -- #2502 Part 1: safe reads, --fail-exit, loader cache ---------------------- #
+@contextmanager
+def _hang_guard(seconds: int = 5):
+    """Fail the test instead of hanging if a read blocks (FIFO regression)."""
+
+    def _boom(signum, frame):
+        raise AssertionError(f"read hung for more than {seconds}s")
+
+    old = signal.signal(signal.SIGALRM, _boom)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def _err_json(out):
+    res = json.loads(out)
+    return res["verdict"], res["reason"]
+
+
+def test_ev_f2_cli_refuses_symlinked_report_and_ledger(tmp_path, capsys):
+    real = _write(tmp_path, "real.md", _ev_report("approve", _AGY_CLEAN))
+    link = tmp_path / "link.md"
+    link.symlink_to(real)
+    code, out, _ = _cli(["effective", "--file", str(link), "--ledger", "-"], capsys)
+    assert code == 0 and _err_json(out) == ("error", "report-unreadable")
+    led = _ledger(tmp_path, [])
+    led_link = tmp_path / "led-link.jsonl"
+    led_link.symlink_to(led)
+    code, out, _ = _cli(["effective", "--file", real, "--ledger", str(led_link)], capsys)
+    assert code == 0 and _err_json(out) == ("error", "ledger-unreadable")
+
+
+def test_ev_f3_cli_fifo_report_and_ledger_do_not_hang(tmp_path, capsys):
+    p = _write(tmp_path, "r.md", _ev_report("approve", _AGY_CLEAN))
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    with _hang_guard():
+        code, out, _ = _cli(["effective", "--file", str(fifo), "--ledger", "-"], capsys)
+        assert code == 0 and _err_json(out) == ("error", "report-unreadable")
+        code, out, _ = _cli(["effective", "--file", p, "--ledger", str(fifo)], capsys)
+        assert code == 0 and _err_json(out) == ("error", "ledger-unreadable")
+
+
+def test_ev_f3_cli_oversize_report_and_ledger_fail_closed(tmp_path, capsys):
+    cap = second_review_logic._load_validation_logic().MAX_READ_BYTES
+    p = _write(tmp_path, "r.md", _ev_report("approve", _AGY_CLEAN))
+    big = tmp_path / "big"
+    big.write_bytes(b" " * (cap + 1))
+    code, out, _ = _cli(["effective", "--file", str(big), "--ledger", "-"], capsys)
+    assert _err_json(out) == ("error", "report-unreadable")
+    code, out, _ = _cli(["effective", "--file", p, "--ledger", str(big)], capsys)
+    assert _err_json(out) == ("error", "ledger-unreadable")
+
+
+def test_ev_f4_fail_exit_allowlists_approve(tmp_path, capsys):
+    ok = _write(tmp_path, "ok.md", _ev_report("approve", _AGY_CLEAN))
+    rc = _write(
+        tmp_path,
+        "rc.md",
+        _ev_report("request_changes", _jsec("agy — Correctness", _rev([_HIGH]))),
+    )
+    missing = str(tmp_path / "nope.md")
+    base = ["effective", "--ledger", "-"]
+    code, out, _ = _cli(base + ["--file", ok, "--fail-exit"], capsys)
+    assert code == 0 and json.loads(out)["verdict"] == "approve"
+    code, out, _ = _cli(base + ["--file", rc, "--fail-exit"], capsys)
+    assert code == 1 and json.loads(out)["verdict"] == "request_changes"
+    code, out, _ = _cli(base + ["--file", missing, "--fail-exit"], capsys)
+    assert code == 1 and json.loads(out)["verdict"] == "error"
+    code, out, _ = _cli(
+        ["effective", "--file", ok, "--ledger", str(tmp_path), "--fail-exit"], capsys
+    )
+    assert code == 1 and _err_json(out) == ("error", "ledger-unreadable")
+    # Default stays 0 for the same non-approving inputs.
+    assert _cli(base + ["--file", rc], capsys)[0] == 0
+    assert _cli(base + ["--file", missing], capsys)[0] == 0
+
+
+def test_ev_f4_fail_exit_usage_error_stays_2(tmp_path, capsys):
+    ok = _write(tmp_path, "ok.md", _ev_report("approve", _AGY_CLEAN))
+    code, _, _ = _cli(
+        ["effective", "--file", ok, "--ledger", "-", "--vendors", "bogus", "--fail-exit"], capsys
+    )
+    assert code == 2
+
+
+def test_ev_f5_failed_load_leaves_no_cached_module(monkeypatch):
+    name = "_second_review_validation_logic"
+    monkeypatch.delitem(sys.modules, name, raising=False)
+
+    def boom(_mod):
+        raise RuntimeError("load failed")
+
+    fake_spec = types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=boom))
+    with monkeypatch.context() as m:
+        m.setattr(
+            second_review_logic.importlib.util, "spec_from_file_location", lambda *a, **k: fake_spec
+        )
+        m.setattr(
+            second_review_logic.importlib.util,
+            "module_from_spec",
+            lambda spec: types.ModuleType(name),
+        )
+        with pytest.raises(RuntimeError):
+            second_review_logic._load_validation_logic()
+        assert name not in sys.modules
+    mod = second_review_logic._load_validation_logic()
+    assert hasattr(mod, "load_ledger") and sys.modules[name] is mod
