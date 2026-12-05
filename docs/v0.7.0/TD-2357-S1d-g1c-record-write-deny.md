@@ -1,0 +1,475 @@
+# TD-2357-S1d — G1c record write-deny (#2428)
+
+| Field | Value |
+|---|---|
+| Issue | #2428 (slice S1d of #2357) |
+| Parent designs | ADR-2357 (AD-7, AD-9), TD-2357-S1b §0.1 AR16, AR25, AR27, AR30; §7.1 "Required before S2 (slice S1d, AR25)" |
+| Status | **APPROVED WITH AMENDMENTS (architect, design-loop iteration 1 of 5, 2026-12-04).** Binding amendments AR-S1d-1 to AR-S1d-10 (§0) are applied in place. Where any other text conflicts with them, the amendments govern. Ready for the coder. Q1 is escalated to the human (§0.2) and does **not** block S1d. |
+| Change class | `additive` for the S1d contract. The S2 sequencing proposal in Q1 is `structural`. It is **not applied here**, and is escalated. |
+| Risk tier | **HIGH (architect-confirmed, AR-S1d-9)**, CODEOWNER-gated: protected surfaces `.claude/agents/overseer.md`, `contract/sandbox-policy.template.json` and `bin/lib/osr_phase.py`, plus security-relevant approval-gate code (§9). The required sign-offs include `architecture`, because ADR-2357 is edited. |
+
+RISK: HIGH
+CONFIDENCE: MEDIUM. The code contract is precise. The confidence limit is the sandbox's own behaviour: path-glob matching of `Edit(...)` denies, and how `denyWrite` treats a path that is absent at sandbox start. Neither can be unit-tested here (§6.4). The overseer also does not run sandboxed today (§1.1).
+
+## Human Review Required
+
+- **The premise of AR25 is false today (§1.1).** The S1b design says G1c "runs inside the overseer model's sandboxed Bash". It does not. `bin/hos-cron:2739` launches the overseer as `claude --print --permission-mode bypassPermissions`. The Overseer clone has no `sandbox` key in `.claude/settings.json` and no `settings.local.json`. `gen_sandbox_config.py` refuses `--role overseer`, naming #1146. So the `denyWrite` entries that S1d adds to the template protect nothing for the overseer until #1146 applies a sandbox policy to that role. S1d still lands every in-repo piece, and adds a self-check (§4.3) that makes G1c mechanical as soon as a sandbox is active. Until #1146 lands, though, forging a record is still prevented only by a prohibition. Q1 asks whether S2 must also be `blocked_by` #1146.
+- **Scope taken from the issue thread (§1.2).** Comments on #2428 added items: AR30 (architect, binding), the ceiling check on the effective tier, two record-integrity items, the lens-reviewer residual and the post-time tier. This TD covers all of them except the S1c test carries, which Q4 proposes to split out.
+- **Startup-artifact gap (§11).** The sandbox premise should have been settled in ADR-2357 or TD-S1b. The S1b code sign-offs stand. The "until S1d" statements in the TD-S1b AR25 text, the ADR correction note and overseer.md were wrong about the date, and S1d corrects them (§8).
+
+## 0. Architect review (iteration 1 of 5, 2026-12-04)
+
+**Verdict: APPROVED WITH AMENDMENTS.** The write-path enumeration (§2) was checked against `overseer_second_review.py` and is complete. `_raise_path` is the only path G1c writes under `records/`, and W5-W12 are correctly classified. The raise-reader contract (§3.2), the `_record_consistent` tightening (§3.4) and the AR30 condition (§4.4) are correct. I verified §3.4 against the live code: today a HIGH `not-required` record with `vendors_run: []` passes `_record_consistent`, because the `not-required` branch checks only `ran == []`. A LOW `approve` with `vendors_required == vendors_run == []` also passes. Both fixes are needed and sufficient.
+
+I found four defects, and fix them below. (1) The §4.3 path-based check runs before the lock, so a rename-and-restore race defeats it. (2) The `bin/` sentinel alone cannot detect the very failure #1146 will introduce: a policy enrolled for the overseer that is silently not applied. (3) `second_review_record_unverifiable` and `above_ceiling_approve` are overloaded across conditions that need different handling by the model. (4) The cross-clone write path is not denied. The sandboxed Human role's `allowWrite` includes `__HOS_ROOT__/Overseer`, and that is the one place a `denyWrite` is enforced today.
+
+### 0.1 What is mechanical, and when (AR-S1d-7, the slice's honest security claim)
+
+| Control | Today (overseer unsandboxed) | After #1146 sandboxes the overseer |
+|---|---|---|
+| G1c moves its own writes out of `records/`/`runs/` (§2, §3) | Mechanical (code) | Mechanical |
+| `_record_consistent` verdict/vendor tie, `read_raise` dir check (§3.2, §3.4) | Mechanical against a malformed or tampered record | Mechanical |
+| G1c on `comment` APPROVE and PROPOSE_ONLY `request-reviewer` (AR30, §4.4) | Mechanical against a **missing, stale or non-approving** record, which is the error case | Mechanical |
+| Ceiling on the effective tier (§4.5) | Mechanical | Mechanical |
+| Human-proxy (and, after #1146, worker) Bash writes into the **Overseer** clone's `records/`/`runs/` (AR-S1d-6) | **Mechanical once the operator regenerates the Human clone's policy** (§6.3) | Mechanical |
+| Overseer model or lens reviewer forging its **own** record via Bash | **Prohibition only.** Logged (§4.6), not prevented | Mechanical: `denyWrite`, plus the G1c self-check (§4.3) |
+| Same, via the Write/Edit tool | Prohibition only | `Edit(...)` denies. Glob matching unverified until §10 item 2 |
+| Overseer bypassing G1c entirely (minting its own token, `gh api` review POST) | Prohibition only | Prohibition only. Not in S1d's scope, and not closed by #1146 alone (§0.2 Q1) |
+
+The PR body's Human Review Required section must reproduce this table, or link to it.
+
+### 0.2 Rulings on Q1-Q5
+
+- **Q1 — ESCALATED TO HUMAN (risk acceptance). Architect recommendation: C, not A. S1d does not wait.** A's premise is that #1146 makes G1c mechanical against the overseer model. It does not, on its own. The overseer session can run `bootstrap/get_app_token.sh --app overseer` itself (`pr_review.sh` mints the same way), so it holds a token that can POST an approving review directly and skip `pr_review.sh` and G1c altogether. That holds today and remains true inside a sandbox. Against an adversarial overseer, G1c is therefore a guard against error, plus forgery-resistance for the record store once sandboxed. It is not an end-to-end mechanical control. Blocking S2 on #1146 (target v0.7.4) would delay S2 by a milestone and close only one of two equivalent bypasses. C (B plus a cron-phase hash snapshot of `records/`, taken unsandboxed before and after the model runs, with a mismatch audited and the PR set to `needs-human`) is cheap and catches a forged record after the fact. It belongs in **S2's** scope, not S1d's. Whether to accept the residual is a policy call, so it goes to the human: A (block S2 on #1146), B (accept the residual at S2's merge) or C (B plus the detective snapshot in S2). The worker posts this as an A/B/C question on #2357 and does not edit S2's `blocked_by` before the human answers.
+- **Q2 — C, amended by AR-S1d-1/2/3.** Enforcement triggers on `sandbox_active OR sandbox_expected`. The check is fd-pinned under the lock, and its refusal reason is distinct. Today's unsandboxed overseer auto-approve path is **not halted**: in the Overseer clone, `bin/` is writable and no `.claude/hos-sandbox.values` exists, so both signals are false (§4.3 "Safety today").
+- **Q3 — B, with AR-S1d-8 (removal condition).** The legacy raise is read through the same pinned `records/` fd (AR-S1d-2).
+- **Q4 — B.** Split the three S1c test carries into a tests-only follow-up issue (the worker files it, with no `blocked_by` on S2). Carry 4 (the TD-S1b §9.1 `marker` wording) stays here, per §8.
+- **Q5 — A.** The tier is the one evaluated when the verdict is posted, and the human's approval is the merge gate. AD-9 keeps step 1a outside G1c. A step-1a current-record check (B) would be a merge-path change and needs its own slice if it is ever wanted.
+
+### 0.3 Scope proportionality (ruling)
+
+The slice stays at **13 files**. These amendments add no file. Nothing else is split out beyond Q4:
+- **AR30 + the ceiling check stay.** Together they are the part of S1d that is mechanical **today**, with or without a sandbox (§0.1), and they are one file plus its test. Splitting them out would leave S1d with almost no present-tense security value.
+- **AR27 hardening (§5) stays.** #2428 items 3-4 enumerate it explicitly. Splitting it out would cost a second HIGH protected-surface review cycle on `bin/lib/osr_phase.py` to save two files.
+- **Commit plan (≤10):** (1) state layout + raise reader + `_record_consistent`; (2) fd-pinned self-check + reasons; (3) `pr_review_cli` AR30 + ceiling + audit; (4) AR27 `_scrubbed_git_env` + `LINE_RE`; (5) template; (6) tests; (7) overseer.md (top-level session, #1347); (8) docs. If the commit count passes 10, squash before final anchoring.
+
+### 0.4 Binding amendments
+
+| ID | Amendment | Applied at |
+|---|---|---|
+| AR-S1d-1 | **Expected-sandbox signal.** Add `sandbox_expected(repo_root)`, true when `repo_root/.claude/hos-sandbox.values` exists as a regular file (`lstat`, no follow). This values sidecar is written only by enrollment, and is itself `denyWrite` plus `Edit`-denied. The self-check enforces when `sandbox_active OR sandbox_expected`. Rationale: when #1146 enrolls the overseer but the sandbox is silently not applied (a launcher still passing `bypassPermissions`, an unavailable runtime), `bin/` is writable and the sentinel alone reports "no sandbox", so G1c would fail open in exactly the case that matters. With the sidecar, it refuses. New diag key `sandbox_expected`. | §4.3, §4.6, §9.1 |
+| AR-S1d-2 | **fd-pinned self-check and reads (TOCTOU).** The check moves **inside** `head_lock`. G1c opens `records/` once with `os.open(records_dir, O_RDONLY \| O_DIRECTORY \| O_NOFOLLOW)`, then applies `_private_dir_ok`'s checks via `os.fstat(fd)` and the read-only test via `os.fstatvfs(fd).f_flag & ST_RDONLY`. Every record and the legacy raise are then read with `dir_fd=fd` (`_read_json_dict` gains `dir_fd: Optional[int] = None` and opens `path.name` relative to it). `load_record`/`find_records` take an optional `dir_fd` that G1c passes. Rationale: a path check plus a path read is defeated by rename-swap-and-restore (`mv .claudetmp x`, plant a forged tree, let G1c read it, move it back). A before/after inode comparison does not catch that ABA. Pinning the fd to the real read-only mount does. The fd is used on every path, sandboxed or not, so there is one code path. | §4.3, §3.2, §9.1 |
+| AR-S1d-3 | **Distinct self-check reason.** The self-check refuses with `second_review_sandbox_unverified`, never `second_review_record_unverifiable`. That reason stays for lock and `OSError` failures, which are transient. The two need opposite handling: a transient failure re-evaluates next cycle, while a sandbox mismatch never heals on its own. | §4.3, §7 items 2, 4 |
+| AR-S1d-4 | **Refusal handling in overseer.md.** On an **approve**, for `record_missing`, `not_approved`, `tier_raise` or `record_unverifiable`: unchanged (do not approve, change no label, next cycle). On a **`comment` / `request-reviewer`**, for `tier_raise` or `record_unverifiable`: post nothing more this cycle and change no label. For `record_missing` or `not_approved`: take the HUMAN_REQUIRED (other reasons) path with `OTHER`, because they contradict an `approve` OSR line. On **any event**, for `second_review_sandbox_unverified`: take the HUMAN_REQUIRED (other reasons) path with `OTHER`, naming the reason. | §7 item 4 |
+| AR-S1d-5 | **Distinct ceiling reason.** The effective-tier ceiling refusal (§4.5) uses `second_review_tier_above_ceiling`, carrying `effective_tier`. G1's `above_ceiling_approve` keeps its existing "disposition bug, halt" meaning unchanged. This overrides the reason name suggested in the #2428 thread: telling two meanings of one reason apart by whether a field is present is fragile for a model. | §4.5, §7 item 5, T-S1d-PR-06 |
+| AR-S1d-6 | **Cross-clone deny.** `denyWrite` also gains `__HOS_ROOT__/Overseer/.claudetmp/overseer-authority/second-review/records` and `…/runs`. The Write/Edit tool path is already covered by the existing `Edit(__HOS_ROOT__/Overseer/**)`. Rationale: the Human role is sandboxed **today**, and its `allowWrite` includes `__HOS_ROOT__/Overseer`, so a human-proxy model's Bash can write the Overseer's records today. After #1146 the same applies to the worker, whose writing records the overseer trusts is the exact author-reviewer collapse HOS exists to prevent. For the overseer role, this entry duplicates the `__PROJECT_ROOT__` one. #1146 must confirm the runtime tolerates a duplicate, or dedupe at generation. [Correction, code-review 2026-12-04: that entry is single-slash only and inert per #2427; the cross-clone Write/Edit-tool path stays open until #2427 lands. S1d does not claim it.] | §6.1, §6.3, §9.3 |
+| AR-S1d-7 | **Honest claim.** The §0.1 table is normative for overseer.md, SANDBOX-POLICY.md and the PR body. No text may say G1c is mechanical against the overseer model while it is unsandboxed. | §0.1, §7, §8 |
+| AR-S1d-8 | **Legacy raise sunset.** The legacy-path read (Q3 B) is temporary. S2's TD removes it, or records why it stays, using evidence that no `records/*-raise.json` exists in the Overseer clone. | §3.1 |
+| AR-S1d-9 | **Tier and sign-offs.** HIGH confirmed. Required sign-offs: code-review, security, unit-test, **architecture** (ADR-2357 is edited; per CORE, the architect's register entry reviews the ADR amendment, not the code), and the second review with `agy+codex`. CODEOWNER human approval applies (protected surfaces). | header |
+| AR-S1d-10 | **Tests.** T-S1d-12 is rewritten for AR-S1d-1/2/3. New tests T-S1d-14 (ABA race), T-S1d-15 (sidecar signal), T-S1d-PR-09 (`sandbox_unverified` on the comment path) and T-SB-05 (cross-clone entries). T-SB-04 is extended to the cross-clone entries. Every existing and new test keeps `repo_root` under `tmp_path`, so neither the real clone's read-only `bin/` nor a real sidecar can leak into a test run inside a sandboxed session. | §9 |
+
+## Open questions (A/B/C, work proceeds on the recommendation)
+
+**Q1. S2 sequencing given §1.1 (structural, escalated to architect, then human).**
+- A. Add #1146 as a `blocked_by` of S2. After S2 the runner is the only second review, and G1c is not mechanical against the model until the overseer is sandboxed.
+- B. S2 proceeds after S1d. The human accepts, at S2's merge, that the same-uid forgery residual persists until #1146 lands.
+- C. S2 proceeds after S1d, plus an unsandboxed detective control: a hash snapshot of `records/` taken by the cron phase before the model runs, and re-checked after the model exits.
+- **Recommendation: A.** AR30's own reasoning ("S2 must not land on prose alone") applies unchanged: without a sandbox, the AR25 control is still prose. C only detects a forgery after the approval has already posted. S1d does not depend on the answer.
+- **Architect: escalated to the human, recommending C (§0.2).** A does not achieve what it claims, because the overseer can bypass G1c with a directly minted token whether or not it is sandboxed.
+
+**Q2. What G1c does when it cannot confirm `records/` is read-only (§4.3).**
+- A. Always refuse unless `records/` is on a read-only mount. Today that halts every overseer approval and every PROPOSE_ONLY `APPROVE` proposal, until #1146 lands.
+- B. Never refuse. Report `records_readonly` in the diag and audit only.
+- C. Refuse only when the sandbox is detectably active (the `bin/` sentinel is read-only) and `records/` is not read-only. Otherwise, report only.
+- **Recommendation: C.** It is fail-closed exactly where the mechanical claim is made (sandboxed), and does not halt today's unsandboxed overseer. It turns on with #1146 with no further code change. It also catches the two ways a sandboxed model could still get a writable `records/`: the ancestor-rename bypass (§4.3) and a clone whose live policy predates S1d (generate never overwrites, §6.3).
+- **Architect: C, amended by AR-S1d-1/2/3** (enforce on `active OR expected`, fd-pinned under the lock, distinct reason).
+
+**Q3. A raise file still in the old location (`records/pr<N>-<head>-raise.json`) (§4.2).**
+- A. Ignore it.
+- B. Read it as a second raise input. Take the maximum of the old and new tiers, and if either file is invalid, treat the raise as invalid (HIGH).
+- C. If it exists, treat the raise as HIGH.
+- **Recommendation: B.** It is fail-safe, because a raise can only raise the tier. It is precise: C would turn a MEDIUM raise into HIGH. Unlike A, it loses no raise. A would cost one cycle per affected head and rely on G1c re-raising. Nothing moves the old file, so no new writer is added.
+- **Architect: B**, with the sunset condition in AR-S1d-8.
+
+**Q4. The S1c test carries from the #2428 thread (2026-11-28 comment, items 1-3: `test_s1c_lb_02`, `test_s1c_rh_13`, `test_s1c_lb_03` in `tests/automation/test_merge_authority_cli.py`).**
+- A. Include them in S1d.
+- B. Split them into a follow-up issue, tests-only, with no `blocked_by` on S2.
+- **Recommendation: B.** They do not touch the write boundary. Including them adds a 14th file in an unrelated module to a HIGH protected-surface PR. Item 4 (TD-S1b §9.1 `marker` → `check_marker`) is done here, because S1d already edits that file (§8).
+- **Architect: B.** The worker files the follow-up issue.
+
+**Q5. Merge-time record check (security SUGGESTION-1/2 in the #2428 thread).**
+- A. State that the tier is the one evaluated when the verdict is posted. A raise written later on the same unchanged head does not revoke a PROPOSE_ONLY sign-off that is already posted. The human's approval is the merge gate.
+- B. Fold a current-record check into step 1a's eligibility.
+- **Recommendation: A, as one sentence in overseer.md (§7).** ADR AD-9 keeps step 1a outside G1c. B is a merge-path change with its own blast radius and belongs in its own slice if wanted. Under A a raise needs a changed tier on an unchanged head, and S1d itself writes raises only on a refusal, so the window is narrow.
+- **Architect: A.**
+
+---
+
+## 1. Scope
+
+### 1.1 Premise finding: the overseer is not sandboxed today
+
+| Fact | Evidence |
+|---|---|
+| Cron launches the overseer with no permission gate | `bin/hos-cron:2733-2739` |
+| The Overseer clone has no sandbox policy | `Overseer/.claude/settings.json` has no `sandbox` key, and no `settings.local.json` exists |
+| The generator refuses worker and overseer | `gen_sandbox_config.py` module docstring, "`--role worker` and `--role overseer` are refused (FR-5)" |
+| Stated as current reality | `docs/SANDBOX-POLICY.md` §0 status and §2, which track the fix at #1146 (open, v0.7.4) |
+
+Consequence: while unsandboxed, the overseer model can write any file in its clone, including `overseer_second_review.py` itself. No in-clone mechanism can be mechanical against it. S1d therefore delivers:
+1. every in-repo piece AR25 names (§3-§6);
+2. a G1c self-check (§4.3) that refuses whenever a sandbox is active or expected (AR-S1d-1) but `records/` is writable, so the control becomes mechanical when #1146 lands, with no further S1d-style change;
+3. honest prose (§7) that says G1c is mechanical only when sandboxed.
+
+### 1.2 Items
+
+| # | Source | Item | Section |
+|---|---|---|---|
+| 1 | #2428 item 1, AR25 | Move G1c's writes out of `records/` and `runs/`, and enumerate every write | §2, §3 |
+| 1b | #2428 thread, scope addition 1.2 | `read_raise` checks its parent dir and fails closed to an invalid raise | §3.2 |
+| 1c | #2428 thread, scope addition 1.1 | `_record_consistent` ties the verdict to the vendor set | §3.4 |
+| 2 | #2428 item 2, AR25 | `denyWrite` plus `Edit` denies for `records/` and `runs/`, with pinning tests | §6 |
+| 3 | #2428 item 3, AR27 | `_scrubbed_git_env()` for `pinned_base` and `_changed_paths` | §5.1 |
+| 4 | #2428 item 4, AR27 | `LINE_RE.fullmatch` | §5.2 |
+| 5 | #2428 item 5, AR16 | Post-merge live check | §10 |
+| 6 | #2428 item 6 | Replace the overseer.md step 4a wording | §7 |
+| 7 | AR30 (binding) | G1c on a `comment` verdict with `--expected-action APPROVE`, and on `request-reviewer --disposition PROPOSE_ONLY` | §4.4 |
+| 8 | #2428 thread, scope addition 2 | Ceiling check on G1c's effective tier | §4.5 |
+| 9 | #2428 thread, 2026-11-24 item 2 | Lens-reviewer forgery residual | §4.3, §7 |
+| 10 | #2428 thread, 2026-11-24 item 3 | Post-time tier | Q5, §7 |
+
+Out of scope: stripping `GH_TOKEN` from the vendor env (#2429 item 4), the AR26 `python3 -I` follow-up, and #1146 itself.
+
+## 2. Write-path enumeration
+
+These are all writes reachable from the sandboxed G1c process, which is `bootstrap/pr_review.sh` → `pr_review_cli.py` → `overseer_second_review.approval_gate` / `marker_record`, together with every other writer into `records/` or `runs/`. The search was a grep of `overseer_second_review.py`, `pr_review_cli.py`, `merge_authority.py`, `merge_authority_cli.py`, `bin/hos-cron` and `bin/lib/osr_phase.py` for `records_dir`, `runs_dir`, `_record_path`, `_pending_path`, `_raise_path`, `_atomic_write*`, `mkdir`, `unlink`, `os.open` and `overseer-authority`. `merge_authority*.py` and `pr_review_cli.py` reference neither dir.
+
+| # | Write | Path (S1b) | Reached from | Classification |
+|---|---|---|---|---|
+| W1 | raise file, `os.replace` target | `records/pr<N>-<head>-raise.json` | G1c, via `approval_gate` → `write_raise` (sandboxed) | **moves** to `raises/` |
+| W2 | raise temp file (`mkstemp`, `.tmp-*.json`) | `records/` | G1c, via `write_raise` → `_atomic_write_text` | **moves** to `raises/` |
+| W3 | stale-temp sweep (`unlink` of `.tmp-*` older than an hour) | `records/` | G1c, via `_atomic_write_text` → `_sweep_stale_tmp(parent)` | **moves**: the sweep now runs on `raises/` |
+| W4 | `mkdir(parents=True)` of the raise parent | `records/` (and the state dir if missing) | G1c, via `_ensure_private_dir(parent)` | **moves**: creates `raises/` (and the state dir if missing). G1c never creates `records/` |
+| W5 | keyed lock file (`O_CREAT`) and `mkdir` of its dir | `.claudetmp/locks/osr-<sha256[:24]>.lock` | G1c and runner, via `head_lock` → `merge_authority.keyed_flock` (`merge_authority.py:2451-2455`) | **already outside** `records/`/`runs/`. Unchanged. Not denied (G1c must lock) |
+| W6 | pr_review audit events | `audit/log/...` | `pr_review_cli._write_audit` | outside. Unchanged |
+| W7 | final/hold record + temp + sweep | `records/pr<N>-<head>-<vendorset>.json` | runner `_write_record` (`hos-cron` phase, unsandboxed) | **stays**, written only unsandboxed |
+| W8 | pending counter write / unlink | `records/pr<N>-<head>-pending.json` | runner `_count_pending_locked`, `_clear_counter` (unsandboxed) | **stays**, written only unsandboxed |
+| W9 | hold-record rewrite | `records/…` | `mark-hold-label`, from `hos-cron` `_osr_mark_hold` (`bin/hos-cron:2528`, unsandboxed) | **stays**, written only unsandboxed |
+| W10 | `mkdir` of `records/`, `runs/` and run dir | `records/`, `runs/`, `runs/<run-id>/` | runner `_review_and_record` (`:1473-1486`) | **stays**, written only unsandboxed |
+| W11 | vendor outputs | `runs/<run-id>/…` | `run_second_review.sh --authority`, a child of the unsandboxed runner | **stays**, written only unsandboxed |
+| W12 | `findings.json` + temp + sweep | `runs/<run-id>/findings.json` | runner `_write_findings` | **stays**, written only unsandboxed |
+
+Nothing is **removed**. After S1d, no code path reachable from the sandboxed process writes under `records/` or `runs/`. T-S1d-02 pins this with a before/after snapshot.
+
+The model itself must not write under any of these. It reads `findings_file` and writes its combined route file outside the second-review state dir. overseer.md line 430 already forbids writes under `second-review/`, and §7 keeps that prohibition, now covering `raises/` as well.
+
+## 3. `scripts/automation/lib/overseer_second_review.py` — state layout
+
+### 3.1 New directory
+
+- Add `raises_dir(repo_root) = state_dir(repo_root) / "raises"`.
+- `_raise_path(repo_root, pr, head)` returns `raises_dir(...) / f"pr{pr}-{head}-raise.json"`.
+- Add `_legacy_raise_path(repo_root, pr, head)` = `records_dir(...) / f"pr{pr}-{head}-raise.json"`. It is read only and never written. It is temporary (AR-S1d-8): S2's TD removes it, or records why it stays.
+- `write_raise` is otherwise unchanged. The "never lowers" check reads only the new path. The legacy input is merged on read (§3.2), so a lower new-location raise can never lower the effective tier.
+
+`raises/` is model-writable by design. That is safe because of what a raise can do. A valid raise only adds a tier input. An invalid one reads as HIGH. Deleting one only removes an input G1c re-derives from `--tier` on the next refusal: the record tiers still enter `max()`, so deletion does not lower the tier G1c applies.
+
+### 3.2 `read_raise` (the only raise reader; also used by `compute_tier` and `_refresh_raise_locked`)
+
+Signature and return contract are unchanged: `(tier, False)` valid, `(None, True)` invalid, `(None, False)` absent.
+
+1. `new = _read_one_raise(raises_dir, _raise_path(...))` and `old = _read_one_raise(records_dir, _legacy_raise_path(...))`.
+2. `_read_one_raise(dir, path)`:
+   - `os.lstat(dir)` raises `FileNotFoundError` → `ABSENT`;
+   - the dir exists but fails `_private_dir_ok` → `INVALID` (scope addition 1.2: a swapped or loosened dir fails closed, not open);
+   - otherwise `_read_json_dict(path, RECORD_MAX_BYTES, private=True)`: `_ABSENT` → `ABSENT`, a dict passing `_raise_valid` → that tier, anything else → `INVALID`.
+3. Combine: if either input is `INVALID` → `(None, True)`. Else if neither has a tier → `(None, False)`. Else → `(max(tiers, key=TIERS.index), False)`.
+
+Callers are unchanged. `compute_tier` and `approval_gate` already map `raise_invalid` to HIGH.
+
+### 3.3 G1c read-only self-check
+
+This is specified in §4.3. Its helpers live here: `_mount_readonly(path) -> Optional[bool]`, `_fd_readonly(fd) -> bool`, `sandbox_active(repo_root) -> bool` and `sandbox_expected(repo_root) -> bool` (AR-S1d-1/2). `_read_json_dict` gains `dir_fd: Optional[int] = None`, and `load_record`/`find_records` gain an optional `dir_fd` passed through to it (AR-S1d-2). When `dir_fd` is given, the file is opened as `path.name` relative to it, with the same flags.
+
+### 3.4 `_record_consistent` (scope addition 1.1)
+
+After the existing `tier` checks, for a `final` record:
+- `verdict == "not-required"` requires `rec["vendors_required"] == []`;
+- `verdict == "approve"` requires `rec["vendors_required"] != []`.
+
+A failure returns `False`, so the record reads as absent. Valid runner output never trips this. `not-required` is written only with vendor set `none`, and `approve` only after a vendor run.
+
+## 4. G1c changes
+
+### 4.1 Placement
+
+`approval_gate` keeps its signature and gains a keyword `event: str = "approve"`. It is passed into the diag and audit only, and has no effect on the algorithm.
+
+### 4.2 Raise handling
+
+The behaviour is unchanged apart from the path (§3.1, §3.2). `diag["raise_tier"]` and `diag["raise_invalid"]` report the combined result.
+
+### 4.3 Read-only self-check (Q2 = C)
+
+Helpers:
+- `_mount_readonly(path)`: `bool(os.statvfs(path).f_flag & os.ST_RDONLY)`. `FileNotFoundError` → `None`, and any other `OSError` → `False`.
+- `SANDBOX_SENTINEL = ("bin",)`. `sandbox_active(repo_root)` checks `_mount_readonly(repo_root / "bin")`: `None` (absent) → `False`, otherwise the value.
+
+The sentinel works because the template denies writes to `__PROJECT_ROOT__/bin`. Under the HOS sandbox `bin/` is a read-only bind mount and the clone root is a read-write mountpoint, and neither can be renamed or removed from inside. Outside a sandbox, `bin/` is writable. A test already pins the `bin` `denyWrite` entry (`test_template_denywrite_covers_values_sidecar`), so the sentinel cannot be dropped unnoticed.
+
+**Expected signal (AR-S1d-1).** `sandbox_expected(repo_root)` is true when `repo_root/.claude/hos-sandbox.values` is a regular file (`os.lstat`, no follow). That sidecar exists only in an enrolled clone, and the template denies writes to it on both layers. It closes the case the sentinel cannot see: a clone enrolled under #1146 whose session is not actually sandboxed (`bin/` writable, so `active` is false).
+
+**In `approval_gate` (AR-S1d-2: inside `head_lock`, fd-pinned).** After `pinned_base` succeeds and the lock is held:
+- `active = sandbox_active(repo_root)` and `expected = sandbox_expected(repo_root)`;
+- `fd = os.open(records_dir(repo_root), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)`. `FileNotFoundError` → `fd = None` and `ro = None`. Any other `OSError` → `fd = None` and `ro = False`. Otherwise `ro = _fd_readonly(fd)` (`os.fstatvfs(fd).f_flag & os.ST_RDONLY`), and the `_private_dir_ok` checks are applied to `os.fstat(fd)`. A failure means no record is read, matching today's `load_record`;
+- `diag["sandbox_active"]`, `diag["sandbox_expected"]` and `diag["records_readonly"]` are three new `_DIAG_KEYS`;
+- if `(active or expected)` and `ro is not True` → `refuse("second_review_sandbox_unverified")` (AR-S1d-3). No raise is written on this path;
+- otherwise every `load_record` call and the legacy-raise read use `dir_fd=fd`. The fd is closed in a `finally`. The new-location raise in `raises/` is read by path: a raise can only raise the tier, so swapping it gains nothing.
+
+Rationale for the fd: the rename analysis below shows `records/`'s ancestors can be renamed from inside the sandbox. A path check followed by a path read is therefore open to rename-swap-and-restore: the reads see a forged tree, and the tree is back in place before any after-the-fact inode check. Because the fd is pinned to the directory that was actually checked, ancestor renames cannot redirect the reads. A last-component symlink is refused by `O_NOFOLLOW`. An ancestor symlink can only lead to some other directory, which then has to pass the read-only test itself, and the only read-only mounts in the sandbox that contain `records`-named trees are genuine.
+
+**Safety today (Q2 item 4 of the review brief).** In the Overseer clone, today's unsandboxed overseer has a writable `bin/` and no values sidecar, so `active = expected = False` and G1c behaves exactly as in S1b. The auto-approve path is not halted.
+
+False-positive cases (fail-closed, visible as `second_review_sandbox_unverified` and routed to a human by AR-S1d-4): a clone checked out on a read-only filesystem, a container that mounts `bin/` read-only, and an enrolled clone running under a non-mount sandbox (macOS Seatbelt: `statvfs` never reports read-only, so an enrolled macOS overseer always refuses until #1146 provides a portable signal). Each is either a misconfiguration or a platform #1146 must handle explicitly.
+
+False-negative cases (report only): an unenrolled clone that has a sandbox but no read-only `bin/`. That cannot happen with the HOS template, whose `bin` deny is pinned by `test_template_denywrite_covers_values_sidecar`. The other case is a sandbox from a policy that is not HOS's, which is out of contract.
+
+What it catches while sandboxed:
+1. **Ancestor rename.** `rename(2)` refuses only when the source or target is itself a mountpoint. A sandboxed model could `mv .claudetmp .claudetmp.x`, which carries the read-only `records` mount with it, then recreate `.claudetmp/overseer-authority/second-review/records/` as a plain writable dir and forge a record there. G1c resolves the path, sees a writable mount, and refuses.
+2. **A stale live policy.** An enrolled clone whose `settings.local.json` predates S1d has no `records` deny, because generate never overwrites (§6.3). G1c refuses rather than trust it.
+3. **A `records/` absent at sandbox start that the model then creates.** It is writable, so G1c refuses.
+
+What it does not catch: a write by Claude Code's Write or Edit tool. Those tools run in the Claude Code process, outside the bubblewrap mount namespace, so the file lands under the read-only mount's source. Only the `Edit(...)` permission denies in §6.1 stop that path, and their glob matching is unverified (SANDBOX-POLICY §4 item 7). This residual is stated in §7, and verified live under #1146 (§10).
+
+Lens reviewers (scope item 9) share the session's Bash sandbox and permission rules, so the same analysis covers them. Unsandboxed, the residual is unchanged, and §7 says so.
+
+### 4.4 G1c on the comment and request-reviewer paths (AR30)
+
+`pr_review_cli.py`:
+- **`submit-verdict`.** The existing condition at `:920` becomes:
+  `osr.CHECK in REQUIRED_OVERSEER_CHECKS and (args.event == "approve" or (args.event == "comment" and non_merge and action == "APPROVE"))`.
+  It is evaluated at the same point (after D-0…D-3, G0, G0b, G1, G2) with the same `approval_gate` call (`argv_tier=args.tier`, `event=args.event`), and the same refusal: exit 3, `refused: true`, `refusal_reason = gate.reason`, `second_review = gate.diag`, no POST. The raise is written on a tier shortfall, inside `approval_gate`. On success, `gate.record` feeds the check marker, as it already does at `:1038`.
+- **`request-reviewer`.** After `_disposition_identity_refusal` and before `list_pull_files`, when `args.disposition == "PROPOSE_ONLY"` and `osr.CHECK in REQUIRED_OVERSEER_CHECKS`, it calls `approval_gate(..., argv_tier=args.tier, event="request-reviewer")`. A refusal returns exit 3, `refusal_reason = gate.reason`, `second_review = gate.diag`, and requests no reviewer. HUMAN_REQUIRED is not gated: it never asks for approval of an uncleared head, and summoning the human is the safe default.
+- Step 1a stays outside G1c (AD-9).
+
+### 4.5 Ceiling on the effective tier (scope addition 2)
+
+In `submit-verdict`, immediately after `gate.ok` on `args.event == "approve"`:
+- `effective = gate.diag["required_tier"]`, which is already `max(argv, raise, record tiers)`;
+- if `require_tier_ceiling.tier_exceeds_ceiling(effective, ceiling_name)`, refuse with exit 3, `refusal_reason: "second_review_tier_above_ceiling"` (AR-S1d-5, not `above_ceiling_approve`), `effective_tier: effective`, `second_review: gate.diag`, and no POST.
+
+G1, the check on `--tier`, is unchanged and still runs first.
+
+### 4.6 Decision audit (detection, and the AR16 evidence)
+
+Every `approval_gate` call from `pr_review_cli` (approve, comment, request-reviewer) writes one audit event through the existing `_write_audit`:
+`{"event": "overseer-g1c-decision", "pr", "repo", "head_sha", "event_requested", "ok", "reason", "required_tier", "sandbox_active", "sandbox_expected", "records_readonly", "raise_written", "actor"}`. The ceiling refusal of §4.5 is also logged, with `reason: "second_review_tier_above_ceiling"`.
+A failed audit write is not fatal. It is appended to `not_verified`, matching `_record_signoff`. The event is evidence, not authority: it lives in the model-writable `audit/` tree.
+
+## 5. Hardening items (AR27)
+
+### 5.1 `_scrubbed_git_env()` (one helper)
+
+`_scrubbed_git_env() -> dict[str, str]`:
+- a copy of `os.environ` with **every** key starting with `GIT_` removed. That covers `GIT_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE`, `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*`, `GIT_EXEC_PATH`, `GIT_CEILING_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_REPLACE_REF_BASE` and any future variable;
+- then it sets `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_NO_REPLACE_OBJECTS=1`. The last makes merge-base ignore `refs/replace/`, which a sandboxed model can write under the clone's `.git`.
+- It does not mutate `os.environ`. It keeps `PATH`, `HOME` and every non-`GIT_` variable. `GH_TOKEN` is not touched (#2429 item 4).
+
+Adopters:
+- `pinned_base`: `_default_run_cmd([...merge-base...], repo_root, GIT_TIMEOUT, _scrubbed_git_env())`.
+- `_changed_paths`: `env = _scrubbed_git_env()`, replacing the `{**os.environ, …}` literal at `:1412`. This is low risk: it runs in the unsandboxed runner, where `GIT_*` is normally unset, and T-INT-04's assertion on `GIT_CONFIG_GLOBAL` still holds.
+
+Residual (stated, not fixed): `.git/` is inside the sandbox's writable clone, so `objects/info/alternates`, `info/grafts` and the commit-graph remain model-writable. The effect is bounded to base pinning, because G1c still requires an exact head match and an approving record. In the worst case, G1c accepts a genuine approve record of the same head computed against a different base. #1146 owns the `.git` write boundary.
+
+### 5.2 `bin/lib/osr_phase.py` `LINE_RE`
+
+`LINE_RE` already ends in `$`. In Python, `$` also matches just before a single trailing `\n`, so `.match` accepts `<valid line>\n` today, while any other trailing text is already rejected. `fullmatch` therefore changes exactly one case: a trailing newline is now rejected.
+
+- Add `_line_ok(line) -> bool` = `LINE_RE.fullmatch(line) is not None`, used at `:460`.
+- The same file's other `$`-anchored validators, used with `.match`, change to `.fullmatch` for the same reason. These are `_HEX40` (`:219`, `:286`, `:689`), `_FINDINGS_PATH_RE` (`:365`) and `_PR_RE` (`:630`, `:638`), plus the inline `^[0-9]{1,9}$` (`:650`). Each is strictly stricter, and a rejection already fails closed (`invalid-line` strike or usage error).
+
+## 6. Sandbox policy
+
+### 6.1 Template (`contract/sandbox-policy.template.json`)
+
+`sandbox.filesystem.denyWrite` gains:
+- `__PROJECT_ROOT__/.claudetmp/overseer-authority/second-review/records`
+- `__PROJECT_ROOT__/.claudetmp/overseer-authority/second-review/runs`
+- `__HOS_ROOT__/Overseer/.claudetmp/overseer-authority/second-review/records` (AR-S1d-6)
+- `__HOS_ROOT__/Overseer/.claudetmp/overseer-authority/second-review/runs` (AR-S1d-6)
+
+The two `__HOS_ROOT__/Overseer` entries close the cross-clone path: every role's `allowWrite` includes `__HOS_ROOT__/Overseer`. The Write/Edit-tool side is already denied by the existing `Edit(__HOS_ROOT__/Overseer/**)`, so no new `Edit` entry is needed. [Correction, code-review 2026-12-04: that entry is single-slash only and inert per #2427; the cross-clone Write/Edit-tool path stays open until #2427 lands. S1d does not claim it.] For the overseer role they duplicate the `__PROJECT_ROOT__` entries. #1146 confirms the runtime accepts a duplicate, or dedupes at generation.
+
+`permissions.deny` gains six entries:
+- `Edit(./.claudetmp/overseer-authority/second-review/records/**)`, `Edit(__PROJECT_ROOT__/.claudetmp/overseer-authority/second-review/records/**)`, `Edit(/__PROJECT_ROOT__/.claudetmp/overseer-authority/second-review/records/**)`
+- the same three for `runs/**`
+
+Neither `raises/`, `second-review/` nor `overseer-authority/` is denied, because G1c must write `raises/`.
+
+**Redundancy decision.** Both layers are needed, and the three spellings are kept:
+- `denyWrite` is enforced by the OS sandbox on Bash. The `Edit(...)` denies are enforced by Claude Code's permission layer on the Edit and Write tools. Neither covers the other's path (SANDBOX-POLICY §3 `denyWrite`, which is the precedent for `bin/` and the values sidecar). The issue names both "Bash or Write tool" as forgery paths.
+- Inside `denyWrite`, no spelling redundancy is needed. It takes literal absolute paths, built from `__PROJECT_ROOT__` exactly like the two existing entries, and does no glob matching.
+- Inside `permissions.deny`, the relative, single-slash and double-slash spellings repeat FR-11's reasoning: the matcher's handling of each is unverified (SANDBOX-POLICY §4 item 7), extra spellings cost no capability, and they guard the highest-leverage runtime state the overseer has.
+
+### 6.2 Generator (`scripts/framework/gen_sandbox_config.py`)
+
+No code change is needed. `render` substitutes placeholders throughout the template, so the new entries are carried automatically. T-SB-03 pins that on the generated output. The redundancy note goes in SANDBOX-POLICY.md (§8) rather than the generator's comment block, which keeps a protected `scripts/framework/` file out of the diff.
+
+### 6.3 Effects on existing clones and the runner
+
+- **Enrolled clones (Human).** Generate never overwrites a live file, so `bin/hos-human`'s non-blocking `--check` warning reports the divergence until the operator regenerates by hand. Regenerating **does** have one functional effect (AR-S1d-6): the human-proxy session's Bash can no longer write the Overseer clone's `records/`/`runs/`, which is intended. The human-proxy session never runs G1c as the overseer, so no other effect follows. SANDBOX-POLICY.md states the operator step: back up `settings.local.json`, regenerate, start a session, and run one trivial Bash command. If Bash fails (for example, the runtime rejects a `denyWrite` path that does not exist in the Human clone, such as `__PROJECT_ROOT__/.claudetmp/overseer-authority/…`), restore the backup and report it under #1146. Whether the runtime handles an absent `denyWrite` path is unverified (header CONFIDENCE), and this step is where it is first observed.
+- **The unsandboxed runner is unaffected.** `bin/hos-cron` runs `python3 -m scripts.automation.lib.overseer_second_review run` and `mark-hold-label` as ordinary host processes (`:2528`, `:2623`), outside any Claude Code sandbox. `denyWrite` and `Edit` rules constrain only processes and tools inside a Claude Code session, so W7-W12 keep writing. The vendor CLIs keep their own sandboxes (agy `--sandbox`, codex `--sandbox read-only`).
+- **The overseer today.** No effect, because no policy is applied (§1.1).
+
+### 6.4 What tests can and cannot show
+
+The unit tests pin the policy *content* (§9.3) and G1c's *reaction* to a writable or read-only mount (§9.1, by monkeypatching `_mount_readonly`). They cannot show that a sandboxed write is actually denied: that needs a live sandbox, and is the §10 item under #1146.
+
+## 7. `.claude/agents/overseer.md` (step 4a and step 6)
+
+Exact replacements:
+
+1. **Line 429**, last sentence. Replace "G1c does not check a `comment` verdict, so until #2357 S1d (#2428) this rule is the only control on that path." with:
+   > G1c also checks this path: `submit-verdict --event comment --expected-action APPROVE` and `request-reviewer --disposition PROPOSE_ONLY` refuse with exit 3 and a `second_review_` reason, as an approval does (#2428). This rule still applies first.
+
+2. **Line 432**, second sentence. Replace "Against a record forged by you, or by a step 4d lens reviewer (it shares this session's filesystem, and step 4d's write check cannot see `.claudetmp/`), it is only a prohibition, not a mechanical control (nothing detects such a write), until #2357 S1d (#2428) denies the model write access to the records." with:
+   > Against a record forged by you or by a step 4d lens reviewer, it is mechanical only when this session runs under the HOS sandbox policy: that policy denies every write under `records/` and `runs/`, and G1c refuses with `second_review_sandbox_unverified` whenever the sandbox is active or this clone is enrolled but `records/` is writable. While this session is not sandboxed (the overseer, until #1146), it is a prohibition, not a mechanical control. Every G1c decision is logged as `overseer-g1c-decision` with `sandbox_active` and `records_readonly`, but nothing prevents the write. The tier G1c checks is the tier at the moment of posting: a raise written later on the same head does not withdraw a sign-off already posted, and the human's approval is the merge gate.
+
+   The opening clause stays, adjusted from "every overseer approval" to "every overseer approval, `APPROVE` proposal and PROPOSE_ONLY reviewer request".
+
+3. **Line 430.** Append: "This includes `raises/`, which only `pr_review.sh` writes."
+
+4. **Line 438.** Replace "On any of them: do not approve, change no label, and re-evaluate next cycle." with:
+   > With `second_review_sandbox_unverified`, on any event: take step 6's HUMAN_REQUIRED (other reasons) path with Expected action `OTHER`, naming `second review gate: second_review_sandbox_unverified`. It never clears on its own. Otherwise, on an approval: do not approve, change no label, and re-evaluate next cycle. On a `comment` or `request-reviewer` refusal: with `second_review_tier_raise` or `second_review_record_unverifiable`, post nothing more for this PR this cycle and change no label (a raise was written, or a lock or read failed, and the next cycle re-evaluates). With `second_review_record_missing` or `second_review_not_approved`, take step 6's HUMAN_REQUIRED (other reasons) path with Expected action `OTHER`, naming `second review gate: <refusal_reason>`.
+
+   The split (AR-S1d-4) avoids a silent stall: `record_missing` and `not_approved` contradict an `approve` OSR line, and `sandbox_unverified` is structural, so a human is summoned. `tier_raise` and `record_unverifiable` (lock or `OSError`) are transient. The overseer.md refusal-reason list gains `second_review_sandbox_unverified` ("this session should be sandboxed, but the records directory is writable").
+
+5. **Step 6 AUTO_MERGE (line 826).** After "treat a refusal as a disposition bug and halt", add:
+   > A refusal with `second_review_tier_above_ceiling` is not a disposition bug: the stored second-review tier (`effective_tier`) outranks your `--tier` and is above your ceiling. Take the HUMAN_REQUIRED path for `effective_tier` (CRITICAL: the CRITICAL path). `above_ceiling_approve` keeps its existing meaning. (AR-S1d-5)
+
+`REQ-W-11` (an agent-definition edit needs a `docs/` change in the same range) is satisfied by this TD and by the §8 doc edits.
+
+## 8. Other documents
+
+| File | Change |
+|---|---|
+| `docs/v0.7.0/TD-2357-S1b-overseer-second-review-wiring.md` | (a) One-line forward pointer under §7.1 "Required before S2": "Delivered by TD-2357-S1d. The control is mechanical only once the overseer runs under the sandbox policy (#1146); see TD-2357-S1d §1.1, Q1." (b) §9.1: `marker: str \| None` → `check_marker` (S1c carry 4). |
+| `docs/v0.7.0/ADR-2357-overseer-second-review.md` | (a) Line 230: raise path → `raises/pr<N>-<head40>-raise.json` "(moved out of `records/` by TD-2357-S1d)". (b) Append one sentence to the AD-9 correction note (line 324): "S1d (#2428) landed the template entries and G1c's read-only self-check. G1c is mechanical against the model only once the overseer runs under that policy (#1146)." |
+| `docs/SANDBOX-POLICY.md` | §3 `denyWrite`: a paragraph on the four new entries (two `__PROJECT_ROOT__`, two cross-clone `__HOS_ROOT__/Overseer`, AR-S1d-6) and six `Edit` denies, the redundancy decision (§6.1), that `raises/` is deliberately writable, the operator regeneration step with backup and rollback (§6.3), the §0.1 mechanical-now table (AR-S1d-7), and that the `__PROJECT_ROOT__` entries are inert for worker and overseer until #1146. |
+| `docs/v0.7.0/TD-2357-S1a-overseer-second-review-runner.md` | **Not edited.** Its §-layout line `records/pr<N>-<head40>-raise.json` is a historical S1a design statement. This TD supersedes it. |
+
+## 9. Tests
+
+### 9.1 `tests/automation/test_overseer_second_review.py` (M)
+
+| ID | Test |
+|---|---|
+| T-S1d-01 | `test_s1d_01_write_raise_writes_under_raises_dir`: the path is `state/raises/pr<N>-<head>-raise.json`, mode 0600, dir 0700. On a fresh root, `records/` does not exist afterwards. |
+| T-S1d-02 | `test_s1d_02_g1c_writes_nothing_under_records_or_runs`: seeds an `agy` approve record and a `runs/` findings dir, then calls `approval_gate(argv_tier="HIGH")`. It snapshots `records/` and `runs/` before and after, recursively: names, sha256, mode and mtime_ns. The snapshots are identical, `raise_written` is true, and the raise is in `raises/`. This test includes an aged `.tmp-*` in `records/`, which must survive. That shows the sweep no longer runs there. |
+| T-S1d-03 | `test_s1d_03_legacy_raise_is_read`: a valid MEDIUM legacy raise only → `read_raise == ("MEDIUM", False)`, and `compute_tier` with floor LOW gives MEDIUM. |
+| T-S1d-04 | `test_s1d_04_invalid_legacy_raise_reads_high`: a legacy raise with `schema: 2` → `(None, True)`, and `compute_tier` gives HIGH with `raise-invalid`. |
+| T-S1d-05 | `test_s1d_05_raise_inputs_combine_by_max`: parametrized over (new HIGH, legacy MEDIUM) → HIGH and (new MEDIUM, legacy CRITICAL) → CRITICAL. A valid new raise plus an invalid legacy raise → `(None, True)`. |
+| T-S1d-06 | `test_s1d_06_forged_invalid_raise_in_raises_reads_high`: parametrized over wrong `head_sha`, `schema: 2`, mode 0644, a symlink and a FIFO, each placed in `raises/` → `(None, True)`. `approval_gate(argv_tier="MEDIUM")` with an `agy` approve record refuses `second_review_tier_raise` with `required_tier == "HIGH"`. |
+| T-S1d-07 | `test_s1d_07_raises_dir_integrity`: `raises/` at 0755 → `(None, True)`. `raises/` as a symlink to a private dir → `(None, True)`. `raises/` absent → `(None, False)`. |
+| T-S1d-08 | `test_s1d_08_record_verdict_tied_to_vendor_set`: a HIGH `final` `not-required` record (`vendors_run: []`) → `load_record` is None. A LOW `final` `approve` record (all other fields valid) → None. Controls: LOW `not-required` and HIGH `approve` load. |
+| T-S1d-09 | `test_s1d_09_scrubbed_git_env`: with `GIT_DIR`, `GIT_WORK_TREE`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_OBJECT_DIRECTORY`, `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0` set via `monkeypatch.setenv`, the result contains no `GIT_` key except the three set ones, which have the exact values. `PATH` and `HOME` are kept, `GH_TOKEN` is kept if set, and `os.environ` is unchanged. |
+| T-S1d-10 | `test_s1d_10_pinned_base_ignores_inherited_git_env`: in a real two-branch repo, with `GIT_DIR=<tmp>/nonexistent` and `GIT_ALTERNATE_OBJECT_DIRECTORIES=<tmp>/alt` set, `pinned_base` returns the true merge base. A spy on `_default_run_cmd` also shows `env` has no `GIT_DIR`. |
+| T-S1d-11 | `test_s1d_11_changed_paths_env_is_scrubbed`: an extension of T-INT-04. `GIT_DIR` is set via setenv, and the spy's `env` has no `GIT_DIR` but has `GIT_NO_REPLACE_OBJECTS == "1"`. |
+| T-S1d-12 | `test_s1d_12_g1c_refuses_writable_records_under_sandbox` (AR-S1d-10): `_mount_readonly` (bin) and `_fd_readonly` (records) are monkeypatched. bin ro + records rw → refuse `second_review_sandbox_unverified` with `sandbox_active is True`, `records_readonly is False`, and no raise written even when argv outranks. bin ro + records ro, with a valid record → accept. bin rw and no sidecar → accept, with `sandbox_active is False` and `sandbox_expected is False`. bin absent → `sandbox_active is False`. bin ro + `records/` absent → refuse `second_review_sandbox_unverified`. A lock timeout → `second_review_record_unverifiable` (the reasons stay distinct). |
+| T-S1d-13 | `test_s1d_13_mount_readonly_real_tmp`: `_mount_readonly(tmp_path) is False`, `_mount_readonly(tmp_path / "missing") is None`, and `_fd_readonly(<fd of tmp_path>) is False`. |
+| T-S1d-14 | `test_s1d_14_g1c_reads_through_pinned_fd` (AR-S1d-2, ABA): seed a genuine `agy` `request_changes` record and pin `_fd_readonly → True` with bin ro. A side effect on the first `os.fstatvfs` call renames `state_dir` aside and plants a fresh tree at the original path holding a forged `agy` `approve` record. G1c must refuse `second_review_not_approved`, which shows it read the genuine record through the fd. A mutant that reads by path accepts. A second case: `records` replaced by a symlink to a private dir → refuse (`O_NOFOLLOW`). |
+| T-S1d-15 | `test_s1d_15_sidecar_expects_sandbox` (AR-S1d-1): bin rw + `.claude/hos-sandbox.values` regular file + records rw → refuse `second_review_sandbox_unverified` with `sandbox_expected is True`. The sidecar as a symlink or a directory → `sandbox_expected is False`. |
+
+Every test in these modules keeps `repo_root` under `tmp_path` (AR-S1d-10). None may read the live clone's `bin/` or sidecar.
+
+T-OSR-34/44/47, T31 and T-G1c-* keep passing unchanged: they use `_raise_path` or `records/` through the module's own helpers. A coder who finds one that hard-codes the raise path under `records/` updates it to `_raise_path` and says so.
+
+### 9.2 `tests/automation/test_osr_phase.py` (M)
+
+| ID | Test |
+|---|---|
+| T-S1d-PH-01 | `test_s1d_ph_01_line_fullmatch`: `_line_ok(valid)` is true. `_line_ok(valid + "\n")` is false (this case passed `.match`). `_line_ok(valid + " x")` and `_line_ok(valid + "\nOSR pr=#1 …")` are false. |
+| T-S1d-PH-02 | `test_s1d_ph_02_render_rejects_trailing_newline`: a render whose last field ends in `\n` (built by monkeypatching `_dash`) raises `ValueError`. That kills the `fullmatch`→`match` mutant at the call site. |
+| T-S1d-PH-03 | `test_s1d_ph_03_hex_and_path_validators_fullmatch`: `validate_result` with `head = "<40hex>\n"` is invalid, and so is `findings_file = "/ok/path\n"`. A `--pr "12\n"` argument is rejected. |
+
+### 9.3 `tests/framework/test_gen_sandbox_config.py` (M)
+
+| ID | Test |
+|---|---|
+| T-SB-01 | `test_template_denywrite_covers_osr_records_and_runs`: both literal `__PROJECT_ROOT__/…/records` and `…/runs` are in `sandbox.filesystem.denyWrite`. |
+| T-SB-02 | `test_template_denies_osr_records_and_runs_edit_all_spellings`: all six `Edit(...)` entries are in `permissions.deny`. |
+| T-SB-03 | `test_generated_policy_carries_osr_write_denies`: `render(template, _fixture_values())`, where the parsed output contains both substituted `denyWrite` paths (`<PROJECT_ROOT>/.claudetmp/…/records`, `…/runs`) and the six substituted `Edit` entries. |
+| T-SB-04 | `test_template_does_not_deny_osr_raises_or_parents`: no `denyWrite` entry, under either `__PROJECT_ROOT__` or `__HOS_ROOT__/Overseer`, equals or is a prefix of `…/second-review/raises`, and no `Edit` deny names `raises`, `second-review/**` or `overseer-authority/**`. That guards G1c's own write path against an over-broad future deny. |
+| T-SB-05 | `test_template_denywrite_covers_overseer_clone_osr_state` (AR-S1d-6): both `__HOS_ROOT__/Overseer/.claudetmp/overseer-authority/second-review/{records,runs}` literals are in `denyWrite`, and the rendered Human-role policy contains them with `HOS_ROOT` substituted. |
+
+### 9.4 `tests/automation/test_pr_review_resolution.py` (M)
+
+| ID | Test |
+|---|---|
+| T-S1d-PR-01 | `test_s1d_pr_01_propose_only_comment_without_record_refused`: `comment`, PROPOSE_ONLY, APPROVE, no record → exit 3 with `second_review_record_missing`. No POST, no interim sign-off audit. |
+| T-S1d-PR-02 | `test_s1d_pr_02_human_required_approve_comment_tier_raise`: `comment`, HUMAN_REQUIRED, APPROVE, `--tier CRITICAL`, `agy` approve record only → exit 3 with `second_review_tier_raise`. The raise file is in `raises/` with tier CRITICAL. |
+| T-S1d-PR-03 | `test_s1d_pr_03_comment_other_action_not_gated`: `comment`, HUMAN_REQUIRED, `OTHER`, no record → posted. `approval_gate` is not called (spy). |
+| T-S1d-PR-04 | `test_s1d_pr_04_request_reviewer_propose_only_gated`: no record → exit 3 with `second_review_record_missing`. `list_pull_files` and `request_reviewers` are not called. |
+| T-S1d-PR-05 | `test_s1d_pr_05_request_reviewer_human_required_not_gated`: no record → the reviewer is requested. |
+| T-S1d-PR-06 | `test_s1d_pr_06_approve_refused_when_effective_tier_above_ceiling`: ceiling HIGH, `--tier HIGH`, a CRITICAL `agy+codex` approve record → exit 3 with `second_review_tier_above_ceiling` (AR-S1d-5) and `effective_tier == "CRITICAL"`. No POST. Control: `--tier CRITICAL` still refuses with G1's `above_ceiling_approve`. |
+| T-S1d-PR-09 | `test_s1d_pr_09_comment_path_sandbox_unverified`: `comment`, PROPOSE_ONLY, APPROVE, `sandbox_active` patched true, records writable → exit 3 with `second_review_sandbox_unverified`, no POST, and one `overseer-g1c-decision` audit event with `sandbox_expected` present. |
+| T-S1d-PR-07 | `test_s1d_pr_07_comment_path_marker_uses_gate_record`: a valid record → posted, and the check marker's `tier`/`vendors` equal `gate.record`'s. |
+| T-S1d-PR-08 | `test_s1d_pr_08_g1c_decision_audited`: one `overseer-g1c-decision` event on accept and one on refuse, with the §4.6 keys. A failing audit writer → the verdict still posts, and `not_verified` names the audit failure. |
+
+### 9.5 Mutation
+
+A scoped mutation run on the changed functions: `read_raise`, `_read_one_raise`, `_record_consistent`, `_scrubbed_git_env`, `pinned_base`, `_mount_readonly`, `_fd_readonly`, `sandbox_active`, `sandbox_expected`, `_read_json_dict` (the `dir_fd` branch), `approval_gate`, and the two `pr_review_cli` gate sites. The bar is the human's S1b Q2 bar, ≥75% per module. Survivors are listed with an equivalence proof or a killing test.
+
+## 10. Post-merge acceptance (AR16) — not a pre-merge task
+
+This can only be observed in a live overseer cycle, after merge. The worker records the outcome in the **S2 TD**, in a section headed "AR16 live check".
+
+1. **Now (unsandboxed overseer).** From the Overseer clone's `audit/log/`, take the first `overseer-g1c-decision` event after the merge. Record `ok`, `reason`, `sandbox_active` (expected `false`) and `records_readonly` (expected `false`). Confirm that G1c accepted at least one approve or `APPROVE` proposal, or refused one with a reason other than `second_review_record_unverifiable`. This shows the move to `raises/` did not break G1c, but **it does not satisfy AR16's sandbox clause.**
+2. **After #1146 applies a sandbox to the overseer.** In the first sandboxed cycle, record an `overseer-g1c-decision` event with `sandbox_active: true` and `records_readonly: true` and `ok: true`. Separately, in a sandboxed session, attempt (a) a Bash write and (b) a Write-tool write under `records/`. Record that both are denied. If (b) is not denied, the `Edit` deny spellings do not match, and this becomes a #1146 blocker.
+
+## 11. Startup-gap recovery and affected sign-offs
+
+- **Should this have been settled before code? Yes.** ADR-2357 AD-9 and TD-S1b AR16/AR25 assumed a sandboxed overseer. That assumption is checkable from `bin/hos-cron` and SANDBOX-POLICY.md. **Action for the worker:** open (or annotate) a `startup-artifact-gap` issue that links #2357, #2428 and #1146.
+- **Affected sign-offs:**
+  - S1a and S1b code sign-offs **stand**. Their code is unchanged in behaviour, apart from the S1d deltas reviewed in this slice.
+  - S1c sign-offs **stand**. It does not touch the raise path or G1c.
+  - The architect's AR25 acceptance ("residual until S1d") and the S1b PR's Human Review Required statement were **inaccurate about the end date** of the residual. They are corrected by the forward pointers in §8, not by re-review. The human ruling on Q1 decides whether S2's sequencing changes.
+  - The S2 TD, if drafted, must re-check its `blocked_by` list against Q1.
+  - **Architect's own sign-off (2026-12-04).** I accepted AR25 ("residual until S1d") on an unverified premise: that the overseer is sandboxed. That acceptance is withdrawn and replaced by §0.1. No code sign-off depended on the sandbox premise, so none is invalidated. The S1b PR's Human Review Required text is corrected by §8's forward pointers.
+
+## 12. File list (13 files, PR limit 15)
+
+| # | File | Change |
+|---|---|---|
+| 1 | `scripts/automation/lib/overseer_second_review.py` | §3, §4.1-4.3, §5.1 |
+| 2 | `scripts/automation/pr_review_cli.py` | §4.4-4.6 |
+| 3 | `bin/lib/osr_phase.py` | §5.2 |
+| 4 | `contract/sandbox-policy.template.json` | §6.1 |
+| 5 | `.claude/agents/overseer.md` | §7. Edited by the top-level session, not by `coder` (CLAUDE.md, #1347) |
+| 6 | `docs/SANDBOX-POLICY.md` | §8 |
+| 7 | `docs/v0.7.0/ADR-2357-overseer-second-review.md` | §8 |
+| 8 | `docs/v0.7.0/TD-2357-S1b-overseer-second-review-wiring.md` | §8 |
+| 9 | `docs/v0.7.0/TD-2357-S1d-g1c-record-write-deny.md` | this document |
+| 10 | `tests/automation/test_overseer_second_review.py` | §9.1 |
+| 11 | `tests/automation/test_osr_phase.py` | §9.2 |
+| 12 | `tests/framework/test_gen_sandbox_config.py` | §9.3 |
+| 13 | `tests/automation/test_pr_review_resolution.py` | §9.4 |
+
+There is one more file than the 12-file aim, because AR30 and the ceiling item add `pr_review_cli.py` and its test file. The S1c test carries are split out (Q4), and the generator is not touched (§6.2). The architect amendments AR-S1d-1 to AR-S1d-10 add no file. Per §0.3, the list is final at 13: nothing further is split out.
+
+## 13. Traceability (#2428 items → sections)
+
+| #2428 item | Sections | Tests |
+|---|---|---|
+| 1. Move G1c's writes out of `records/`/`runs/`; enumerate; readers keep integrity; invalid raise = HIGH; old-location raise | §2, §3.1, §3.2, Q3 | T-S1d-01..07 |
+| 2. `denyWrite` for `records/` and `runs/` in the template and the generated policy; pinning test; redundancy; runner unaffected | §6.1-6.4, Q2, §4.3 | T-SB-01..04, T-S1d-12/13 |
+| 3. Scrubbed git env for `pinned_base`; `_changed_paths` adopts it | §5.1 | T-S1d-09..11 |
+| 4. `LINE_RE.fullmatch` | §5.2 | T-S1d-PH-01..03 |
+| 5. AR16 live check | §10 | — (post-merge) |
+| 6. overseer.md step 4a wording; other docs | §7, §8 | — (prose) |
+| Thread: AR30 | §4.4, §7 items 1, 4 | T-S1d-PR-01..05, 07 |
+| Thread: effective-tier ceiling | §4.5, §7 item 5 | T-S1d-PR-06 |
+| Thread: `_record_consistent`, `read_raise` dir check | §3.4, §3.2 | T-S1d-08, T-S1d-07 |
+| Thread: lens-reviewer residual | §4.3, §7 item 2 | T-S1d-12 |
+| Thread: post-time tier | Q5, §7 item 2 | — (prose) |
+| Thread: S1c carries | Q4 (items 1-3 split), §8 (item 4) | — |
