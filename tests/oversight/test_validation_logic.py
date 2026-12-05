@@ -1220,3 +1220,31 @@ def test_read_regular_text_closes_descriptor_on_success_and_refusal(tmp_path):
         with pytest.raises(OSError):
             validation_logic.read_regular_text(str(tmp_path))  # directory refusal
     assert open_fds() == before
+
+
+def test_read_regular_text_universal_newlines_keeps_u2028(tmp_path):
+    f = tmp_path / "r.md"
+    f.write_bytes("a\r\nb\rc\u2028d\n".encode())
+    assert validation_logic.read_regular_text(str(f)) == "a\nb\nc\u2028d\n"
+
+
+def test_read_regular_text_dir_fd_and_open_dir_nofollow(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f.txt").write_text("hi")
+    fd = validation_logic.open_dir_nofollow(str(tmp_path), ("a",))
+    try:
+        assert validation_logic.read_regular_text("f.txt", dir_fd=fd) == "hi"
+        assert validation_logic.load_ledger("nope.jsonl", dir_fd=fd) == set()
+    finally:
+        os.close(fd)
+
+
+def test_open_dir_nofollow_refuses_symlink_and_file_components(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    (tmp_path / "file").write_text("x")
+    for name in ("link", "file"):
+        with pytest.raises(validation_logic.UnsafeReadError, match=name):
+            validation_logic.open_dir_nofollow(str(tmp_path), (name,))
+    with pytest.raises(FileNotFoundError):
+        validation_logic.open_dir_nofollow(str(tmp_path), ("nope",))

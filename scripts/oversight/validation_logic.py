@@ -444,10 +444,39 @@ class UnsafeReadError(OSError):
     """A governance file is not a plain, bounded, regular file (#2502)."""
 
 
-def read_regular_text(path: str, max_bytes: int = MAX_READ_BYTES) -> str:
+def open_dir_nofollow(root: str, components: Collection[str]) -> int:
+    """Open `root`, then each of `components` in turn, as a directory fd with
+    O_NOFOLLOW relative to its parent fd, and return the final fd (the caller
+    closes it). A symlinked or non-directory component raises UnsafeReadError
+    naming that component (CWE-59/CWE-367: every check is atomic with its open, and
+    reads through the returned fd cannot be redirected by a later swap). A missing
+    component raises FileNotFoundError; any other failure raises OSError. `root`
+    itself is the caller's trusted anchor and is opened normally (#2502)."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    fd = os.open(root, flags)
+    try:
+        for name in components:
+            try:
+                child = os.open(name, flags | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise UnsafeReadError(f"{name}: not a plain directory (symlink?)") from None
+                raise
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_regular_text(
+    path: str, max_bytes: int = MAX_READ_BYTES, *, dir_fd: int | None = None
+) -> str:
     """Read a UTF-8 text file that must be a regular file no larger than
     `max_bytes` (#2502, CWE-59/CWE-400). The single safe-read for report and
-    ledger inputs.
+    ledger inputs. Returns universal-newline text (\\r\\n and \\r become \\n,
+    as text-mode open() did); U+2028 and other separators are left alone.
 
     Opens O_NOFOLLOW (a symlinked final component raises ELOOP) and O_NONBLOCK (a
     FIFO with no writer cannot hang open), then fstat's the descriptor and
@@ -455,8 +484,10 @@ def read_regular_text(path: str, max_bytes: int = MAX_READ_BYTES) -> str:
     Anything over the cap is refused, not truncated. A missing file raises
     FileNotFoundError; every other failure raises OSError (UnsafeReadError for
     non-regular/oversize) or UnicodeDecodeError. Error text never carries file
-    contents. Symlinked parent directories are the caller's concern."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    contents. With `dir_fd`, `path` is resolved relative to that held directory fd
+    (see `open_dir_nofollow`); without it, symlinked parent directories are the
+    caller's concern."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
     try:
         st = os.fstat(fd)
         if stat.S_ISDIR(st.st_mode):
@@ -475,14 +506,16 @@ def read_regular_text(path: str, max_bytes: int = MAX_READ_BYTES) -> str:
             chunks.append(chunk)
     finally:
         os.close(fd)
-    return b"".join(chunks).decode("utf-8")
+    text = b"".join(chunks).decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def load_ledger(ledger_path: str) -> set[str]:
+def load_ledger(ledger_path: str, *, dir_fd: int | None = None) -> set[str]:
     """Read a JSONL ledger and return the set of SILENCING fingerprints. Tolerates
     a missing file (empty set) and malformed lines (skipped). (Spec R1.) Every
     other read failure (symlink, FIFO, directory, oversize, any OSError) raises,
-    so callers fail closed (#2502; see `read_regular_text`).
+    so callers fail closed (#2502; see `read_regular_text`). With `dir_fd`,
+    `ledger_path` is a name relative to that held directory fd.
 
     Only entries with a RESOLVING disposition (`fixed`/`filed:#N`) and a non-
     degenerate fingerprint contribute a silencing key: a `noise`/`residual` or
@@ -490,12 +523,12 @@ def load_ledger(ledger_path: str) -> set[str]:
     silence a later, materially different blocking finding (#983)."""
     seen: set[str] = set()
     try:
-        text = read_regular_text(ledger_path)
+        text = read_regular_text(ledger_path, dir_fd=dir_fd)
     except FileNotFoundError:
         return seen
-    # Universal newlines (\r\n, \r, \n), as the old text-mode iteration did; not
-    # str.splitlines(), which also splits on U+2028 and other separators.
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    # read_regular_text already gave universal newlines; split("\n"), not
+    # splitlines(), so U+2028 and other separators do not split a line.
+    for line in text.split("\n"):
         line = line.strip()
         if not line:
             continue

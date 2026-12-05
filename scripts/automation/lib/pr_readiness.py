@@ -60,8 +60,10 @@ Exit 0 = PASS, 1 = FAIL, 2 = operational error (bad arguments/environment).
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -533,24 +535,55 @@ _SECOND_REVIEW_PASSING = frozenset({"approve"})
 def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str) -> CheckResult:
     if not _tier_gte(risk_tier, "MEDIUM"):
         return CheckResult("REQ-W-08", True, f"tier {risk_tier} below MEDIUM — not required")
-    review_dir = repo_root / ".claudetmp" / "second-review"
-    # CWE-59 (#2502): the open() below only refuses a symlinked final component, so a
-    # symlinked review directory is refused here. Names only, never contents.
-    if review_dir.is_symlink():
+    try:
+        srl = _load_oversight_module("second_review_logic.py")
+    except Exception as exc:
         return CheckResult(
             "REQ-W-08",
             False,
-            "second-review directory is a symlink — refusing to follow it, failing closed",
+            f"cannot load second_review_logic ({type(exc).__name__}) — failing closed",
         )
-    # fullmatch over iterdir, not glob: `step1657` must not match `step1657-r4-…`,
+    # validation_logic is loaded explicitly, before any read, so a module-load failure
+    # (ImportError, SyntaxError, a missing file) is never reported as a report that is
+    # unreadable (#2502).
+    try:
+        vl = srl._load_validation_logic()
+    except Exception as exc:
+        return CheckResult(
+            "REQ-W-08",
+            False,
+            f"cannot load validation_logic ({type(exc).__name__}) — failing closed",
+        )
+    # CWE-59/CWE-367 (#2502): walk .claudetmp/second-review with O_NOFOLLOW on every
+    # component and hold the final directory fd; the listing, report and ledger are all
+    # read through it, so a later swap of the directory cannot redirect them. Error text
+    # names components and files only, never contents.
+    try:
+        dir_fd = vl.open_dir_nofollow(str(repo_root), (".claudetmp", "second-review"))
+    except FileNotFoundError:
+        return CheckResult(
+            "REQ-W-08", False, f"no second-review file matching {_second_review_pattern(step)}"
+        )
+    except OSError as exc:
+        detail = (
+            str(exc)
+            if isinstance(exc, vl.UnsafeReadError)
+            else f"unreadable ({type(exc).__name__})"
+        )
+        return CheckResult("REQ-W-08", False, f"second-review directory {detail} — failing closed")
+    try:
+        return _second_review_verdict(srl, dir_fd, step)
+    finally:
+        os.close(dir_fd)
+
+
+def _second_review_verdict(srl, dir_fd: int, step: Union[str, int]) -> CheckResult:
+    """REQ-W-08 body, reading only through the held `dir_fd` (see _check_second_review)."""
+    # fullmatch over a listing, not glob: `step1657` must not match `step1657-r4-…`,
     # and a step id with glob metacharacters must not widen the match (#2084).
     name_re = re.compile(rf"step{re.escape(str(step))}-\d{{8}}T\d{{6}}Z?\.md")
     try:
-        matches = (
-            sorted(p for p in review_dir.iterdir() if name_re.fullmatch(p.name))
-            if review_dir.is_dir()
-            else []
-        )
+        matches = sorted(n for n in os.listdir(dir_fd) if name_re.fullmatch(n))
     except OSError as exc:
         return CheckResult(
             "REQ-W-08",
@@ -562,47 +595,35 @@ def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str)
             "REQ-W-08", False, f"no second-review file matching {_second_review_pattern(step)}"
         )
     latest = matches[-1]
-    try:
-        srl = _load_oversight_module("second_review_logic.py")
-    except Exception as exc:
-        return CheckResult(
-            "REQ-W-08",
-            False,
-            f"cannot load second_review_logic ({type(exc).__name__}) — failing closed",
-        )
     ledger_name = f"step{step}-ledger.jsonl"
-    for linked in (latest, review_dir / ledger_name):
-        if linked.is_symlink():
+    # Safe-read: refuses a symlink, FIFO or other non-regular file and anything over the
+    # size cap. UnicodeDecodeError is not an OSError, so it is named here too (that is
+    # why this is not _read_text).
+    try:
+        text = srl.read_report_text(latest, dir_fd=dir_fd)
+    except (OSError, UnicodeDecodeError) as exc:
+        if getattr(exc, "errno", None) == errno.ELOOP:
             return CheckResult(
                 "REQ-W-08",
                 False,
-                f"{linked.name} is a symlink — refusing to follow it, failing closed",
+                f"{latest} is a symlink — refusing to follow it, failing closed",
             )
-    # Safe-read (#2502): refuses a symlink, FIFO or other non-regular file and
-    # anything over the size cap. UnicodeDecodeError is not an OSError, so it is
-    # named here too (that is why this is not _read_text).
-    try:
-        text = srl.read_report_text(str(latest))
-    except (OSError, UnicodeDecodeError) as exc:
         return CheckResult(
-            "REQ-W-08", False, f"{latest.name} unreadable ({type(exc).__name__}) — failing closed"
+            "REQ-W-08", False, f"{latest} unreadable ({type(exc).__name__}) — failing closed"
         )
+    try:
+        resolved = srl.load_resolved(ledger_name, dir_fd=dir_fd)
     except Exception as exc:
-        # read_report_text lazily loads validation_logic.py; a broken sibling module
-        # (ImportError, SyntaxError, ...) must fail closed, not escape (#2502).
+        if getattr(exc, "errno", None) == errno.ELOOP:
+            return CheckResult(
+                "REQ-W-08",
+                False,
+                f"{ledger_name} is a symlink — refusing to follow it, failing closed",
+            )
         return CheckResult(
             "REQ-W-08",
             False,
-            f"cannot load validation_logic ({type(exc).__name__}) — failing closed",
-        )
-    try:
-        resolved = srl.load_resolved(str(review_dir / ledger_name))
-    except Exception as exc:
-        return CheckResult(
-            "REQ-W-08",
-            False,
-            f"{latest.name}: ledger {ledger_name} unreadable ({type(exc).__name__}) "
-            "— failing closed",
+            f"{latest}: ledger {ledger_name} unreadable ({type(exc).__name__}) " "— failing closed",
         )
     try:
         res = srl.effective_verdict(text, resolved)
@@ -613,7 +634,7 @@ def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str)
         return CheckResult(
             "REQ-W-08",
             False,
-            f"{latest.name}: effective_verdict returned no verdict "
+            f"{latest}: effective_verdict returned no verdict "
             f"({malformed or 'malformed'}) — failing closed",
         )
     verdict = res["verdict"]
@@ -626,14 +647,14 @@ def _check_second_review(repo_root: Path, step: Union[str, int], risk_tier: str)
         return CheckResult(
             "REQ-W-08",
             False,
-            f"{latest.name} header={header!r} effective={verdict} reason={reason} "
+            f"{latest} header={header!r} effective={verdict} reason={reason} "
             f"new_blocking=[{_render_new_blocking(res.get('new_blocking'))}] "
             "— not an approving verdict",
         )
     return CheckResult(
         "REQ-W-08",
         True,
-        f"{latest.name} header={header!r} effective=approve reason={reason} "
+        f"{latest} header={header!r} effective=approve reason={reason} "
         f"dispositioned={len(res.get('dispositioned') or [])} "
         f"nonblocking={res.get('nonblocking_count')} resolved={len(resolved)}",
     )
@@ -795,9 +816,9 @@ def _check_evaluator_verdict(repo_root: Path, step: Union[str, int]) -> CheckRes
         return CheckResult(
             "REQ-W-13",
             False,
-            f"{latest.name} recommendation={verdict!r} — not PROCEED/CONDITIONAL_PROCEED",
+            f"{latest} recommendation={verdict!r} — not PROCEED/CONDITIONAL_PROCEED",
         )
-    return CheckResult("REQ-W-13", True, f"{latest.name} recommendation={verdict}")
+    return CheckResult("REQ-W-13", True, f"{latest} recommendation={verdict}")
 
 
 def _check_handoff_artifacts(repo_root: Path, step: Union[str, int]) -> CheckResult:

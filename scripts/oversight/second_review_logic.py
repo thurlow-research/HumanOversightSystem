@@ -690,19 +690,20 @@ def effective_verdict(
         return _ev_result("error", header, f"recompute-failed:{type(exc).__name__}")
 
 
-def read_report_text(path: str) -> str:
+def read_report_text(path: str, *, dir_fd: int | None = None) -> str:
     """A second-review report read through the shared safe-read (regular file,
     no symlink, size-capped; #2502). Raises OSError/UnicodeDecodeError on any
     failure, including a missing file — the caller fails closed."""
-    return _load_validation_logic().read_regular_text(path)
+    return _load_validation_logic().read_regular_text(path, dir_fd=dir_fd)
 
 
-def load_resolved(ledger_path: str) -> frozenset[str]:
+def load_resolved(ledger_path: str, *, dir_fd: int | None = None) -> frozenset[str]:
     """The step ledger as a frozenset of resolving fingerprints — the single
     ledger-to-set entry point for `effective_verdict` callers. Does file I/O, so
     it is deliberately outside `effective_verdict`. A missing file is the empty
-    set; every other failure raises (the caller fails closed)."""
-    return frozenset(_load_validation_logic().load_ledger(ledger_path))
+    set; every other failure raises (the caller fails closed). With `dir_fd`,
+    `ledger_path` is a name relative to that held directory fd."""
+    return frozenset(_load_validation_logic().load_ledger(ledger_path, dir_fd=dir_fd))
 
 
 # --------------------------------------------------------------------------- #
