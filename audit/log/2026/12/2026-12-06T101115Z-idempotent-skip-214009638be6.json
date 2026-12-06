@@ -1,0 +1,1 @@
+{"decision":"HUMAN_REQUIRED","event":"idempotent-skip","head_sha":"9231e9109986bd59173bfc9476f69ebd0fb51881","pr":2562,"reason":"1215: verdict review 6209960457 (09:57Z) already covers this head; no non-App activity since; awaiting human Merge press","tier":"HIGH","timestamp":"2026-12-06T10:11:15Z"}
