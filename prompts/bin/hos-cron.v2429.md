@@ -80,3 +80,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Self-flag per AGENTS.md (RISK / CONFIDENCE / BLAST RADIUS) in your final reply, and list every
 call site converted with its new line number.
 ```
+
+## Revision: overseer bounce (absent-module fallthrough)
+
+Finding: appending the repo root to sys.path still let an untracked root file satisfy an import of a
+module ABSENT on the host (subprocess.py does `try: import msvcrt except ModuleNotFoundError`; a planted
+msvcrt.py would run with the role's App token). Instruction given: replace `sys.path.append(root)` with a
+meta-path finder at the END of sys.meta_path that resolves from the repo root only when `path is None`
+and the name equals the run module's top-level package (`mod.partition(".")[0]`), delegating to
+`importlib.machinery.PathFinder.find_spec(name, [root])`; root never on sys.path; Python 3.10 compatible.
+Tests added: planted msvcrt.py via subprocess, generic absent module, root not on sys.path, submodules
+still resolve. Untracked files inside the `scripts/` package remain out of scope (#2429 item 2).

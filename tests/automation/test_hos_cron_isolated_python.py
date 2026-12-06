@@ -228,14 +228,62 @@ class TestIsolatedModuleRunner:
     def test_residual_untracked_toplevel_module_resolves_for_unshadowed_names(self, planted):
         """Known residual, closed by #2429 item 2 (untracked *.py in the trusted-checkout check).
 
-        The repo root is appended AFTER the stdlib, so a planted top-level module can only
-        win for a name nothing earlier provides (a repo-internal import such as `scripts`
-        or `bootstrap`). It cannot shadow the stdlib or site-packages.
+        The repo root is not on sys.path; a finder resolves only the run module's own
+        top-level name from it, so a planted top-level module can win only as that run
+        package itself (here the module being run). It cannot shadow anything else.
         """
         root, cwd, _ = planted
         (root / "plantedmod.py").write_text("print('planted-ran')\n")
         r = _run("_HOS_PYMOD", root, cwd, "plantedmod")
         assert "planted-ran" in r.stdout
+
+
+def _plant_sentinel(path: Path, marker: Path) -> None:
+    path.write_text(f"open({str(marker)!r}, 'w').write('x')\nprint('planted-ran')\n")
+
+
+class TestAbsentModuleFallthrough:
+    """CWE-427: an untracked root file must not satisfy an import absent on the host."""
+
+    def test_msvcrt_planted_in_root_is_not_run_via_subprocess(self, planted):
+        root, cwd, marker = planted
+        _plant_sentinel(root / "msvcrt.py", marker)
+        (root / "pkg" / "usesub.py").write_text(
+            "import subprocess\nprint('subprocess-ok')\n"
+        )
+        r = _run("_HOS_PYMOD", root, cwd, "pkg.usesub")
+        assert r.returncode == 0, r.stderr
+        assert "subprocess-ok" in r.stdout
+        assert "planted-ran" not in r.stdout
+        assert not marker.exists(), "planted msvcrt.py ran with the process's credentials"
+
+    def test_generic_absent_module_stays_absent(self, planted):
+        root, cwd, marker = planted
+        _plant_sentinel(root / "hos_absent_xyz.py", marker)
+        (root / "pkg" / "absent.py").write_text(
+            "try:\n    import hos_absent_xyz\nexcept ModuleNotFoundError:\n    print('ok')\n"
+        )
+        r = _run("_HOS_PYMOD", root, cwd, "pkg.absent")
+        assert r.returncode == 0, r.stderr
+        assert "ok" in r.stdout and "planted-ran" not in r.stdout
+        assert not marker.exists()
+
+    def test_repo_root_is_not_on_sys_path(self, planted):
+        root, cwd, _ = planted
+        (root / "pkg" / "paths.py").write_text(
+            f"import sys\nprint('onpath=' + str(any(p == {str(root)!r} for p in sys.path)))\n"
+        )
+        r = _run("_HOS_PYMOD", root, cwd, "pkg.paths")
+        assert "onpath=False" in r.stdout, r.stdout + r.stderr
+
+    def test_run_package_submodules_still_resolve_from_root(self, planted):
+        root, cwd, _ = planted
+        (root / "pkg" / "helper.py").write_text("VALUE = 41\n")
+        (root / "pkg" / "sub.py").write_text(
+            "from pkg.helper import VALUE\nprint('v=%d' % (VALUE + 1))\n"
+        )
+        r = _run("_HOS_PYMOD", root, cwd, "pkg.sub")
+        assert "v=42" in r.stdout, r.stdout + r.stderr
 
 
 def _audit_function() -> str:
