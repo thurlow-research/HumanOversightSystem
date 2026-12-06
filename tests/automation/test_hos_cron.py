@@ -49,6 +49,32 @@ REFUSED = "mcp_policy_preinstall_refused"
 CANNOT_CHECK = "mcp_policy_preinstall_cannot_check"
 
 
+def _strip_pymod_prefix(argv_line: str) -> str:
+    """Drop bin/hos-cron's isolated module-runner argv (#2429) from a logged `timeout` argv.
+
+    Logged form: `<timeout args> python3 -I [-u] -c <program> <repo root> <module> <args...>`;
+    returns `<timeout args> <module> <args...>`. The repo root may contain spaces, so the
+    module (always `scripts.*`) anchors the split rather than a single `\\S+` token.
+    """
+    m = re.match(
+        r"(.*?) python3 -I (?:-u )?-c import .*?run_name=\"__main__\", alter_sys=True\) .*? (scripts\.\S.*)$",
+        argv_line,
+    )
+    assert m, argv_line
+    return f"{m.group(1)} {m.group(2)}"
+
+
+def test_strip_pymod_prefix_handles_repo_root_with_spaces():
+    line = (
+        "--kill-after=30 3300 python3 -I -u -c import importlib.machinery as m, runpy, sys; root, mod = sys.argv[1:3]; "
+        'runpy.run_module(mod, run_name="__main__", alter_sys=True) '
+        "/home/a b/My Repo scripts.automation.readopt reap-landed --grace-secs 5"
+    )
+    assert _strip_pymod_prefix(line) == (
+        "--kill-after=30 3300 scripts.automation.readopt reap-landed --grace-secs 5"
+    )
+
+
 def reason_line(reason: str) -> str:
     return REASON_PREFIX + reason
 
@@ -5321,12 +5347,16 @@ class TestWorkerBranchReap:
         )
         r = self._run(cron)
         assert r.returncode == 0, r.stdout + r.stderr
-        calls = [ln for ln in log.read_text().splitlines() if "scripts.automation.readopt" in ln]
+        calls = [
+            _strip_pymod_prefix(ln)
+            for ln in log.read_text().splitlines()
+            if "scripts.automation.readopt" in ln
+        ]
         assert calls == [
-            "--kill-after=10 120 python3 -u -m scripts.automation.readopt reap-landed --grace-secs 300",
-            "--kill-after=10 300 python3 -u -m scripts.automation.readopt reap-orphans --max-deletions 25",
+            "--kill-after=10 120 scripts.automation.readopt reap-landed --grace-secs 300",
+            "--kill-after=10 300 scripts.automation.readopt reap-orphans --max-deletions 25",
             # #2288 S4: the read-only count is bounded at 90s.
-            "--kill-after=10 90 python3 -u -m scripts.automation.readopt branch-counts --role worker --threshold 5",
+            "--kill-after=10 90 scripts.automation.readopt branch-counts --role worker --threshold 5",
         ]
 
     def test_w18_remote_skipped_field_must_be_exactly_1(self, cron):
@@ -7854,9 +7884,8 @@ class TestOverseerSecondReviewPhase:
         r = self.cycle(osr, prs="101")
         assert r.returncode == 0, r.stdout + r.stderr
         runner = [ln for ln in shim_log.read_text().splitlines() if "overseer_second_review" in ln]
-        assert runner == [
-            "--kill-after=30 3000 python3 -m scripts.automation.lib.overseer_second_review "
-            "run --pr 101"
+        assert [_strip_pymod_prefix(ln) for ln in runner] == [
+            "--kill-after=30 3000 scripts.automation.lib.overseer_second_review run --pr 101"
         ]
         assert self.block()[1] == _osr_line(
             101,
@@ -8101,7 +8130,7 @@ class TestOverseerSecondReviewPhase:
         assert r.returncode == 0, r.stdout + r.stderr
         assert "clamped to 3300s by the lock ceiling" in r.stderr
         runner = [ln for ln in shim_log.read_text().splitlines() if "overseer_second_review" in ln]
-        assert runner and runner[0].startswith("--kill-after=30 3300 python3 -m ")
+        assert runner and _strip_pymod_prefix(runner[0]).startswith("--kill-after=30 3300 ")
 
     def test_t_cr_14b_an_unusable_vendor_timeout_is_a_config_error_hold(self, osr):
         self.approve_all(osr)
