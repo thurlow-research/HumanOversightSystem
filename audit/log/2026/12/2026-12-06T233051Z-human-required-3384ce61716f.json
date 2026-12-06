@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","event":"human-required","head_sha":"990f2920db197c345cee984203c306e9f7358138","pr":2568,"reason":"OSR request_changes sr-agy-verdict (verified #1710 mischaracterised in instruction-architecture-split.md); route LEGACY non-worker-pr; comment verdict REQUEST CHANGES; human approval predates OSR","review_id":6213889430,"tier":"HIGH"}
