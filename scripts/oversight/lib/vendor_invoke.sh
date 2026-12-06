@@ -84,7 +84,7 @@
 #      tr_TR locale cannot mis-fold `i`), SCRUB when the name
 #        - contains TOKEN, SECRET, PASSWORD, PASSWD or PEM; or
 #        - starts with ANTHROPIC_, GITHUB_ or GH_; or
-#        - ends with _KEY, _API_KEY or _CREDENTIALS;
+#        - ends with _KEY (which covers _API_KEY) or _CREDENTIALS;
 #      everything else (PATH, HOME, TMPDIR, XDG_*, LANG/LC_*, vendor config, and
 #      non-matching odd names such as `weird.name`) is KEPT.
 # The core set (GH_TOKEN, GITHUB_TOKEN, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN,
@@ -318,7 +318,7 @@ _vendor_invoke_matches_pattern() {
     shopt -q nocasematch && had_nocase=1
     shopt -s nocasematch
     case "$1" in
-        *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*PEM*|ANTHROPIC_*|GITHUB_*|GH_*|*_KEY|*_API_KEY|*_CREDENTIALS)
+        *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*PEM*|ANTHROPIC_*|GITHUB_*|GH_*|*_KEY|*_CREDENTIALS)
             rc=0 ;;
     esac
     if [[ "$had_nocase" -eq 1 ]]; then shopt -s nocasematch; else shopt -u nocasematch; fi

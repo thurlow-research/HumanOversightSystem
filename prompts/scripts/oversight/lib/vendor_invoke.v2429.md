@@ -41,7 +41,7 @@ FIX:
    - contains SECRET, PASSWORD, PASSWD, or PEM (HOS_WORKER_PEM, HOS_OVERSEER_PEM, HOS_HUMAN_PEM,
      PEM_PATH, ...);
    - starts with ANTHROPIC_ or GITHUB_ or GH_;
-   - ends with _KEY, _API_KEY, or _CREDENTIALS, EXCEPT this exact vendor-auth allowlist, which agy
+   - ends with _KEY (which covers _API_KEY) or _CREDENTIALS, EXCEPT this exact vendor-auth allowlist, which agy
      and codex may legitimately use to authenticate themselves and which must pass through:
      OPENAI_API_KEY, CODEX_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, GOOGLE_APPLICATION_CREDENTIALS.
    Keep the policy in ONE place: a single function, e.g. `_vendor_invoke_scrub_names`, that prints
