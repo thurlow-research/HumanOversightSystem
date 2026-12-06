@@ -47,7 +47,8 @@ class TestTheCollapse:
 
     def test_hos_cron_invokes_the_entry_point(self):
         text = HOS_CRON.read_text()
-        assert "python3 -m scripts.framework.select_work_candidates" in text
+        # #2429: bin/hos-cron runs the module through its isolated runner, not `python3 -m`.
+        assert '"${_HOS_PYMOD[@]}" scripts.framework.select_work_candidates' in text
 
     def test_hos_cron_has_no_inline_jq_selection(self):
         text = HOS_CRON.read_text()
@@ -355,7 +356,7 @@ class TestFR8SelectionPathsAgree:
         assert m, "no invocation found in worker-cron-prompt.md"
         prompt_flags = set(re.findall(r"--[a-zA-Z][a-zA-Z0-9-]*", m.group(0)))
 
-        cron_start = cron_text.index("python3 -m scripts.framework.select_work_candidates")
+        cron_start = cron_text.index('"${_HOS_PYMOD[@]}" scripts.framework.select_work_candidates')
         # bin/hos-cron's invocation spans backslash line continuations with
         # shell variables — join continued physical lines, then bound the
         # argument list to the first ")" (the subshell's own closing paren),
