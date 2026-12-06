@@ -396,3 +396,49 @@ class TestRunnerFlavours:
     )
     def test_call_site_guard_accepts_runner_use(self, text):
         assert not _module_invocations(text + "\n")
+
+
+class TestFinderScope:
+    """The meta-path finder resolves exactly the run package, from the root only, last."""
+
+    def test_finder_is_consulted_after_stdlib_so_it_cannot_shadow_it(self, planted, tmp_path):
+        """Run package named like a stdlib package: stdlib must win (finder is appended)."""
+        root, cwd, marker = planted
+        shadow = root / "json"
+        shadow.mkdir()
+        (shadow / "__init__.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+        (shadow / "tool.py").write_text("print('planted-tool')\n")
+        script = f'{_prefix_script()}\n"${{_HOS_PYMOD[@]}}" json.tool'
+        r = subprocess.run(
+            ["bash", "-c", script],
+            cwd=cwd,
+            env={"PATH": os.environ["PATH"], "REPO_ROOT": str(root)},
+            input="{}",
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert not marker.exists(), "root-planted json package beat the stdlib one"
+        assert "planted-tool" not in r.stdout
+        assert r.returncode == 0, r.stderr  # the real json.tool ran on the stdin
+
+    def test_only_the_exact_toplevel_name_resolves_not_a_prefix_match(self, planted):
+        root, cwd, marker = planted
+        _plant_sentinel(root / "pkgextra.py", marker)
+        (root / "pkg" / "imp.py").write_text(
+            "try:\n    import pkgextra\nexcept ModuleNotFoundError:\n    print('absent-ok')\n"
+        )
+        r = _run("_HOS_PYMOD", root, cwd, "pkg.imp")
+        assert "absent-ok" in r.stdout, r.stdout + r.stderr
+        assert not marker.exists(), "a name merely starting with the run package resolved"
+
+    def test_cwd_is_not_a_fallback_search_location_for_the_run_package(self, planted):
+        """The finder searches [root] only: a package present only in the cwd must not run."""
+        root, cwd, marker = planted
+        ghost = cwd / "ghostpkg"
+        ghost.mkdir()
+        (ghost / "__init__.py").write_text("")
+        (ghost / "tool.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+        r = _run("_HOS_PYMOD", root, cwd, "ghostpkg.tool")
+        assert r.returncode != 0
+        assert not marker.exists(), "cwd-only package was run (finder path widened beyond root)"
