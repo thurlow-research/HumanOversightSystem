@@ -53,14 +53,26 @@ def _strip_pymod_prefix(argv_line: str) -> str:
     """Drop bin/hos-cron's isolated module-runner argv (#2429) from a logged `timeout` argv.
 
     Logged form: `<timeout args> python3 -I [-u] -c <program> <repo root> <module> <args...>`;
-    returns `<timeout args> <module> <args...>`.
+    returns `<timeout args> <module> <args...>`. The repo root may contain spaces, so the
+    module (always `scripts.*`) anchors the split rather than a single `\\S+` token.
     """
     m = re.match(
-        r"(.*?) python3 -I (?:-u )?-c import runpy.*?run_name=\"__main__\", alter_sys=True\) \S+ (.*)$",
+        r"(.*?) python3 -I (?:-u )?-c import runpy.*?run_name=\"__main__\", alter_sys=True\) .*? (scripts\.\S.*)$",
         argv_line,
     )
     assert m, argv_line
     return f"{m.group(1)} {m.group(2)}"
+
+
+def test_strip_pymod_prefix_handles_repo_root_with_spaces():
+    line = (
+        "--kill-after=30 3300 python3 -I -u -c import runpy, sys; root = sys.argv.pop(1); "
+        'runpy.run_module(mod, run_name="__main__", alter_sys=True) '
+        "/home/a b/My Repo scripts.automation.readopt reap-landed --grace-secs 5"
+    )
+    assert _strip_pymod_prefix(line) == (
+        "--kill-after=30 3300 scripts.automation.readopt reap-landed --grace-secs 5"
+    )
 
 
 def reason_line(reason: str) -> str:
