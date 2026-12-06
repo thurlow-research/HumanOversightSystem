@@ -57,7 +57,7 @@ def _strip_pymod_prefix(argv_line: str) -> str:
     module (always `scripts.*`) anchors the split rather than a single `\\S+` token.
     """
     m = re.match(
-        r"(.*?) python3 -I (?:-u )?-c import runpy.*?run_name=\"__main__\", alter_sys=True\) .*? (scripts\.\S.*)$",
+        r"(.*?) python3 -I (?:-u )?-c import .*?run_name=\"__main__\", alter_sys=True\) .*? (scripts\.\S.*)$",
         argv_line,
     )
     assert m, argv_line
@@ -66,7 +66,7 @@ def _strip_pymod_prefix(argv_line: str) -> str:
 
 def test_strip_pymod_prefix_handles_repo_root_with_spaces():
     line = (
-        "--kill-after=30 3300 python3 -I -u -c import runpy, sys; root = sys.argv.pop(1); "
+        "--kill-after=30 3300 python3 -I -u -c import importlib.machinery as m, runpy, sys; root, mod = sys.argv[1:3]; "
         'runpy.run_module(mod, run_name="__main__", alter_sys=True) '
         "/home/a b/My Repo scripts.automation.readopt reap-landed --grace-secs 5"
     )
