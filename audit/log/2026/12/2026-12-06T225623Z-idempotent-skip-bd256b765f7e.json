@@ -1,0 +1,1 @@
+{"event":"idempotent-skip","head_sha":"9397f8963694ad6857c242f3ddcbd5786daf6e65","pr":2566,"reason":"same head already reviewed (review 6213455637, HUMAN_REQUIRED OTHER); human-proxy handback to worker 22:26Z (needs-human->needs-ai, shellcheck SC2221/2222 fix) is open; no re-route, no re-label, nothing posted","timestamp":"2026-12-06T22:56:23Z"}
