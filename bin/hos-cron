@@ -273,7 +273,7 @@ _HOS_CACHE_DIR="$_HOS_DIR/validation-cache"
 # automatically without needing a manual --clear.
 _SUSPEND_FILE="$_HOS_DIR/suspend/$PROJECT"
 if [[ -f "$_SUSPEND_FILE" ]]; then
-  _until=$(python3 -c "
+  _until=$(python3 -I -c "
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -389,6 +389,20 @@ fi
 # boot_id BEFORE pid (#1666): a lock with a pid always already has its boot_id.
 [[ -z "$_cur_boot_id" ]] || echo "$_cur_boot_id" > "$_LOCK_DIR/boot_id"
 echo "$$" > "$_LOCK_DIR/pid"
+# ── Isolated module runner (#2429 S1, CWE-427) ────────────────────────────────
+# bin/hos-cron runs Python UNSANDBOXED while holding the role's App token, and a
+# sandboxed model session can write untracked files anywhere in the clone. `python3 -m`
+# and `python3 -c` put the cwd (the clone root) first on sys.path, so a planted
+# json.py / tempfile.py would run with the token next cycle. Every module call goes
+# through these argv prefixes instead: -I (isolated: no cwd/script dir on sys.path,
+# PYTHON* env ignored, no user site) and the repo root appended AFTER the stdlib and
+# site-packages. Usage: `[timeout N] "${_HOS_PYMOD[@]}" <module> <args...>`;
+# `_HOS_PYMOD_U` is the same with -u (unbuffered). Not PYTHONPATH (it sits ahead of the
+# stdlib) and not -P (Python 3.11+; our floor is 3.10).
+_HOS_PYMOD_PROG='import runpy, sys; root = sys.argv.pop(1); mod = sys.argv.pop(1); sys.path.append(root); runpy.run_module(mod, run_name="__main__", alter_sys=True)'
+_HOS_PYMOD=(python3 -I -c "$_HOS_PYMOD_PROG" "$REPO_ROOT")
+_HOS_PYMOD_U=(python3 -I -u -c "$_HOS_PYMOD_PROG" "$REPO_ROOT")
+
 # #2157: the worker's hos-in-progress label is cleared at cycle end however the
 # cycle ends (SIGKILL aside — the next cycle's start-clear covers that). Armed only
 # once the cycle has authenticated, so early exits never touch GitHub. Best-effort,
@@ -404,7 +418,7 @@ _hos_inprogress_clear() {
   if command -v timeout &>/dev/null; then _tb="timeout"
   elif command -v gtimeout &>/dev/null; then _tb="gtimeout"; fi
   local _out
-  _out="$(cd "$REPO_ROOT" && ${_tb:+"$_tb" 60} python3 -m scripts.automation.in_progress clear 2>&1)" || true
+  _out="$(cd "$REPO_ROOT" && ${_tb:+"$_tb" 60} "${_HOS_PYMOD[@]}" scripts.automation.in_progress clear 2>&1)" || true
   [[ -n "$_out" ]] && echo "$LOG_PREFIX $_out"
   return 0
 }
@@ -448,7 +462,7 @@ fi
 # ── Audit helper ──────────────────────────────────────────────────────────────
 _audit() {
   local event="$1"; shift
-  (cd "$REPO_ROOT" && python3 -m scripts.automation.lib.cycle_log "$event" "$@") 2>/dev/null || true
+  (cd "$REPO_ROOT" && "${_HOS_PYMOD[@]}" scripts.automation.lib.cycle_log "$event" "$@") 2>/dev/null || true
 }
 
 # ── Role model (#2359) — resolved early so a bad role file fails fast ─────────
@@ -1049,7 +1063,7 @@ _WAKEUP_ACTIVE=""
 if [[ -f "$_WAKEUP_FILE" ]]; then
   _WAKEUP_ACTIVE="$_WAKEUP_FILE"
 elif [[ -f "$_WAKEUP_FILE_LEGACY" ]]; then
-  _legacy_project=$(python3 -c "
+  _legacy_project=$(python3 -I -c "
 import json, sys
 try:
     print(json.load(open(sys.argv[1])).get('project', ''))
@@ -1063,7 +1077,7 @@ except Exception:
   fi
 fi
 if [[ -n "$_WAKEUP_ACTIVE" ]]; then
-  _wakeup_reason=$(python3 -c "
+  _wakeup_reason=$(python3 -I -c "
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -1396,11 +1410,11 @@ if [[ "$ROLE" == "worker" && -n "$_REPO_SLUG" ]]; then
         _pr_failed_nums="${_pr_failed_nums:+${_pr_failed_nums},}${_pr_num}"
         continue
       fi
-      _pr_ms=$(printf '%s' "$_pr_detail" | python3 -c \
+      _pr_ms=$(printf '%s' "$_pr_detail" | python3 -I -c \
         "import json,sys; print(json.load(sys.stdin).get('ms','unknown'))" 2>/dev/null || echo "unknown")
-      _pr_draft=$(printf '%s' "$_pr_detail" | python3 -c \
+      _pr_draft=$(printf '%s' "$_pr_detail" | python3 -I -c \
         "import json,sys; print(json.load(sys.stdin).get('d', False))" 2>/dev/null || echo "False")
-      _pr_labels=$(printf '%s' "$_pr_detail" | python3 -c \
+      _pr_labels=$(printf '%s' "$_pr_detail" | python3 -I -c \
         "import json,sys; print(' '.join(json.load(sys.stdin).get('labels', [])))" 2>/dev/null || echo "")
       # #2351: an abandoned draft is not in-flight work. A draft carrying
       # neither actor label (`needs-ai` = worker act, `needs-human` = human
@@ -1526,7 +1540,7 @@ if [[ "$ROLE" == "worker" && -n "$_REPO_SLUG" ]]; then
     # substitution used as a plain assignment's RHS as the assignment's own
     # exit status, and `-e` checks it) — which would make every exit-2 and
     # exit-3 gate run kill the whole cycle before the `case` below ever runs.
-    _GATE_CANDIDATES=$( (cd "$REPO_ROOT" && python3 -m scripts.framework.select_work_candidates \
+    _GATE_CANDIDATES=$( (cd "$REPO_ROOT" && "${_HOS_PYMOD[@]}" scripts.framework.select_work_candidates \
         --repo "$_REPO_SLUG" --milestone "$HOS_TARGET_MILESTONE_NUMBER") 2>"$_gate_err" ) \
       && _gate_rc=0 || _gate_rc=$?
     case "$_gate_rc" in
@@ -1606,9 +1620,9 @@ if [[ "$ROLE" == "overseer" ]]; then
       _detail='{"ms":"unknown","d":false}'
       _detail_failed_nums="${_detail_failed_nums:+${_detail_failed_nums},}${_pr_num}"
     fi
-    _ms=$(printf '%s' "$_detail" | python3 -c \
+    _ms=$(printf '%s' "$_detail" | python3 -I -c \
       "import json,sys; print(json.load(sys.stdin).get('ms','unknown'))" 2>/dev/null || echo "unknown")
-    _d=$(printf '%s' "$_detail" | python3 -c \
+    _d=$(printf '%s' "$_detail" | python3 -I -c \
       "import json,sys; print(json.load(sys.stdin).get('d', False))" 2>/dev/null || echo "False")
     # #2357: a held PR stays actionable (the overseer still reports on it) but the second-review
     # phase skips it. A fetch that failed or carries no labels reads as not held; the runner
@@ -1827,7 +1841,7 @@ _branch_reap_orphans() {
     _rb_would=0; _rb_would_local=0; _rb_would_remote=0; _rb_kept=-; _rb_aborted=-; _rb_items=""
     _rb_reaped_local=-; _rb_reaped_remote=-; _rb_failed=-; _rb_shallow=-; _rb_reason=-; _rb_have_summary=0; _rb_rskip=0
     _rb_rc=0
-    _rb_out="$(cd "$REPO_ROOT" && ${_RB_BOUND[@]+"${_RB_BOUND[@]}"} python3 -u -m scripts.automation.readopt "${_RB_ARGS[@]}" 2>&1)" || _rb_rc=$?
+    _rb_out="$(cd "$REPO_ROOT" && ${_RB_BOUND[@]+"${_RB_BOUND[@]}"} "${_HOS_PYMOD_U[@]}" scripts.automation.readopt "${_RB_ARGS[@]}" 2>&1)" || _rb_rc=$?
     # Process the output on BOTH paths so REAPED audit events survive a kill/crash:
     # the audited tip= is the recovery handle for a deleted branch.
     while IFS= read -r _rb_line; do
@@ -1981,7 +1995,7 @@ if [[ "$ROLE" == "worker" && -f "$REPO_ROOT/scripts/automation/readopt.py" ]]; t
   # Anchored: only a line that fully matches is audited (CWE-117 log-forging guard).
   _RO_EVENT_RE='^(REAPED|REAP-FAILED) branch=([A-Za-z0-9._/@+-]+) reason='
   _ro_rc=0
-  _ro_out="$(cd "$REPO_ROOT" && ${_RO_BOUND[@]+"${_RO_BOUND[@]}"} python3 -u -m scripts.automation.readopt reap-landed --grace-secs "$_BO_REAP_GRACE_SECS" 2>&1)" || _ro_rc=$?
+  _ro_out="$(cd "$REPO_ROOT" && ${_RO_BOUND[@]+"${_RO_BOUND[@]}"} "${_HOS_PYMOD_U[@]}" scripts.automation.readopt reap-landed --grace-secs "$_BO_REAP_GRACE_SECS" 2>&1)" || _ro_rc=$?
   # Process the output on BOTH paths so REAPED audit events survive a kill/crash.
   while IFS= read -r _ro_line; do
     [[ -z "$_ro_line" ]] && continue
@@ -2043,7 +2057,7 @@ if [[ ( "$ROLE" == "worker" || "$ROLE" == "overseer" ) \
   # Anchored: only the first fully matching line, with role == $ROLE, is audited (CWE-117).
   _BC_RE='^BRANCH-COUNTS role=(worker|overseer) local=([0-9]+|unknown) local_recorded=([0-9]+|unknown) remote=([0-9]+|unknown|skipped) threshold=([0-9]+) over=([01])$'
   _bc_rc=0
-  _bc_out="$(cd "$REPO_ROOT" && ${_BC_BOUND[@]+"${_BC_BOUND[@]}"} python3 -u -m scripts.automation.readopt branch-counts "${_bc_args[@]}" 2>&1)" || _bc_rc=$?
+  _bc_out="$(cd "$REPO_ROOT" && ${_BC_BOUND[@]+"${_BC_BOUND[@]}"} "${_HOS_PYMOD_U[@]}" scripts.automation.readopt branch-counts "${_bc_args[@]}" 2>&1)" || _bc_rc=$?
   _bc_seen=0
   _bc_ok=0
   while IFS= read -r _bc_line; do
@@ -2579,7 +2593,7 @@ _osr_apply_label() {
 # $1 = PR, $2 = head. The label stands whatever this returns.
 _osr_mark_hold() {
   local _mrc=0
-  (cd "$REPO_ROOT" && ${_OSR_TB:+"$_OSR_TB" --kill-after=10 120} python3 -m scripts.automation.lib.overseer_second_review mark-hold-label --pr "$1" --head "$2" --applied true) >/dev/null || _mrc=$?
+  (cd "$REPO_ROOT" && ${_OSR_TB:+"$_OSR_TB" --kill-after=10 120} "${_HOS_PYMOD[@]}" scripts.automation.lib.overseer_second_review mark-hold-label --pr "$1" --head "$2" --applied true) >/dev/null || _mrc=$?
   if (( _mrc != 0 )); then
     echo "$LOG_PREFIX WARN: osr mark-hold-label for PR #$1 exited $_mrc — the label stands" >&2
     _audit cycle-osr-mark-hold-failed "pr=$1" "rc=$_mrc"
@@ -2674,7 +2688,7 @@ _osr_phase() {
         *) return 73 ;;
       esac
       _rc=0
-      (cd "$REPO_ROOT" && "$_OSR_TB" --kill-after=30 "$_OSR_PER_PR_MAX" python3 -m scripts.automation.lib.overseer_second_review run --pr "$_n" $_cache) >"$_out" 2>"$_err" || _rc=$?
+      (cd "$REPO_ROOT" && "$_OSR_TB" --kill-after=30 "$_OSR_PER_PR_MAX" "${_HOS_PYMOD[@]}" scripts.automation.lib.overseer_second_review run --pr "$_n" $_cache) >"$_out" 2>"$_err" || _rc=$?
       _res="$(_osr_py ingest --state-dir "$_OSR_STATE" --runs-dir "$_OSR_RUNS_DIR" --pr "$_n" --rc "$_rc" --cache-only "$_co" --held 0 --out "$_out" --err "$_err" --scratch "$_OSR_SCRATCH")" || _res=""
     fi
     if [[ "$_res" =~ $_re ]]; then
@@ -3172,7 +3186,7 @@ if [[ $_claude_exit -eq 0 ]]; then
   # the wakeup mechanism after removing the idle backoff it used to bypass).
   _did_work=0
   if [[ -n "${_REPO_SLUG:-}" && -n "${HOS_BOT_LOGIN:-}" ]]; then
-    _run_start_iso=$(python3 -c "
+    _run_start_iso=$(python3 -I -c "
 import datetime, sys
 print(datetime.datetime.fromtimestamp(int(sys.argv[1]), tz=datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
 " "$_run_start_epoch" 2>/dev/null || echo "")
