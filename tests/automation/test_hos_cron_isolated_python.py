@@ -464,3 +464,14 @@ class TestFinderScope:
         r = _run("_HOS_PYMOD", root, cwd, "solo.x")
         assert r.returncode != 0
         assert not marker.exists(), "a bare top-level module file was executed"
+
+
+class TestRootFinderAbsentTopLevel:
+    """A run package absent from the root must fail as a clean import error, not a crash."""
+
+    def test_missing_run_package_fails_with_module_not_found_not_attribute_error(self, planted):
+        root, cwd, _ = planted
+        r = _run("_HOS_PYMOD", root, cwd, "hos_no_such_pkg.tool")
+        assert r.returncode != 0
+        assert "ModuleNotFoundError" in r.stderr, r.stderr
+        assert "AttributeError" not in r.stderr, r.stderr
