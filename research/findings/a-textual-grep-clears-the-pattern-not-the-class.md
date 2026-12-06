@@ -62,6 +62,23 @@ per candidate site; it can't be automated into a single search pattern, because 
 single textual signature by construction — if it did, it would already have been caught the first
 time.
 
+## Update, 2026-12-06: the same failure in a fix's tests, and a proposed response
+
+The same pattern appeared in a fix's tests rather than in an audit's grep.
+- **What happened:** #2558 (#2429 S1) set out to close CWE-427 in `bin/hos-cron`. It moved the clone root after the stdlib on `sys.path`, so the root could no longer shadow existing stdlib modules for privileged Python. Its tests and its security review planted stdlib-shadow modules by name (`json.py` and others), and all were blocked.
+- **What it missed:** the overseer's second review found a case the examples didn't cover. `msvcrt` is absent on Linux, yet `subprocess` tries to import it. Since no stdlib copy exists, the lookup falls through to the appended repo root, where a planted `msvcrt.py` loads. That case isn't shadowing at all, so testing every Linux stdlib name would still have passed. The class was "any import resolved from an untrusted location", and the tests covered one member of it.
+- **Why:** the examples were treated as the class. ScottThurlow: "Seems a case of the model being literal?"
+
+Where an audit's class has no single textual signature (above), a fix's class can sometimes be stated as an **invariant** and checked directly. For #2429 the invariant is: a privileged process never resolves an import from an untrusted or untracked location, only from the stdlib, site-packages, or files tracked at the verified commit. Two ways to check it without listing module names:
+- assert that no untrusted directory is on the import search path or reachable through a finder;
+- intercept *attempted* lookups (`find_spec`, or the `import` audit hook) rather than only recording modules that loaded. A loaded-module record would have missed `msvcrt`, because in a clean run nothing loads.
+
+Dynamic checks still cover only the paths they execute. Two follow-ups, both untested:
+- #2429 asks for such a check for item 2.
+- #2560 (planned for v0.7.6) proposes it as general practice: an Invariant line in issues and designs, a test that cites it, and a deterministic check that a citing test exists. That check proves traceability only. Review still has to confirm the test checks the invariant rather than a list of examples.
+
+**Evidence strength:** one incident (#2558).
+
 ## Related
 
 - #1386 — the field report and its one-line fix (directory-arithmetic instance).

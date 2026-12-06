@@ -80,6 +80,20 @@ Status as of 2026-11-28. Item 1 is in use only in the human-proxy's own pre-revi
 5. **People too, as an analogy.** Self-explanation, pre-mortems and cognitive forcing are human practices aimed at the same problem. This is `hos-ports-human-software-engineering-best-practices.md` applied to the depth of a single review; the incident does not show that people and models share the mechanism.
 6. **A dual-process reading, held loosely.** The pattern resembles the System 1 / System 2 contrast (Kahneman): an open "any blockers?" drew a fast, plausible answer, while requests to confirm or refute specific claims drew deliberate checking. Cognitive forcing functions (Buçinca et al.) are the human-side intervention built on that theory. It remains an analogy from one case, not a measured effect. LLMs are not people, and longer LLM reasoning has not reliably reduced bias (Kraishan, 2026). What did help there, and in Liu & Gao's separate-call verification, was a targeted prompt, which fits the confirm-or-refute round better than "think slower". No study was found that applies dual-process theory to human code review.
 
+## Update, 2026-12-06: disjoint findings on #156, and agreement stops gating
+
+**Seriatim PR #156** (S4a-1, head `7a3d796`) went to codex and agy, each with the same open request for blockers or significant issues. Both found real defects, and their findings had **no overlap**:
+- **codex:** one fail-closed defect. An address still queued at the probes' deadline was never probed, yet ruling S4a-R18 could discount it, so the check could pass. TD §2.1 step 3 required leftovers to make the result `unverified`.
+- **agy:** two. A staleness test that couldn't tell the check's start from its end, and TD passages left contradicting S4a-R18.
+
+The human-proxy verified all three findings against the code and the TD, and all were real. The author fixed them in the next head (`5531730`), and the PR merged.
+
+**What this adds.** This is not a second instance of the main finding above (a clean first pass overturned by a targeted re-ask). That remains n = 1 (#119), because on #156 both reviewers found real defects on the open pass. It does bear on a narrower question: an agreement-only gate drops valid findings that only one reviewer reported. That now has two cases, #119 (one reviewer found three defects, the other none) and #156 (both found defects, with no overlap). By inference from the rule then in force, "send back only if both reviewers agree", both PRs would have gone to the human as ready, with those findings dropped. Agreement is a good way to *rank* findings (`corroboration-ranked-review-reduces-noise-without-losing-coverage.md`), but as a *gate* it can discard true positives.
+
+**Responses** (ScottThurlow, 2026-12-06):
+- **Severity routing.** A blocker or high finding from either reviewer, once validated against the code, is enough to send a PR back. A minor finding needs both reviewers to agree, or it is recorded as a note. The human-proxy's pre-reviews use this rule now. The overseer is planned to get it in v0.7.2 (#2357 amendment).
+- **Item 4 above, failure framing, is accepted for implementation, and still untested** (#2481 amendment). Planned review prompts ask "assume this is broken: where, and what scenario proves it?". The worker's self-review would use it with no filter. Overseer findings would have to carry file:line and a failing scenario, and pass validation. Once shipped, it can be measured through #2369's outcome records.
+
 ## Related findings
 
 - `adversarial-framing-attack-on-reviewer-agents.md`: author framing anchors LLM reviewers (Mitropoulos et al.)
