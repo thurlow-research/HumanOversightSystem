@@ -403,9 +403,11 @@ echo "$$" > "$_LOCK_DIR/pid"
 # root only a top-level import of the run module's own top-level package (`scripts`);
 # its submodules resolve through the package __path__. Untracked files INSIDE that package
 # shadowing a tracked submodule are out of scope here (#2429 item 2).
+# Only a PACKAGE spec is accepted from the root (submodule_search_locations is not None), so a
+# planted `<top>.py` can never shadow a namespace package dir (PEP 420 loses to a module file).
 # Usage: `[timeout N] "${_HOS_PYMOD[@]}" <module> <args...>`; `_HOS_PYMOD_U` is the same
 # with -u (unbuffered). Not PYTHONPATH (it sits ahead of the stdlib), not -P (3.11+).
-_HOS_PYMOD_PROG='import importlib.machinery as m, runpy, sys; root, mod = sys.argv[1:3]; del sys.argv[1:3]; top = mod.partition(".")[0]; sys.meta_path.append(type("RootPkgFinder", (), {"find_spec": staticmethod(lambda name, path=None, target=None: m.PathFinder.find_spec(name, [root]) if path is None and name == top else None)})); runpy.run_module(mod, run_name="__main__", alter_sys=True)'
+_HOS_PYMOD_PROG='import importlib.machinery as m, runpy, sys; root, mod = sys.argv[1:3]; del sys.argv[1:3]; top = mod.partition(".")[0]; sys.meta_path.append(type("RootPkgFinder", (), {"find_spec": staticmethod(lambda name, path=None, target=None: (lambda s: s if s is not None and s.submodule_search_locations is not None else None)(m.PathFinder.find_spec(name, [root])) if path is None and name == top else None)})); runpy.run_module(mod, run_name="__main__", alter_sys=True)'
 _HOS_PYMOD=(python3 -I -c "$_HOS_PYMOD_PROG" "$REPO_ROOT")
 _HOS_PYMOD_U=(python3 -I -u -c "$_HOS_PYMOD_PROG" "$REPO_ROOT")
 

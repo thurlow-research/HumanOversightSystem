@@ -91,3 +91,14 @@ and the name equals the run module's top-level package (`mod.partition(".")[0]`)
 `importlib.machinery.PathFinder.find_spec(name, [root])`; root never on sys.path; Python 3.10 compatible.
 Tests added: planted msvcrt.py via subprocess, generic absent module, root not on sys.path, submodules
 still resolve. Untracked files inside the `scripts/` package remain out of scope (#2429 item 2).
+
+## Bounce #2 re-entry (agy namespace-shadow finding)
+
+Finding: if `<root>/<top>/` is a PEP 420 namespace dir (no `__init__.py`), FileFinder prefers a
+top-level `<root>/<top>.py` over it, so a planted `<top>.py` returned by the root finder would run
+(unsandboxed, with the App token) before runpy failed on the submodule. Change: the finder now
+returns the `PathFinder.find_spec(name, [root])` result only when it is a package spec
+(`submodule_search_locations is not None`), else None (fail closed; ModuleNotFoundError is the
+acceptable outcome). Gating (`path is None and name == top`), `-I`, and append-last are unchanged.
+Tests added in TestFinderScope: namespace package + planted `<top>.py` (marker absent), namespace
+package still runs, bare planted `solo.py` not run.

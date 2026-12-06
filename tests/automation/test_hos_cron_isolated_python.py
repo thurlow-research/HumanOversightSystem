@@ -225,17 +225,13 @@ class TestIsolatedModuleRunner:
         assert not marker.exists()
         assert r.returncode == 7, r.stderr
 
-    def test_residual_untracked_toplevel_module_resolves_for_unshadowed_names(self, planted):
-        """Known residual, closed by #2429 item 2 (untracked *.py in the trusted-checkout check).
-
-        The repo root is not on sys.path; a finder resolves only the run module's own
-        top-level name from it, so a planted top-level module can win only as that run
-        package itself (here the module being run). It cannot shadow anything else.
-        """
+    def test_untracked_toplevel_module_is_not_run_even_as_the_run_module(self, planted):
+        """Only a package spec is accepted from the root: a planted plain module never runs."""
         root, cwd, _ = planted
         (root / "plantedmod.py").write_text("print('planted-ran')\n")
         r = _run("_HOS_PYMOD", root, cwd, "plantedmod")
-        assert "planted-ran" in r.stdout
+        assert "planted-ran" not in r.stdout
+        assert r.returncode != 0
 
 
 def _plant_sentinel(path: Path, marker: Path) -> None:
@@ -440,3 +436,31 @@ class TestFinderScope:
         r = _run("_HOS_PYMOD", root, cwd, "ghostpkg.tool")
         assert r.returncode != 0
         assert not marker.exists(), "cwd-only package was run (finder path widened beyond root)"
+
+    def test_planted_toplevel_module_cannot_shadow_a_namespace_package(self, planted):
+        """PEP 420 dir loses to <top>.py in FileFinder: the finder must refuse the module."""
+        root, cwd, marker = planted
+        ns = root / "nspkg"
+        ns.mkdir()
+        (ns / "tool.py").write_text("print('ns-token')\n")
+        _plant_sentinel(root / "nspkg.py", marker)
+        r = _run("_HOS_PYMOD", root, cwd, "nspkg.tool")
+        assert not marker.exists(), "planted <top>.py was executed instead of the package"
+        assert "planted-ran" not in r.stdout
+        assert r.returncode != 0 or "ns-token" in r.stdout
+
+    def test_namespace_run_package_still_runs(self, planted):
+        root, cwd, marker = planted
+        ns = root / "nspkg"
+        ns.mkdir()
+        (ns / "tool.py").write_text("print('ns-token')\n")
+        r = _run("_HOS_PYMOD", root, cwd, "nspkg.tool")
+        assert r.returncode == 0, r.stderr
+        assert "ns-token" in r.stdout
+
+    def test_planted_solo_module_with_no_package_is_not_run(self, planted):
+        root, cwd, marker = planted
+        _plant_sentinel(root / "solo.py", marker)
+        r = _run("_HOS_PYMOD", root, cwd, "solo.x")
+        assert r.returncode != 0
+        assert not marker.exists(), "a bare top-level module file was executed"
