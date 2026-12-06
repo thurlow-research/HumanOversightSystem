@@ -91,6 +91,30 @@ Each hypothesis has a cheap discriminating test, and the planned v3 design runs 
 - **#1985 (v0.7.2):** the local lane must expose the cap, timeout, cancellation and DNF hooks that system test #3 (#2289) drives.
 - **#2289:** the system-test catalogue item 3 (local inference lane) is defined.
 
+## Update, 2026-12-06: under failure framing, the error direction flipped
+
+**What happened.** ScottThurlow asked for an informal experiment: send a real PR review to the best local coding model alongside the two commercial reviewers, and compare.
+- **The PR:** Seriatim #158 (S4a-3: wiring an exposure monitor and a status route into a Python ASGI sidecar).
+- **The local model:** `qwen3-coder:30b`, the best local model on this finding's benchmark and the #1455 default.
+- **The prompt:** the same failure-framed prompt codex and agy got: "assume this PR is broken; find where, and name the scenario that proves it". It asked for severity, file:line, a failing scenario and the lines relied on, and named four failure classes.
+- **The input:** the four changed source files, as a condensed diff, plus the called module from `main`. No tests, no docs, no repository access.
+
+The commercial reviewers, verified against the code by the human-proxy, had produced two real high findings:
+- `create_app` honoured a test-only fixture when settings were built directly (both found it);
+- a JSON number like `1e999` parsed as infinity and made the status route answer 500 (codex only).
+
+**Result: 0 of 7 local claims held.**
+- **It found neither high.** It named the fixture area as a "blocker", but for the wrong reason, citing the proxy's refusal check, not the missing check in `create_app`. It missed the `1e999` defect entirely.
+- **Two "blockers" and two "highs" were false.** One example: it claimed `_json` lets a `ValueError` escape, when `_json` catches `ValueError`.
+- **All three "minors" were false.** Two of them quoted the very lines that refute them: the `except (ValueError, RecursionError)` clause cited as proof that `RecursionError` is uncaught, and the config check cited as proof that the config doesn't refuse the fixture.
+- **Its line numbers were invented.**
+
+**What this adds.** On the benchmark, local errors were all misses, with no false alarms. Here every error was a false alarm or fabricated, with confident severities. One plausible explanation is the "framing bias" hypothesis above, in reverse: neutral "a PR adds a fix" framing primed approval, and "assume it is broken" framing primed invented defects. The direction of a local model's errors may follow the prompt's framing rather than the model. That would make local verdicts unusable under either framing: under one they hide defects, under the other they bury the real ones in noise. In an agreement-based gate they could outvote a real finding.
+
+**Caveats:** one PR, one run, one model. The local model got less context than the commercial reviewers (source only, condensed, no repository access), which explains missed findings but not misreading code it was shown.
+
+**Consequence:** none new. It confirms the standing rule (#1455 and the human's ruling): local models never give review verdicts. If the framing hypothesis holds, it also means failure framing (#2481) must not be applied to local models without the spec-grounded filter.
+
 ## Related findings
 
 - `real-data-not-reviewer-diversity-caught-the-bug.md`: the same benchmark, from the input side

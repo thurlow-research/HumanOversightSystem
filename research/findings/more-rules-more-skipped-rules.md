@@ -65,8 +65,22 @@ That is about **160–170 KB, roughly 40,000 tokens, of rules per role per cycle
 3. **Duplication is a hazard, not a safety net.** Two copies of a rule, one in code and one in prose, drift apart, and agents follow the prose copy.
 4. **Measure it.** Skipped required steps are now countable: second review, required reviewers and the evaluator (#2328, #2339). #2340 compares the skip rate before and after the diet, and that comparison is the empirical test of this finding's hypothesis.
 
+## Update, 2026-12-06: instructions kept growing, and a structural response
+
+**The size kept growing.** Despite the size freeze (#2340 slice 1):
+- `overseer.md` is now **1,273 lines** (1,009 on 2026-11-11);
+- `worker.md` is **1,080** (1,049).
+
+**The structural follow-up.** ScottThurlow asked whether the v0.7.2 refactor should break agent definitions into skills to lower the context burden. The resulting design pass (#1643 amendments 1–3, sequenced on #2520) is written up as its own finding: `instruction-architecture-split.md`. In short:
+- loading instructions on demand is fail-open for constraints;
+- the proposal divides each agent's instructions into code for deterministic steps, a short always-loaded core of invariants, and skills chosen by the orchestrator;
+- deterministic steps get committed, tested tools.
+
+Its replay-set measurement doubles as the empirical test of this finding's hypothesis.
+
 ## Related findings
 
+- `instruction-architecture-split.md`: the structural follow-up (code, core, orchestrator-selected skills)
 - `more-context-makes-llm-review-worse-not-better.md`: more context degrades LLM performance
 - `a-quality-target-no-code-executes-decays-silently.md`: a prose control nothing executes decays, with 12 sibling cases
 - `llms-belong-inside-deterministic-orchestration.md`: the structural response
