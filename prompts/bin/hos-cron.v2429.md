@@ -102,3 +102,13 @@ returns the `PathFinder.find_spec(name, [root])` result only when it is a packag
 acceptable outcome). Gating (`path is None and name == top`), `-I`, and append-last are unchanged.
 Tests added in TestFinderScope: namespace package + planted `<top>.py` (marker absent), namespace
 package still runs, bare planted `solo.py` not run.
+
+- Pre-existing test `test_residual_untracked_toplevel_module_resolves_for_unshadowed_names` was
+  inverted into `test_untracked_toplevel_module_is_not_run_even_as_the_run_module`: the
+  package-only rule removes the previously documented residual, so a planted top-level module can
+  no longer run even as the run module itself.
+- Commit ea3d37e98 added `TestRootFinderAbsentTopLevel::test_missing_run_package_fails_with_module_not_found_not_attribute_error`,
+  killing the mutant that drops `s is not None` (an absent run package must fail with
+  ModuleNotFoundError, not AttributeError).
+- The security guarantee of `test_planted_toplevel_module_cannot_shadow_a_namespace_package` is
+  its marker-absent assertion (the planted module never executed).
