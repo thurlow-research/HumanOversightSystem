@@ -163,7 +163,7 @@ def test_r3b_requirements_declare_the_filelock_floor():
         for spec in r.specifier
         if spec.operator == ">="
     ]
-    assert floors and max(floors) >= Version("4.2.1")
+    assert floors and max(floors) >= Version("4.3.0")
 
 
 def test_r4_no_record_tracks_the_issue_that_closes_on_merge():
