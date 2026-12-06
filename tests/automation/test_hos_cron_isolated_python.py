@@ -248,9 +248,7 @@ class TestAbsentModuleFallthrough:
     def test_msvcrt_planted_in_root_is_not_run_via_subprocess(self, planted):
         root, cwd, marker = planted
         _plant_sentinel(root / "msvcrt.py", marker)
-        (root / "pkg" / "usesub.py").write_text(
-            "import subprocess\nprint('subprocess-ok')\n"
-        )
+        (root / "pkg" / "usesub.py").write_text("import subprocess\nprint('subprocess-ok')\n")
         r = _run("_HOS_PYMOD", root, cwd, "pkg.usesub")
         assert r.returncode == 0, r.stderr
         assert "subprocess-ok" in r.stdout
