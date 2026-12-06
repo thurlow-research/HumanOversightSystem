@@ -28,6 +28,21 @@ Two failure modes sit on either side:
 
 Between them, "zero-new-tracked" is the narrow, honest target: the reviewer keeps surfacing things, and the gate passes exactly when none of them is a surprise.
 
+## Update, 2026-12-06: two runs of one vendor disagreed on the same head
+
+**What happened.** On #2558 (#2429 S1, head `066692045`), the worker's pre-PR second review ran codex over the full range and approved it with no findings. The overseer's own second review then ran codex on the same head and returned a high CWE-427 finding. A planted `msvcrt.py` would load, because `subprocess` tries that import on Linux and the repo root was on `sys.path`. The finding was real, and the PR was bounced and re-entered as #2559.
+
+**What it suggests.** One clean run doesn't guarantee that another run of the same vendor will also pass. That may be a per-PR analogue of the release-gate observation above. Here, though, the two runs differed in role, prompt and context as well as in sampling, and none of those were controlled.
+
+**An informal analogy, not a measurement.** People using coding agents commonly run a task several times and keep the best output. Repeated review is only a loose analogue. The union of several runs yields at least as many findings as any one run, but it also accumulates false positives and validation cost. Whether extra runs pay for themselves is an empirical question.
+
+**The response, planned for v0.7.2** (#2357 amendment, 2026-12-06):
+- Extra review runs are configured: `SECOND_REVIEW_EXTRA_RUNS_MIN_TIER` (default `HIGH`) and `SECOND_REVIEW_MAX_RUNS` (default 3 per vendor). The defaults are a starting guess.
+- Sampling stops on diminishing returns. Run 2 always happens at or above the tier, and run 3 only if run 2 adds a new validated blocker or high finding beyond run 1. This is a stopping rule for repeated sampling of one unchanged head. It is not this finding's zero-new pass criterion, which counts findings as seen only once they are fixed or filed.
+- #2369's outcome records log the run number, so each extra run's yield can be measured and the defaults tuned.
+
+**Evidence strength:** one confounded incident. It shows that two runs can disagree, not how often.
+
 ## Provenance
 
 Observed 2026-06-13 cutting `v0.1.0`: the self-review returned a real, distinct governance finding on every pass; the release was cut on "zero-new, all-tracked" (findings fixed or filed as #94/#95 and the post-deployment governance queue) rather than zero-findings. Mechanism delivered earlier for self-review (`validate_self.sh` ledger) and framework-external review (`validate_agents.sh` ledger, issue #78). Related: `ratchet-principle.md` (the cap + human escalation), `self-classification-cannot-gate-the-human-boundary.md` (disposition-not-resemblance as the dedup rule).

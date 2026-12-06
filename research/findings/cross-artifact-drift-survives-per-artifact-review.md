@@ -27,6 +27,20 @@ Two consequences for oversight design:
 1. **At least one review pass must take the artifact *set* as its unit**, not any single artifact. A panel composed entirely of per-artifact reviewers has a structural blind spot no amount of reviewer diversity within that scope will close.
 2. **This is a distinct lens, not a stronger reviewer.** The pass that caught it was same-model-family as the authoring chain — it added no vendor independence. What it added was *scope* (the whole chain at once) and *framing* (asked what the known-defect list omits, rather than asked to find defects). The repo's own contemporaneous record warns against drawing the wrong lesson here: *"a single deep reviewer remains exposed to its own family's blind spots — which is why author-exclusion still binds and why [it] must not become a substitute for cross-vendor votes"* (#1082). The finding is about *coverage scope*, not about model strength.
 
+## Update, 2026-12-06: a related drift inside one document, during authoring
+
+A related scope mismatch happens inside one document while it is being written. An amendment updates the section it targets, and other sections of the same document still state the old rule. Unlike the cross-artifact case above, the document as a whole is now inconsistent, so a review of the whole document can catch it. In both cases below, ordinary PR review did. The miss is the author's: the edit was scoped to one section.
+- **HOS #2525** (TD-2357-S1d): amendments AR-S1d-1 to AR-S1d-5 were not carried into §10, §4.1/§4.3, §7 or §9.5. The overseer's agy review caught it, and the PR was bounced.
+- **Seriatim #156** (TD-slice-4a): ruling S4a-R18 was added to §2.1. Two passages still contradicted it: §5 ("a timeout … [is] `unverified`") and the X8 test row. A third, §2.1 step 3, was silent on whether S4a-R18 could discount an address left unprobed at the deadline, and the code did discount one. agy found the two contradictions. codex found the code defect, and the human-proxy's check of it exposed the gap in step 3. All three were fixed in the same PR.
+
+Humans make this mistake too: a spec amended in one place and left stale elsewhere is an ordinary review finding.
+
+**The response** (#1644 amendments, 2026-12-06, planned for v0.7.2, untested):
+- A deterministic check: when a design doc gains an amendment ID, every section naming the amended item must change in the same PR, or be listed as checked.
+- A failure-framed step in technical-design's self-review: "find a sentence anywhere in this doc that this change contradicts". It is meant to catch contradictions that don't name the ID, such as the §5 sentence above. Whether it does is unmeasured.
+
+**Evidence strength:** two intra-document cases, both caught in PR review. The evidentiary limitation below applies to the original 2026-07-29 cross-artifact pass.
+
 ## Provenance
 
 Run 2026-07-29 as a manual design-chain consistency check, recorded verbatim at
