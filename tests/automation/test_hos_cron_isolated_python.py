@@ -81,6 +81,7 @@ class TestStaticGuard:
         [
             "python3 -I /abs/x.py",
             "python3 -I -u -c 'pass'",
+            "python3 \\\n  -I -c 'pass'",  # -I on a continuation line is still isolated
             '_x=$(printf a | python3 -I -c "pass")',
             "# python3 -m comment",
             '[[ -x "$d/bin/python" ]]',
@@ -166,3 +167,97 @@ class TestIsolatedModuleRunner:
         (root / "plantedmod.py").write_text("print('planted-ran')\n")
         r = _run("_HOS_PYMOD", root, cwd, "plantedmod")
         assert "planted-ran" in r.stdout
+
+
+def _audit_function() -> str:
+    """The `_audit` helper, lifted verbatim from bin/hos-cron."""
+    m = re.search(r"^_audit\(\) \{\n.*?^\}\n", HOS_CRON.read_text(), re.M | re.S)
+    assert m, "_audit() not found in bin/hos-cron"
+    return m.group(0)
+
+
+class TestAuditEndToEnd:
+    """`_audit` -> real isolated runner -> real cycle_log -> an audit event file on disk."""
+
+    @pytest.fixture
+    def fake_root(self, tmp_path):
+        root = tmp_path / "root"
+        (root / "audit").mkdir(parents=True)
+        for rel in ("scripts/automation/lib/cycle_log.py", "scripts/oversight/lib/audit_log.py"):
+            dst = root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text((REPO / rel).read_text())
+        marker = tmp_path / "pwned"
+        # A planted stdlib shadow in the cwd the helper cds into (the repo root).
+        (root / "json.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+        return root, marker
+
+    def _call_audit(self, root: Path, args: str):
+        script = f"{_prefix_script()}\n{_audit_function()}\n_audit {args}"
+        env = {"PATH": os.environ["PATH"], "REPO_ROOT": str(root)}
+        return subprocess.run(
+            ["bash", "-c", script],
+            cwd=root.parent,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_audit_lands_an_event_file_with_passthrough_args(self, fake_root):
+        import json
+
+        root, marker = fake_root
+        r = self._call_audit(root, "cycle-e2e-probe pr=42 note=hello 'quoted=a b' flag")
+        assert r.returncode == 0, r.stderr
+        files = list((root / "audit" / "log").rglob("*-cycle-e2e-probe-*.json"))
+        assert len(files) == 1, files
+        rec = json.loads(files[0].read_text())
+        assert rec["event"] == "cycle-e2e-probe"
+        assert rec["role"] == "worker"
+        assert rec["pr"] == 42  # "$@" passed through; int coercion by cycle_log
+        assert rec["note"] == "hello"
+        assert rec["quoted"] == "a b"  # word-splitting preserved
+        assert rec["flag"] is True
+        assert not marker.exists(), "planted json.py ran during _audit"
+
+    def test_audit_swallows_failure(self, fake_root):
+        root, _ = fake_root
+        r = self._call_audit(root / "missing", "cycle-e2e-probe")  # cd fails; _audit still rc 0
+        assert r.returncode == 0
+        assert r.stderr == ""  # the helper's own 2>/dev/null
+        assert not list((root / "audit" / "log").rglob("*.json"))
+
+
+class TestRunnerFlavours:
+    def test_unbuffered_flavour_is_unbuffered_and_plain_flavour_is_not(self, planted):
+        root, cwd, _ = planted
+        (root / "pkg" / "flags.py").write_text(
+            "import sys\nprint('unbuf=%d isolated=%d' % (int(sys.stdout.write_through), sys.flags.isolated))\n"
+        )
+        u = _run("_HOS_PYMOD_U", root, cwd, "pkg.flags")
+        p = _run("_HOS_PYMOD", root, cwd, "pkg.flags")
+        assert "unbuf=1 isolated=1" in u.stdout, u.stderr
+        assert "unbuf=0 isolated=1" in p.stdout, p.stderr
+
+    def test_alter_sys_makes_the_module_see_itself_as_the_main_script(self, planted):
+        root, cwd, _ = planted
+        (root / "pkg" / "who.py").write_text(
+            "import sys\nprint('argv0=' + sys.argv[0])\nprint('main=' + sys.modules['__main__'].__name__)\n"
+            "print('file=' + str(sys.modules['__main__'].__file__))\n"
+        )
+        r = _run("_HOS_PYMOD", root, cwd, "pkg.who")
+        assert r.stdout.count("who.py") >= 2, r.stdout + r.stderr  # argv[0] and __main__.__file__
+
+    def test_readopt_call_sites_use_the_unbuffered_runner(self):
+        """readopt output is salvaged after a timeout kill (REAPED audit events), so every
+        readopt call site must be unbuffered; nothing else needs to be."""
+        text = HOS_CRON.read_text()
+        assert text.count('"${_HOS_PYMOD_U[@]}" scripts.automation.readopt') == 3
+        assert '"${_HOS_PYMOD[@]}" scripts.automation.readopt' not in text
+        assert text.count('"${_HOS_PYMOD_U[@]}"') == 3
+
+    def test_every_module_call_site_goes_through_the_isolated_runner(self):
+        code = [ln for ln in HOS_CRON.read_text().splitlines() if not ln.lstrip().startswith("#")]
+        bad = [ln for ln in code if re.search(r"python3?\s+(-\S+\s+)*-m\b", ln)]
+        assert not bad, bad
