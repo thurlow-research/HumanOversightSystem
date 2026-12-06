@@ -54,14 +54,19 @@ def _logical_lines(text: str) -> list[tuple[int, str]]:
     return out
 
 
-def _is_isolated(rest: str) -> bool:
-    """Parse interpreter options from the text after `python`.
+# A shell separator ends the command: an attached or spaced `|`, `;`, `&`, `)` or redirect
+# means whatever follows (`| grep -I x`) is not an interpreter option of this python.
+_SHELL_SEP = re.compile(r"[|;&)<>]")
 
-    Parsing ends at `-c`, `-m`, `-`, `--` or the first non-option word; `-I` counts only
-    before that point.
+
+def _parse_options(rest: str) -> tuple[bool, bool]:
+    """(isolated, runs_module) from the text after `python`.
+
+    Parsing ends at a shell separator, `-c`, `-m`, `-`, `--` or the first non-option word;
+    `-I` and `-m` count only before that point. `-m` may be attached (`-Imscripts.x`).
     """
-    toks = rest.split()
-    isolated = False
+    toks = _SHELL_SEP.split(rest, 1)[0].split()
+    isolated = module = False
     i = 0
     while i < len(toks):
         tok = toks[i]
@@ -75,6 +80,7 @@ def _is_isolated(rest: str) -> bool:
             if ch == "I":
                 isolated = True
             elif ch in "cm":
+                module = module or ch == "m"
                 stop = True
                 break
             elif ch in _ARG_OPTS:
@@ -83,7 +89,11 @@ def _is_isolated(rest: str) -> bool:
                 break
         if stop:
             break
-    return isolated
+    return isolated, module
+
+
+def _is_isolated(rest: str) -> bool:
+    return _parse_options(rest)[0]
 
 
 def _non_isolated_invocations(text: str) -> list[str]:
@@ -99,15 +109,17 @@ def _non_isolated_invocations(text: str) -> list[str]:
     return bad
 
 
-# `python3 [opts] -m` / `-Im`: a module run that bypasses the isolated runner.
-_MODULE_CALL = re.compile(r"python[\d.]*\s+(?:-\S+\s+)*-[A-Za-z]*m\b")
+# Any python word, including relative/venv paths (`.venv/bin/python -m x`).
+_ANY_PY_WORD = re.compile(r"(?<![\w\-])python[\d.]*(?![\w\-])")
 
 
 def _module_invocations(text: str) -> list[str]:
+    """Call sites that run `-m` (also `-Im`, `-I -W x -m`, `-Imx`): they bypass the runner."""
     return [
         f"bin/hos-cron:{n}: {line.strip()[:120]}"
         for n, line in _logical_lines(text)
-        if not line.lstrip().startswith("#") and _MODULE_CALL.search(line)
+        if not line.lstrip().startswith("#")
+        and any(_parse_options(line[m.end() :])[1] for m in _ANY_PY_WORD.finditer(line))
     ]
 
 
@@ -133,6 +145,10 @@ class TestStaticGuard:
             "python3 -m -I x",
             "python3 -W -I -c 'pass'",  # -W consumes -I as its argument
             "python3 \\ \n-I -c 'pass'",  # backslash-space is not a continuation
+            "echo x | python3 -u|grep -I x",  # an attached pipe ends the python command
+            "python3 -u;grep -I x",
+            "python3 -u&&grep -I x",
+            "(python3 -u)grep -I x",
         ],
     )
     def test_guard_flags_bypass_shapes(self, line):
@@ -238,12 +254,31 @@ def _plant_sentinel(path: Path, marker: Path) -> None:
     path.write_text(f"open({str(marker)!r}, 'w').write('x')\nprint('planted-ran')\n")
 
 
+def _plant_pkg(path: Path, marker: Path) -> None:
+    """A package directory (the only shape the root finder would accept) that writes marker."""
+    path.mkdir()
+    (path / "__init__.py").write_text(
+        f"open({str(marker)!r}, 'w').write('x')\nprint('planted-ran')\n"
+    )
+
+
+_PLANTERS = pytest.mark.parametrize("kind", ["module", "package"])
+
+
+def _plant(root: Path, name: str, marker: Path, kind: str) -> None:
+    if kind == "module":
+        _plant_sentinel(root / f"{name}.py", marker)
+    else:
+        _plant_pkg(root / name, marker)
+
+
 class TestAbsentModuleFallthrough:
     """CWE-427: an untracked root file must not satisfy an import absent on the host."""
 
-    def test_msvcrt_planted_in_root_is_not_run_via_subprocess(self, planted):
+    @_PLANTERS
+    def test_msvcrt_planted_in_root_is_not_run_via_subprocess(self, planted, kind):
         root, cwd, marker = planted
-        _plant_sentinel(root / "msvcrt.py", marker)
+        _plant(root, "msvcrt", marker, kind)
         (root / "pkg" / "usesub.py").write_text("import subprocess\nprint('subprocess-ok')\n")
         r = _run("_HOS_PYMOD", root, cwd, "pkg.usesub")
         assert r.returncode == 0, r.stderr
@@ -251,9 +286,10 @@ class TestAbsentModuleFallthrough:
         assert "planted-ran" not in r.stdout
         assert not marker.exists(), "planted msvcrt.py ran with the process's credentials"
 
-    def test_generic_absent_module_stays_absent(self, planted):
+    @_PLANTERS
+    def test_generic_absent_module_stays_absent(self, planted, kind):
         root, cwd, marker = planted
-        _plant_sentinel(root / "hos_absent_xyz.py", marker)
+        _plant(root, "hos_absent_xyz", marker, kind)
         (root / "pkg" / "absent.py").write_text(
             "try:\n    import hos_absent_xyz\nexcept ModuleNotFoundError:\n    print('ok')\n"
         )
@@ -379,6 +415,11 @@ class TestRunnerFlavours:
             "python3 -Im x",
             "python3 -I \\\n  -m scripts.foo",
             "/usr/bin/python3.11 -u -m x",
+            "python3 -I -W ignore -m scripts.x",  # option with a separate argument
+            "python3 -I -X dev -m scripts.x",
+            "python3 -I -mscripts.x",  # attached module name
+            "python3 -Imscripts.x",
+            ".venv/bin/python -m x",
         ],
     )
     def test_call_site_guard_catches_module_runs(self, text):
@@ -386,7 +427,13 @@ class TestRunnerFlavours:
 
     @pytest.mark.parametrize(
         "text",
-        ['"${_HOS_PYMOD[@]}" scripts.x', "# python3 -m x", "python3 -I -c 'pass'"],
+        [
+            '"${_HOS_PYMOD[@]}" scripts.x',
+            "# python3 -m x",
+            "python3 -I -c 'pass'",
+            "python3 -I -c 'print(1)' | grep -m1 x",  # -m belongs to grep
+            "python3 -I /abs/x.py -m",  # -m after the script is a script argument
+        ],
     )
     def test_call_site_guard_accepts_runner_use(self, text):
         assert not _module_invocations(text + "\n")
@@ -416,9 +463,10 @@ class TestFinderScope:
         assert "planted-tool" not in r.stdout
         assert r.returncode == 0, r.stderr  # the real json.tool ran on the stdin
 
-    def test_only_the_exact_toplevel_name_resolves_not_a_prefix_match(self, planted):
+    @_PLANTERS
+    def test_only_the_exact_toplevel_name_resolves_not_a_prefix_match(self, planted, kind):
         root, cwd, marker = planted
-        _plant_sentinel(root / "pkgextra.py", marker)
+        _plant(root, "pkgextra", marker, kind)
         (root / "pkg" / "imp.py").write_text(
             "try:\n    import pkgextra\nexcept ModuleNotFoundError:\n    print('absent-ok')\n"
         )
