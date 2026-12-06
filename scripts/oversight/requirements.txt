@@ -37,8 +37,9 @@ pyjwt>=2.15.0
 # Not imported by HOS. Arrives via pip-audit -> CacheControl[filecache], an
 # extras-only edge, so `pip show filelock` reports Required-by: (none) and it
 # looks orphaned; it is not. The floor exists so a stale venv re-synced with
-# `pip install -r` drops 4.0.8's three advisories (#2164); >=4.2.1 clears all three.
-filelock>=4.2.1
+# `pip install -r` drops known advisories: 4.0.8's three (#2164), then 30 against
+# 4.2.4 (#2539); >=4.3.0 clears all 30.
+filelock>=4.3.0
 
 # Not imported by HOS; certifi arrives transitively via requests/httpx. The floor
 # clears PYSEC-2026-4320 so security_scan does not depend on what the venv happens

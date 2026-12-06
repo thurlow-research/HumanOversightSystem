@@ -79,3 +79,20 @@ To verify this prompt still produces equivalent output in a new session:
 2. Paste the prompt above verbatim
 3. Compare key logic paths against `scripts/oversight/requirements.txt`
 4. Note any drift in a new version artifact (`requirements.v1.md`)
+
+---
+
+## #2539 amendment (2026-12-06)
+
+### Prompt
+
+Implement #2539: the `dependency_audit` gate fails on every changeset because filelock 4.2.4 in the oversight venv has 30 advisories, all fixed in 4.3.0. HOS does not import filelock; it arrives via pip-audit -> CacheControl[filecache]. Raise the floor from `>=4.2.1` to `>=4.3.0` in `scripts/oversight/requirements.txt` and update the comment to cite #2539 (keeping #2164 history short). Update anything that pins the floor (the floor test). Add no dependency-audit exemption. Verify with `pip install -r`, `pip check`, `pip show filelock`, and `run_gates.sh` (`dependency_audit`).
+
+### Outcome
+
+- `requirements.txt`: `filelock>=4.3.0`; comment cites #2164 (3 advisories) then #2539 (30 advisories).
+- `tests/oversight/test_security_scan_exemptions.py`: `test_r3b_requirements_declare_the_filelock_floor` now asserts `>=4.3.0`.
+- No exemption added.
+- Venv: filelock 4.2.4 -> 4.3.3; `pip check` clean (no pip-audit/CacheControl conflict).
+- `run_gates.sh --diff origin/main...HEAD`: all gates pass, `dependency_audit` PASS.
+- Risk tier MEDIUM (classifier floor on test .py change, composite 0.4699).
