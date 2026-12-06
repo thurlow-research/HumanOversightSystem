@@ -17,20 +17,35 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 HOS_CRON = REPO / "bin" / "hos-cron"
 
-# A python interpreter used as a command word: not a path component (`.../bin/python`),
-# not part of a longer identifier.
-_PY_WORD = re.compile(r"(?<![\w/.\-])python3?(?![\w\-./])")
+# A python interpreter used as a command word: bare, minor-versioned (`python3.11`) or
+# absolute-path-qualified (`/usr/bin/python3`). Not a relative/variable path component
+# (`.venv/bin/python`, `"$d/bin/python"`), not part of a longer identifier.
+_PY_WORD = re.compile(r"(?<![\w/.\-])(?:/[\w.\-]+)*/?python(?:3(?:\.\d+)?)?(?![\w\-./])")
+
+# `[[ -x /usr/bin/python3 ]]`-style file tests name the interpreter without running it.
+_FILE_TEST_BEFORE = re.compile(r"\[\[?\s+-[a-zA-Z]\s+[\"']?$")
+
+# Interpreter options that take an argument (`-W ignore`, `-X dev`, `-Wignore`).
+_ARG_OPTS = "WX"
 
 
 def _logical_lines(text: str) -> list[tuple[int, str]]:
-    """(first physical line number, text) with backslash continuations joined."""
+    """(first physical line number, text) with backslash continuations joined.
+
+    Mirrors bash: a comment line never continues, and only an odd run of trailing
+    backslashes (no trailing whitespace) continues; `\\ ` or `\\\\` do not.
+    """
     out: list[tuple[int, str]] = []
     buf, start = "", 0
     for n, raw in enumerate(text.splitlines(), 1):
         if not buf:
             start = n
-        if raw.rstrip().endswith("\\"):
-            buf += raw.rstrip()[:-1] + " "
+            if raw.lstrip().startswith("#"):
+                out.append((n, raw))
+                continue
+        trailing = len(raw) - len(raw.rstrip("\\"))
+        if trailing % 2 == 1:
+            buf += raw[:-1] + " "
             continue
         out.append((start, buf + raw))
         buf = ""
@@ -39,22 +54,61 @@ def _logical_lines(text: str) -> list[tuple[int, str]]:
     return out
 
 
+def _is_isolated(rest: str) -> bool:
+    """Parse interpreter options from the text after `python`.
+
+    Parsing ends at `-c`, `-m`, `-`, `--` or the first non-option word; `-I` counts only
+    before that point.
+    """
+    toks = rest.split()
+    isolated = False
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        i += 1
+        if tok in ("-", "--") or not tok.startswith("-"):
+            break
+        if tok.startswith("--"):
+            continue
+        stop = False
+        for j, ch in enumerate(tok[1:], 1):
+            if ch == "I":
+                isolated = True
+            elif ch in "cm":
+                stop = True
+                break
+            elif ch in _ARG_OPTS:
+                if j == len(tok) - 1:
+                    i += 1  # argument is the next token
+                break
+        if stop:
+            break
+    return isolated
+
+
 def _non_isolated_invocations(text: str) -> list[str]:
     bad = []
     for n, line in _logical_lines(text):
         if line.lstrip().startswith("#"):
             continue
         for m in _PY_WORD.finditer(line):
-            # Everything after the interpreter, up to its first non-option word: -I must be
-            # among the leading options (`python3 -I -u -c ...`).
-            opts = []
-            for tok in line[m.end() :].split():
-                if not tok.startswith("-"):
-                    break
-                opts.append(tok)
-            if "-I" not in opts:
+            if _FILE_TEST_BEFORE.search(line[: m.start()]):
+                continue
+            if not _is_isolated(line[m.end() :]):
                 bad.append(f"bin/hos-cron:{n}: {line.strip()[:120]}")
     return bad
+
+
+# `python3 [opts] -m` / `-Im`: a module run that bypasses the isolated runner.
+_MODULE_CALL = re.compile(r"python[\d.]*\s+(?:-\S+\s+)*-[A-Za-z]*m\b")
+
+
+def _module_invocations(text: str) -> list[str]:
+    return [
+        f"bin/hos-cron:{n}: {line.strip()[:120]}"
+        for n, line in _logical_lines(text)
+        if not line.lstrip().startswith("#") and _MODULE_CALL.search(line)
+    ]
 
 
 class TestStaticGuard:
@@ -71,6 +125,14 @@ class TestStaticGuard:
             "x=${y:+$(python3 script.py)}",
             "python3 \\\n  -m scripts.x",
             "python scripts/x.py",
+            "# note \\\npython3 -m x",  # a comment never continues
+            "python3 - -I",  # -I after `-` is a script argument
+            "python3 -c -I",  # -I after -c is a program argument
+            "/usr/bin/python3 -m x",
+            "python3.11 -c 'pass'",
+            "python3 -m -I x",
+            "python3 -W -I -c 'pass'",  # -W consumes -I as its argument
+            "python3 \\ \n-I -c 'pass'",  # backslash-space is not a continuation
         ],
     )
     def test_guard_flags_bypass_shapes(self, line):
@@ -85,6 +147,13 @@ class TestStaticGuard:
             '_x=$(printf a | python3 -I -c "pass")',
             "# python3 -m comment",
             '[[ -x "$d/bin/python" ]]',
+            "[[ -x /usr/bin/python3 ]]",
+            "python3 -Iu -c 'pass'",
+            "python3 -uI -c 'pass'",
+            "python3 -I -W ignore -c 'pass'",
+            "python3 -Wignore -I -c 'pass'",
+            "/usr/bin/python3.12 -I -c 'pass'",
+            "python3 -Im x",  # isolated; the call-site test owns the -m ban
         ],
     )
     def test_guard_accepts_isolated_shapes(self, line):
@@ -258,6 +327,24 @@ class TestRunnerFlavours:
         assert text.count('"${_HOS_PYMOD_U[@]}"') == 3
 
     def test_every_module_call_site_goes_through_the_isolated_runner(self):
-        code = [ln for ln in HOS_CRON.read_text().splitlines() if not ln.lstrip().startswith("#")]
-        bad = [ln for ln in code if re.search(r"python3?\s+(-\S+\s+)*-m\b", ln)]
+        bad = _module_invocations(HOS_CRON.read_text())
         assert not bad, bad
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "python3 -m x",
+            "python3 -Im x",
+            "python3 -I \\\n  -m scripts.foo",
+            "/usr/bin/python3.11 -u -m x",
+        ],
+    )
+    def test_call_site_guard_catches_module_runs(self, text):
+        assert _module_invocations(text + "\n")
+
+    @pytest.mark.parametrize(
+        "text",
+        ['"${_HOS_PYMOD[@]}" scripts.x', "# python3 -m x", "python3 -I -c 'pass'"],
+    )
+    def test_call_site_guard_accepts_runner_use(self, text):
+        assert not _module_invocations(text + "\n")
