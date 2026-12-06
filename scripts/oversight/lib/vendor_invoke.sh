@@ -62,7 +62,45 @@
 #
 # Lens flags (e.g. `--sandbox --output-format json`) are the CALLER's — this
 # helper owns only the base command and the stdin contract, never prompt content.
-
+#
+# CREDENTIAL SCRUB (#2429 item 4; ruled A by ScottThurlow, 2026-11-24): the second
+# review runs unsandboxed holding the role's GitHub App token, and agy is agentic,
+# so the vendor CLIs (and anything they run) must never inherit it. The vendor is
+# launched as `env -u NAME -u NAME ... <base> <extra>`: argv carries credential
+# NAMES only, NEVER values. (An `env -i NAME=value` rebuild was rejected: `timeout`
+# stays alive as the parent for the whole run, so every value would sit in its
+# world-readable /proc/<pid>/cmdline, CWE-214.) The caller's shell is unchanged.
+#
+# NAMES come from the FULL inherited environment, via `env -0` written to a file in
+# this helper's temp dir and parsed NUL by NUL, so entries bash passes to children
+# but `compgen -e` omits (e.g. `OTHER-TOKEN`) are classified too. The policy lives
+# in ONE place, `_vendor_invoke_scrub_names` (evaluated at call time), which fills
+# _VENDOR_INVOKE_SCRUB_NAMES. Per name, in order:
+#   1. exact, case-sensitive vendor-auth allowlist -> KEEP: OPENAI_API_KEY,
+#      CODEX_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, GOOGLE_APPLICATION_CREDENTIALS
+#      (agy/codex use these to authenticate themselves);
+#   2. exact member of the fixed core set _VENDOR_INVOKE_CORE_SCRUB -> SCRUB;
+#   3. otherwise, matched case-insensitively (`nocasematch`, under LC_ALL=C so a
+#      tr_TR locale cannot mis-fold `i`), SCRUB when the name
+#        - contains TOKEN, SECRET, PASSWORD, PASSWD or PEM; or
+#        - starts with ANTHROPIC_, GITHUB_ or GH_; or
+#        - ends with _KEY, _API_KEY or _CREDENTIALS;
+#      everything else (PATH, HOME, TMPDIR, XDG_*, LANG/LC_*, vendor config, and
+#      non-matching odd names such as `weird.name`) is KEPT.
+# The core set (GH_TOKEN, GITHUB_TOKEN, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN,
+# CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, HOS_WORKER_PEM,
+# HOS_OVERSEER_PEM, HOS_HUMAN_PEM) is passed to `env -u` on EVERY launch, whatever
+# the listing returned (`env -u` of an unset name is harmless).
+#
+# FAIL CLOSED: vendor_invoke refuses to launch (class `harness`, detail
+# `env_scrub_failed`, return 1, the vendor is never started) when the listing
+# cannot be trusted: no temp file; `env -0` fails or is unsupported (a platform
+# without `env -0` refuses rather than leaks); the listing is empty; or any entry
+# lacks `=` or has an empty name; or the output ends in an unterminated record
+# (`env -0` NUL-terminates every entry, so newline-framed or truncated output is
+# refused). The allowlist and core comparisons are case-sensitive even when the
+# caller has `nocasematch` enabled (the caller's state is restored).
+#
 # shellcheck disable=SC2034
 # The six VENDOR_INVOKE_* globals are this library's public output contract,
 # read by the sourcing caller (see `second_review_failure_json` in
@@ -248,6 +286,95 @@ _vendor_invoke_is_arg_parse_error() {
     printf '%s' "$1" | grep -qE 'flag needs an argument|flag provided but not defined|^Usage of '
 }
 
+# The fixed core of the scrub policy (#2429 item 4): always removed, independent of
+# the pattern pass. Declared once (a second `source` must not trip `readonly`).
+if ! declare -p _VENDOR_INVOKE_CORE_SCRUB &>/dev/null; then
+    readonly _VENDOR_INVOKE_CORE_SCRUB=(
+        GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+        CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+        HOS_WORKER_PEM HOS_OVERSEER_PEM HOS_HUMAN_PEM
+    )
+fi
+
+# _vendor_invoke_is_core NAME — true iff NAME is in the fixed core scrub set.
+# Exact, case-sensitive compare whatever the caller's `nocasematch` is.
+_vendor_invoke_is_core() {
+    local c had_nocase=0 rc=1
+    shopt -q nocasematch && had_nocase=1
+    shopt -u nocasematch
+    for c in "${_VENDOR_INVOKE_CORE_SCRUB[@]}"; do
+        if [[ "$c" == "$1" ]]; then rc=0; break; fi
+    done
+    if [[ "$had_nocase" -eq 1 ]]; then shopt -s nocasematch; fi
+    return "$rc"
+}
+
+# _vendor_invoke_matches_pattern NAME — true iff NAME matches one of the
+# credential-shaped patterns (policy step 3). nocasematch gives the
+# case-insensitive match; it is saved and restored on every path, and LC_ALL=C is
+# local to this function so case folding is locale-independent.
+_vendor_invoke_matches_pattern() {
+    local LC_ALL=C had_nocase=0 rc=1
+    shopt -q nocasematch && had_nocase=1
+    shopt -s nocasematch
+    case "$1" in
+        *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*PEM*|ANTHROPIC_*|GITHUB_*|GH_*|*_KEY|*_API_KEY|*_CREDENTIALS)
+            rc=0 ;;
+    esac
+    if [[ "$had_nocase" -eq 1 ]]; then shopt -s nocasematch; else shopt -u nocasematch; fi
+    return "$rc"
+}
+
+# _vendor_invoke_scrub_names — the ONLY implementation of the credential policy
+# (#2429 item 4; see the header). Fills the global array
+# _VENDOR_INVOKE_SCRUB_NAMES (reset on every call) with the names of inherited
+# environment entries to remove from the vendor's environment. No eval; no values
+# are stored or printed. Returns 1 (fail closed) on any doubt about the listing.
+_vendor_invoke_scrub_names() {
+    # The allowlist and core comparisons must be case-SENSITIVE even if the caller
+    # enabled `nocasematch`: disable it for the duration and restore it on the one
+    # return path below.
+    local had_nocase=0 rc=0
+    shopt -q nocasematch && had_nocase=1
+    shopt -u nocasematch
+    _vendor_invoke_scrub_names_impl || rc=$?
+    if [[ "$had_nocase" -eq 1 ]]; then shopt -s nocasematch; fi
+    return "$rc"
+}
+
+_vendor_invoke_scrub_names_impl() {
+    _VENDOR_INVOKE_SCRUB_NAMES=()
+    local listing entry="" name rc=0
+    listing="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX")" || return 1
+    env -0 > "$listing" 2>/dev/null || rc=$?
+    if [[ "$rc" -ne 0 || ! -s "$listing" ]]; then
+        rm -f "$listing"
+        return 1
+    fi
+    # `env -0` NUL-terminates EVERY entry, so every record read here is complete.
+    while IFS= read -r -d '' entry; do
+        # Strict shape: `NAME=...` with a non-empty NAME. Anything else is a
+        # malformed listing and must refuse, never be skipped.
+        if [[ "$entry" != *=* || -z "${entry%%=*}" ]]; then
+            rm -f "$listing"
+            return 1
+        fi
+        name="${entry%%=*}"
+        case "$name" in
+            OPENAI_API_KEY|CODEX_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_APPLICATION_CREDENTIALS)
+                continue ;;
+        esac
+        if _vendor_invoke_is_core "$name" || _vendor_invoke_matches_pattern "$name"; then
+            _VENDOR_INVOKE_SCRUB_NAMES+=("$name")
+        fi
+    done < "$listing"
+    rm -f "$listing"
+    # A non-empty remainder is an unterminated trailing record (newline-framed or
+    # truncated output): refuse.
+    [[ -z "$entry" ]] || return 1
+    return 0
+}
+
 # vendor_invoke <vendor> <timeout_sec> <prompt_file> <stdout_file> [extra argv...]
 #
 # Returns 0 iff the child exited 0 AND stdout_file is non-empty. Always sets
@@ -257,7 +384,8 @@ _vendor_invoke_is_arg_parse_error() {
 #   VENDOR_INVOKE_DETAIL   ok | unknown_vendor | binary_not_found | not_executable |
 #                          exec_failed | argv_content_detected | vendor_nonzero_exit |
 #                          timeout | empty_output | arg_parse_failed |
-#                          prompt_too_large (class harness, never launched, #1718)
+#                          prompt_too_large (class harness, never launched, #1718) |
+#                          env_scrub_failed (class harness, never launched, #2429)
 #   VENDOR_INVOKE_STDERR   redacted, single-line, <=500-byte tail (D-5)
 #   VENDOR_INVOKE_BYTES    byte size of <prompt_file>
 #   VENDOR_INVOKE_MAX_BYTES effective prompt ceiling for the vendor ("" if unknown vendor)
@@ -327,8 +455,23 @@ vendor_invoke() {
     fi
 
     local stderr_file rc=0 raw_stderr stdout_bytes=0
+    # #2429 item 4: credential NAMES (never values) are removed from the vendor's
+    # environment with `env -u` (child-only; this shell keeps everything). Fail
+    # closed if the listing cannot be trusted. rc 127 from env, if the binary
+    # cannot be exec'd, still classifies as exec_failed below.
+    if ! _vendor_invoke_scrub_names; then
+        VENDOR_INVOKE_CLASS="harness"
+        VENDOR_INVOKE_DETAIL="env_scrub_failed"
+        VENDOR_INVOKE_STDERR="vendor_invoke: refused — could not compute the credential scrub list (env_scrub_failed); '${vendor}' was not launched"
+        echo "$VENDOR_INVOKE_STDERR" >&2
+        return 1
+    fi
+    local env_args=() n
+    for n in "${_VENDOR_INVOKE_CORE_SCRUB[@]}" ${_VENDOR_INVOKE_SCRUB_NAMES[@]+"${_VENDOR_INVOKE_SCRUB_NAMES[@]}"}; do
+        env_args+=(-u "$n")
+    done
     stderr_file="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX")"
-    with_timeout "$timeout_sec" "${base[@]}" "${extra[@]}" \
+    with_timeout "$timeout_sec" env "${env_args[@]}" "${base[@]}" "${extra[@]}" \
         < "$prompt_file" > "$stdout_file" 2> "$stderr_file" || rc=$?
     VENDOR_INVOKE_RC="$rc"
 
