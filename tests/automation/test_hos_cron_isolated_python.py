@@ -1,0 +1,168 @@
+"""#2429 S1 (CWE-427): bin/hos-cron must run every unsandboxed Python call isolated.
+
+bin/hos-cron runs Python outside the sandbox while holding the role's App token. A
+sandboxed model session can plant an untracked stdlib-shadow file (json.py, ...) in the
+clone; `python3 -m` / `python3 -c` put the cwd first on sys.path, so it would run with the
+token on the next cycle. These tests pin the two halves of the fix: a static guard that
+no invocation lacks `-I`, and a behavioral check of the module-runner argv prefixes.
+"""
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+HOS_CRON = REPO / "bin" / "hos-cron"
+
+# A python interpreter used as a command word: not a path component (`.../bin/python`),
+# not part of a longer identifier.
+_PY_WORD = re.compile(r"(?<![\w/.\-])python3?(?![\w\-./])")
+
+
+def _logical_lines(text: str) -> list[tuple[int, str]]:
+    """(first physical line number, text) with backslash continuations joined."""
+    out: list[tuple[int, str]] = []
+    buf, start = "", 0
+    for n, raw in enumerate(text.splitlines(), 1):
+        if not buf:
+            start = n
+        if raw.rstrip().endswith("\\"):
+            buf += raw.rstrip()[:-1] + " "
+            continue
+        out.append((start, buf + raw))
+        buf = ""
+    if buf:
+        out.append((start, buf))
+    return out
+
+
+def _non_isolated_invocations(text: str) -> list[str]:
+    bad = []
+    for n, line in _logical_lines(text):
+        if line.lstrip().startswith("#"):
+            continue
+        for m in _PY_WORD.finditer(line):
+            # Everything after the interpreter, up to its first non-option word: -I must be
+            # among the leading options (`python3 -I -u -c ...`).
+            opts = []
+            for tok in line[m.end() :].split():
+                if not tok.startswith("-"):
+                    break
+                opts.append(tok)
+            if "-I" not in opts:
+                bad.append(f"bin/hos-cron:{n}: {line.strip()[:120]}")
+    return bad
+
+
+class TestStaticGuard:
+    def test_every_python_invocation_in_hos_cron_is_isolated(self):
+        bad = _non_isolated_invocations(HOS_CRON.read_text())
+        assert not bad, "python invoked without -I (CWE-427, #2429):\n" + "\n".join(bad)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "python3 -m scripts.x",
+            'v=$(python3 -c "print(1)")',
+            "cd r && timeout 5 python3 -u -m scripts.x",
+            "x=${y:+$(python3 script.py)}",
+            "python3 \\\n  -m scripts.x",
+            "python scripts/x.py",
+        ],
+    )
+    def test_guard_flags_bypass_shapes(self, line):
+        assert _non_isolated_invocations(line + "\n")
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "python3 -I /abs/x.py",
+            "python3 -I -u -c 'pass'",
+            '_x=$(printf a | python3 -I -c "pass")',
+            "# python3 -m comment",
+            '[[ -x "$d/bin/python" ]]',
+        ],
+    )
+    def test_guard_accepts_isolated_shapes(self, line):
+        assert not _non_isolated_invocations(line + "\n")
+
+
+def _prefix_script() -> str:
+    """The helper's three assignments, lifted verbatim from bin/hos-cron."""
+    text = HOS_CRON.read_text()
+    lines = [ln for ln in text.splitlines() if re.match(r"_HOS_PYMOD(_PROG|_U)?=", ln)]
+    assert len(lines) == 3, lines
+    return "\n".join(lines)
+
+
+def _run(prefix: str, root: Path, cwd: Path, args: str, env_extra=None):
+    env = {"PATH": os.environ["PATH"], "REPO_ROOT": str(root)}
+    env.update(env_extra or {})
+    script = f'{_prefix_script()}\n"${{{prefix}[@]}}" {args}'
+    return subprocess.run(
+        ["bash", "-c", script], cwd=cwd, env=env, capture_output=True, text=True, timeout=60
+    )
+
+
+@pytest.fixture
+def planted(tmp_path):
+    """A fake repo root with one module, and a cwd holding stdlib-shadow plants."""
+    root = tmp_path / "root"
+    pkg = root / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "tool.py").write_text(
+        "import json, sys\n"
+        "if __name__ == '__main__':\n"
+        "    print(json.dumps({'name': __name__, 'argv': sys.argv[1:]}))\n"
+        "    sys.exit(7)\n"
+    )
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    marker = tmp_path / "pwned"
+    (cwd / "json.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+    return root, cwd, marker
+
+
+class TestIsolatedModuleRunner:
+    @pytest.mark.parametrize("prefix", ["_HOS_PYMOD", "_HOS_PYMOD_U"])
+    def test_cwd_stdlib_shadow_is_not_imported_and_module_runs_as_main(self, planted, prefix):
+        root, cwd, marker = planted
+        r = _run(prefix, root, cwd, "pkg.tool --flag 'a b'")
+        assert not marker.exists(), "planted json.py ran: cwd is on sys.path"
+        assert r.returncode == 7, r.stderr  # exit code propagated
+        assert '"name": "__main__"' in r.stdout  # run_name semantics
+        assert '"argv": ["--flag", "a b"]' in r.stdout  # root/module popped from argv
+
+    def test_the_old_invocation_was_exploitable(self, planted):
+        """Premise: without the helper, the same plant does run (the test has teeth)."""
+        root, cwd, marker = planted
+        env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(root)}
+        subprocess.run(
+            ["python3", "-m", "pkg.tool"], cwd=cwd, env=env, capture_output=True, timeout=60
+        )
+        assert marker.exists()
+
+    def test_pythonpath_and_cwd_do_not_widen_the_import_path(self, planted):
+        root, cwd, marker = planted
+        evil = cwd / "evil"
+        evil.mkdir()
+        (evil / "json.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+        r = _run("_HOS_PYMOD", root, cwd, "pkg.tool", env_extra={"PYTHONPATH": str(evil)})
+        assert not marker.exists()
+        assert r.returncode == 7, r.stderr
+
+    def test_residual_untracked_toplevel_module_resolves_for_unshadowed_names(self, planted):
+        """Known residual, closed by #2429 item 2 (untracked *.py in the trusted-checkout check).
+
+        The repo root is appended AFTER the stdlib, so a planted top-level module can only
+        win for a name nothing earlier provides (a repo-internal import such as `scripts`
+        or `bootstrap`). It cannot shadow the stdlib or site-packages.
+        """
+        root, cwd, _ = planted
+        (root / "plantedmod.py").write_text("print('planted-ran')\n")
+        r = _run("_HOS_PYMOD", root, cwd, "plantedmod")
+        assert "planted-ran" in r.stdout
