@@ -548,9 +548,11 @@ def prune_attempts(
     but only after the issue's state is verified ``closed`` server-side (an
     open issue or a failed lookup raises GitError and deletes nothing).
     A batched attempt may also carry unlanded work for another issue (#2291):
-    an attempt is kept, with a WARN, when any other ``#ref`` in its
-    ``base..tip`` commit messages is not verified ``closed`` (open, unknown,
-    lookup failure, or a git error reading the refs).
+    an attempt is kept, with a WARN, when any other issue it batches is not
+    verified ``closed`` (open, unknown, lookup failure, or a git error reading
+    the refs). Batched means named in a commit subject, after a closing keyword,
+    or in the branch-name slug (``_commit_issue_refs``, #2556); a bare mention
+    in a commit body does not pin the attempt.
     Otherwise keep ``keep`` (must exist) or the newest tip, delete the rest.
     The checked-out branch is never deleted. Raises GitError on git failure or
     an unknown ``keep``.
@@ -718,11 +720,12 @@ def _archive_guarded(git: GitRunner, branch: str, tip: str, base: str) -> Option
 
 def _closed_issue_deletable(git, names, tips, issue, base, issue_states, slug) -> "list[str]":
     """The attempts of a closed ``issue`` that are safe to delete (#2291): those
-    whose commits reference no issue other than ``issue`` that is not closed."""
+    that batch no issue other than ``issue`` that is not closed (#2556: see
+    ``_commit_issue_refs`` for what counts as batched)."""
     others: "dict[str, set[int]]" = {}
     safe: "list[str]" = []
     for name in names:
-        refs = _commit_issue_refs(git, base, tips[name])
+        refs = _commit_issue_refs(git, base, tips[name], name)
         if refs is None:
             print(f"WARN: '{name}' kept — cannot read its commit refs (git error)")
             continue
@@ -1079,6 +1082,10 @@ def is_protected_branch(name: str) -> bool:
 
 _WORKER_RE = re.compile(r"worker-(\d+)-")
 _ISSUE_REF_RE = re.compile(r"#(\d+)")
+_CLOSING_REF_RE = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*#(\d+)", re.IGNORECASE
+)
+_CYCLE_SUFFIX_RE = re.compile(r"(?:^|-)\d{12}-\d+$")
 # #2287 D4: names of local copies of a PR head (pr-7, pr7-check, pr-7-review...).
 # Group 1 is the PR number; the leading number wins (pr1830-809 -> #1830).
 REVIEW_RE = re.compile(r"pr-?([1-9][0-9]{0,6})(?:-(?:review|check|new|[0-9]+))?")
@@ -1210,13 +1217,28 @@ def _audit_guard(git: GitRunner, base: str, tip: str) -> Optional[str]:
     return "audit-content" if out.strip() else None
 
 
-def _commit_issue_refs(git: GitRunner, base: str, tip: str) -> "Optional[set[int]]":
-    """Every ``#<n>`` in the messages of ``base..tip`` (a batched branch carries
-    more than its name's issue). None on git failure."""
-    rc, out = git(["log", "--format=%B", f"{base}..{tip}"])
+def _commit_issue_refs(git: GitRunner, base: str, tip: str, branch: str) -> "Optional[set[int]]":
+    """The issues ``branch`` actually batches (#2556), not every issue its commits
+    mention. An issue ``M`` counts when ``#M`` is in a commit SUBJECT of ``base..tip``,
+    follows a closing keyword (close/fix/resolve and their forms) anywhere in a message,
+    or is an all-digit hyphen token of the branch-name slug (``worker-<N>-<slug>``, the
+    trailing ``-<stamp>-<pid>`` cycle suffix excluded). A bare ``#M`` in a body ("Refs
+    #M", "see #M") is prose and does not count. None on git failure."""
+    rc, out = git(["log", "--format=%B%x00", f"{base}..{tip}"])
     if rc != 0:
         return None
-    return {int(n) for n in _ISSUE_REF_RE.findall(out)}
+    found: "set[int]" = set()
+    for message in out.split("\x00"):
+        message = message.lstrip("\n")
+        if not message.strip():
+            continue
+        found.update(int(n) for n in _ISSUE_REF_RE.findall(message.split("\n", 1)[0]))
+        found.update(int(n) for n in _CLOSING_REF_RE.findall(message))
+    named = _WORKER_RE.match(branch)
+    if named:
+        slug = _CYCLE_SUFFIX_RE.sub("", branch[named.end() :])
+        found.update(int(t) for t in slug.split("-") if t.isdigit())
+    return found
 
 
 def reap_orphans(
@@ -1257,6 +1279,15 @@ def reap_orphans(
 
     ``issue_closed=False`` (CLI ``--no-issue-closed``, #2288 S3) suppresses rule D2 only:
     a closed-issue branch that has not landed is KEPT as ``issue-closed-unlanded``.
+
+    Rule D2 keeps a closed-issue branch (``issue-closed-batch-open``) only when it batches
+    another issue that is not closed: one named in a commit subject, after a closing keyword,
+    or in the branch-name slug. A bare ``#M`` in a commit body does not count (#2556).
+
+    ``duplicate-tip`` (#2556, LOCAL refs only, not archived: the tip survives on the kept
+    branch): when several local ``worker-<N>-*`` refs of one issue sit at the same tip, every
+    pending one is reaped except a survivor. The survivor is a ref decided or kept by another
+    rule if any exists, else the pending ref with an ownership record, else the greatest name.
 
     Archive-before-delete (#2293): a decision whose reason is in ``ARCHIVE_REASONS``
     writes ``refs/archive/reap/<branch>@<tip12>`` first (``remote_archive`` pushes it to
@@ -1449,8 +1480,7 @@ def reap_orphans(
                     d.reason = "open-pr"  # N5 outranks G1 in the table; both are KEEP
 
             # pass 1: N5, D1, and the issue numbers D1'/D2 will need
-            plans: "dict[int, dict]" = {}
-            needed: "set[int]" = set()
+            undecided: "list[_Ref]" = []
             for ref in pending:
                 prs = index.get(ref.name, [])
                 if ref.name in open_heads:
@@ -1467,6 +1497,38 @@ def reap_orphans(
                         _Decision(ref, True, "pr-merged", f"#{merged[0].get('number')}")
                     )
                     continue
+                undecided.append(ref)
+
+            # #2556: collapse same-tip duplicate attempts of one issue (local refs only)
+            decided_ids = {id(d.ref) for d in decisions if d.reap}
+            groups: "dict[tuple[int, str], list[_Ref]]" = {}
+            for ref in local_refs:
+                m = _WORKER_RE.match(ref.name)
+                if m and id(ref) not in decided_ids:
+                    groups.setdefault((int(m.group(1)), ref.tip), []).append(ref)
+            undecided_ids = {id(r) for r in undecided}
+            duplicates: "set[int]" = set()
+            for members in groups.values():
+                if len(members) < 2:
+                    continue
+                candidates = [r for r in members if id(r) in undecided_ids]
+                settled = [r for r in members if id(r) not in undecided_ids]
+                if settled:
+                    losers = candidates
+                else:
+                    candidates.sort(key=lambda r: (bool(recs_by_branch.get(r.name)), r.name))
+                    losers = candidates[:-1]
+                for ref in losers:
+                    duplicates.add(id(ref))
+                    decisions.append(_Decision(ref, True, "duplicate-tip"))
+
+            plans: "dict[int, dict]" = {}
+            needed: "set[int]" = set()
+            for ref in undecided:
+                if id(ref) in duplicates:
+                    continue
+                prs = index.get(ref.name, [])
+                covering = [p for p in prs if _covers(git, p, ref.tip)]
                 m = _WORKER_RE.match(ref.name)
                 plan: dict = {
                     "by_number": by_number,
@@ -1478,7 +1540,7 @@ def reap_orphans(
                 if plan["issue"] is not None:
                     needed.add(plan["issue"])
                     if issue_closed:
-                        plan["refs"] = _commit_issue_refs(git, base, ref.tip)
+                        plan["refs"] = _commit_issue_refs(git, base, ref.tip, ref.name)
                         needed |= plan["refs"] or set()
                 plans[id(ref)] = plan
 

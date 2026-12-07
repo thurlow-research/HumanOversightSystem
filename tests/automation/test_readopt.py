@@ -588,7 +588,7 @@ def test_prune_closed_dry_run_skips_open_ref_attempt(attempts, capsys):
 
 
 def test_prune_closed_git_error_on_ref_scan_keeps_attempts(attempts, capsys):
-    run = _failing_git(attempts, fail_prefix=("log", "--format=%B"))
+    run = _failing_git(attempts, fail_prefix=("log", "--format=%B%x00"))
     deleted = readopt.prune_attempts(
         attempts, 20, git=run, issue_closed=True, issue_state=closed, issue_states=_no_lookup
     )
@@ -1731,7 +1731,7 @@ def test_t18_closed_pr_on_open_issue_local_kept_remote_reaped(repo, capsys):
 
 def test_t19_batched_branch_with_open_issue_ref_is_kept(repo, capsys):
     git(repo, "checkout", "-q", "-b", "worker-80-x", "main")
-    commit(repo, "a.txt", "batched\n", "S1 work\n\nPart of #81")
+    commit(repo, "a.txt", "batched\n", "S1 work\n\nCloses #81")
     git(repo, "checkout", "-q", "main")
     for issues in ({80: "closed", 81: "open"}, {80: "closed"}):
         reap(repo, issues=issues, dry_run=True)
@@ -2046,7 +2046,7 @@ def test_git_error_in_landed_probe_keeps_branch(repo, capsys, fail_prefix):
 def test_git_error_on_closed_issue_commit_scan_keeps_branch(repo, capsys):
     make_branch(repo, "worker-62-x", "a.txt", "w\n")
     advance_main(repo, "a.txt", "main edit\n")  # conflict: not landed
-    run = _failing_git(repo, fail_prefix=("log", "--format=%B"))
+    run = _failing_git(repo, fail_prefix=("log", "--format=%B%x00"))
     assert reap(repo, issues={62: "closed"}, git=run) == 0
     assert "worker-62-x" in branches(repo)
     reap(repo, issues={62: "closed"}, git=run, dry_run=True)
@@ -4403,3 +4403,261 @@ def test_prune_shallow_count_excludes_current_when_others_doomed(repo, capsys, m
     assert failed == ["worker-51-b"]
     monkeypatch.setattr(readopt, "make_git", lambda r: run)
     assert readopt.main(["--repo", str(repo), "prune-attempts", "--issue", "51"]) == 3
+
+
+# =============================================================================
+# #2556: narrowed batch signal + same-tip duplicate collapse
+# =============================================================================
+
+
+def _msg_branch(repo, name, *msgs):
+    """Branch off main with one commit per message (each touches its own file)."""
+    git(repo, "checkout", "-q", "-b", name, "main")
+    for i, msg in enumerate(msgs):
+        commit(repo, f"{name.replace('/', '_')}-{i}.txt", f"{i}\n", msg)
+    git(repo, "checkout", "-q", "main")
+    return git(repo, "rev-parse", name)
+
+
+class _FakeLog:
+    """git runner whose ``log`` returns canned output (everything else is not used)."""
+
+    def __init__(self, out, rc=0):
+        self.out, self.rc, self.calls = out, rc, []
+
+    def __call__(self, args):
+        self.calls.append(list(args))
+        return self.rc, self.out
+
+
+def _refs(out, branch="worker-5-x"):
+    return readopt._commit_issue_refs(_FakeLog(out), "origin/main", "tip", branch)
+
+
+def test_refs_subject_counts_body_mention_does_not():
+    assert _refs("feat: x (#2214, #2349)\n\nsee #2100 and Refs #1549\n\x00") == {2214, 2349}
+
+
+def test_refs_second_commit_subject_is_a_subject():
+    assert _refs("body only\n\nsee #1\n\x00fix(#1549): y\n\x00") == {1549}
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["Closes #12", "closed #12", "Fixes: #12", "fixed #12", "RESOLVES #12", "Resolved:  #12"],
+)
+def test_refs_closing_keyword_variants_count(body):
+    assert _refs(f"subject\n\n{body}\n\x00") == {12}
+
+
+def test_refs_closing_keyword_takes_only_the_directly_following_number():
+    assert _refs("subject\n\nCloses #12 and see #13\n\x00") == {12}
+
+
+def test_refs_keyword_must_be_word_bounded_and_adjacent():
+    assert _refs("subject\n\nunfixed #12; prefix #13; closes the loop on #14\n\x00") == set()
+
+
+def test_refs_branch_slug_tokens_count_cycle_suffix_does_not():
+    name = "worker-2556-2100-narrow-261207182001-3089322"
+    assert _refs("subject\n\x00", name) == {2100}
+    assert _refs("subject\n\x00", "worker-9-261207182001-3089322") == set()
+    assert _refs("subject\n\x00", "fix/12-thing") == set()
+
+
+def test_refs_git_error_is_none():
+    assert readopt._commit_issue_refs(_FakeLog("", rc=128), "b", "t", "worker-1-x") is None
+
+
+def test_refs_reads_nul_separated_messages():
+    log = _FakeLog("s\x00")
+    _refs("s\x00")
+    readopt._commit_issue_refs(log, "origin/main", "tip", "worker-1-x")
+    assert log.calls == [["log", "--format=%B%x00", "origin/main..tip"]]
+
+
+def _d2_lines(repo, capsys, issues, **kw):
+    reap(repo, issues=issues, dry_run=True, **kw)
+    return lines_of(capsys)
+
+
+def test_d2_bare_body_mention_of_open_issue_is_reaped_archived(repo, capsys):
+    _msg_branch(repo, "worker-80-x", "S1 work\n\nPart of the epic (#2100)")
+    out = _d2_lines(repo, capsys, {80: "closed", 2100: "open"})
+    assert any(
+        ln.startswith("WOULD-REAP branch=worker-80-x reason=issue-closed") and "archive=" in ln
+        for ln in out
+    )
+    reap(repo, issues={80: "closed", 2100: "open"})
+    assert "worker-80-x" not in branches(repo)
+
+
+def test_d2_closing_keyword_naming_open_issue_is_kept(repo, capsys):
+    _msg_branch(repo, "worker-80-x", "S1 work\n\nCloses #2100")
+    out = _d2_lines(repo, capsys, {80: "closed", 2100: "open"})
+    assert any("KEEP branch=worker-80-x reason=issue-closed-batch-open" in ln for ln in out)
+
+
+def test_d2_subject_naming_open_issue_is_kept(repo, capsys):
+    _msg_branch(repo, "worker-80-x", "feat: batch (#80, #2100)")
+    out = _d2_lines(repo, capsys, {80: "closed", 2100: "open"})
+    assert any("KEEP branch=worker-80-x reason=issue-closed-batch-open" in ln for ln in out)
+
+
+def test_d2_branch_slug_naming_open_issue_is_kept_cycle_suffix_ignored(repo, capsys):
+    name = "worker-80-2100-slug-261207182001-3089322"
+    _msg_branch(repo, name, "plain work")
+    out = _d2_lines(repo, capsys, {80: "closed", 2100: "open"})
+    assert any(f"KEEP branch={name} reason=issue-closed-batch-open" in ln for ln in out)
+    other = "worker-81-slug-261207182001-3089322"
+    _msg_branch(repo, other, "plain work")
+    out = _d2_lines(repo, capsys, {81: "closed", 261207182001: "open", 3089322: "open"})
+    assert any(f"WOULD-REAP branch={other} reason=issue-closed" in ln for ln in out)
+
+
+def _prune_attempt(repo, msg):
+    _ref_commit(repo, "worker-20-old", msg)
+
+
+def test_prune_closed_bare_body_mention_does_not_pin(attempts):
+    _prune_attempt(attempts, "work\n\nPart of epic (#77)")
+    deleted = readopt.prune_attempts(
+        attempts, 20, issue_closed=True, issue_state=closed, issue_states=_no_lookup
+    )
+    assert "worker-20-old" in deleted
+
+
+def test_prune_closed_keyword_keeps_with_warn(attempts, capsys):
+    _prune_attempt(attempts, "work\n\nCloses #77")
+    deleted = readopt.prune_attempts(
+        attempts, 20, issue_closed=True, issue_state=closed, issue_states=lambda n: {77: "open"}
+    )
+    assert "worker-20-old" not in deleted and "worker-20-old" in branches(attempts)
+    assert "WARN: 'worker-20-old' kept" in capsys.readouterr().out
+
+
+def test_prune_closed_subject_keeps(attempts):
+    _prune_attempt(attempts, "fix(#77): thing")
+    deleted = readopt.prune_attempts(
+        attempts, 20, issue_closed=True, issue_state=closed, issue_states=lambda n: {77: "open"}
+    )
+    assert "worker-20-old" not in deleted
+
+
+def test_prune_closed_dry_run_deletes_nothing_for_narrowed_refs(attempts, capsys):
+    _prune_attempt(attempts, "work\n\nPart of epic (#77)")
+    before = branches(attempts)
+    readopt.prune_attempts(
+        attempts,
+        20,
+        issue_closed=True,
+        dry_run=True,
+        issue_state=closed,
+        issue_states=_no_lookup,
+    )
+    assert "WOULD-DELETE branch=worker-20-old" in capsys.readouterr().out
+    assert branches(attempts) == before
+
+
+def test_2137_shape_three_attempts_citing_open_epic_all_pruned(repo):
+    for n in ("a", "b", "c"):
+        _msg_branch(repo, f"worker-2137-{n}", f"S{n} work\n\nPart of epic (#2100)\nRefs #1549")
+    deleted = readopt.prune_attempts(
+        repo, 2137, issue_closed=True, issue_state=closed, issue_states=_no_lookup
+    )
+    assert sorted(deleted) == ["worker-2137-a", "worker-2137-b", "worker-2137-c"]
+
+
+def _dup_pair(repo, a="worker-90-a", b="worker-90-b"):
+    tip = make_old_branch(repo, a)
+    git(repo, "branch", b, a)
+    return tip
+
+
+def test_duplicate_tip_reaps_lesser_name_keeps_survivor(repo, capsys):
+    tip = _dup_pair(repo)
+    reap(repo, issues={90: "open"}, dry_run=True)
+    assert any(
+        "KEEP branch=worker-90-b reason=unlanded-open-issue" in ln for ln in lines_of(capsys)
+    )
+    reap(repo, issues={90: "open"})
+    out = lines_of(capsys)
+    assert f"REAPED branch=worker-90-a reason=duplicate-tip where=local pr=- tip={tip}" in out
+    assert not any(ln.startswith("ARCHIVED") for ln in out)
+    assert branches(repo) >= {"worker-90-b"} and "worker-90-a" not in branches(repo)
+    assert git(repo, "for-each-ref", "refs/archive/") == ""
+
+
+def test_duplicate_tip_prefers_recorded_ref_over_greater_name(repo, capsys):
+    _dup_pair(repo)
+    write_record(repo, "worker-90-a")
+    reap(repo, issues={90: "open"})
+    out = lines_of(capsys)
+    assert any(ln.startswith("REAPED branch=worker-90-b reason=duplicate-tip") for ln in out)
+    assert "worker-90-a" in branches(repo)
+
+
+def test_duplicate_tip_non_pending_ref_is_the_survivor(repo, capsys):
+    _dup_pair(repo, "worker-90-a", "worker-90-b")
+    git(repo, "branch", "worker-90-c", "worker-90-b")
+    now = time.time() + 10 * 86400
+    rec = write_record(repo, "worker-90-c", age_secs=0)
+    os.utime(rec, (now - 3600, now - 3600))
+    reap(repo, issues={90: "open"}, now=now, dry_run=True)
+    assert any("KEEP branch=worker-90-c reason=grace" in ln for ln in lines_of(capsys))
+    reap(repo, issues={90: "open"}, now=now)
+    out = lines_of(capsys)
+    reaped = {ln.split()[1] for ln in out if "reason=duplicate-tip" in ln}
+    assert reaped == {"branch=worker-90-a", "branch=worker-90-b"}
+    assert "worker-90-c" in branches(repo)
+
+
+def test_duplicate_tip_never_reaps_current_branch(repo, capsys):
+    _dup_pair(repo)
+    git(repo, "checkout", "-q", "worker-90-a")
+    reap(repo, issues={90: "open"})
+    assert "worker-90-a" in branches(repo)
+    assert "worker-90-b" not in branches(repo)
+
+
+def test_duplicate_tip_different_issues_not_grouped(repo, capsys):
+    _dup_pair(repo, "worker-90-a", "worker-91-a")
+    reap(repo, issues={90: "open", 91: "open"})
+    assert "duplicate-tip" not in "\n".join(lines_of(capsys))
+    assert branches(repo) >= {"worker-90-a", "worker-91-a"}
+
+
+def test_duplicate_tip_different_tips_not_grouped(repo, capsys):
+    make_old_branch(repo, "worker-90-a")
+    make_old_branch(repo, "worker-90-b")
+    reap(repo, issues={90: "open"})
+    assert "duplicate-tip" not in "\n".join(lines_of(capsys))
+
+
+def test_duplicate_tip_remote_refs_are_not_deduped(repo, capsys):
+    tip = make_old_branch(repo, "worker-90-a")
+    push_branch(repo, "worker-90-a")
+    push_branch(repo, "worker-90-b", "worker-90-a")
+    reap(repo, issues={90: "open"}, do_local=False)
+    assert "duplicate-tip" not in "\n".join(lines_of(capsys))
+    assert {"worker-90-a", "worker-90-b"} <= set(remote_heads_of(repo))
+    assert tip
+
+
+def test_duplicate_tip_dry_run_prints_would_reap_and_deletes_nothing(repo, capsys):
+    tip = _dup_pair(repo)
+    before = branches(repo)
+    reap(repo, issues={90: "open"}, dry_run=True)
+    out = lines_of(capsys)
+    assert f"WOULD-REAP branch=worker-90-a reason=duplicate-tip where=local pr=- tip={tip}" in out
+    assert not any("archive=" in ln for ln in out)
+    assert branches(repo) == before
+
+
+def test_duplicate_tip_honours_max_deletions(repo, capsys):
+    _dup_pair(repo)
+    git(repo, "branch", "worker-90-c", "worker-90-b")
+    reap(repo, issues={90: "open"}, max_deletions=1)
+    out = lines_of(capsys)
+    assert sum(ln.startswith("REAPED") for ln in out) == 1
+    assert sum(ln.startswith("DEFERRED") for ln in out) == 1
