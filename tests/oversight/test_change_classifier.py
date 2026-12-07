@@ -812,3 +812,139 @@ def test_2254_lookahead_excludes_only_exact_plural(line):
 )
 def test_2254_unchanged_route_alternatives_still_signal(line):
     assert _route_signal("app/urls.py", line) is True
+
+
+# ── #2454: prompts/ and test files cannot add user-facing state ──────────────
+_STATE_LINE = "    " + "STATUS_" + 'UNVERIFIED = "unverified"'
+
+
+def _signals(path, line):
+    return {s["signal"] for s in cc.detect_structural([("M", path)], {path: [line]})}
+
+
+@pytest.mark.parametrize(
+    "path,line",
+    [
+        (
+            "prompts/scripts/oversight/suspension_manager.v2393.md",
+            "- If `main != wt` \u2192 new status `unverified` (`" + _STATE_LINE.strip() + "`, exit",
+        ),
+        (
+            "tests/oversight/test_suspension_verified.py",
+            '    assert sm._STATUS_EXIT[st["status"]] == 6',
+        ),
+        ("tests/oversight/test_x.py", _STATE_LINE),
+        ("prompts/x.md", _STATE_LINE),
+    ],
+)
+def test_2454_evidence_lines_not_state(path, line):
+    assert "new-user-facing-state" not in _signals(path, line)
+
+
+def test_2454_evidence_state_token_is_real_in_app_path():
+    # Guards the evidence above: the test line itself does match the signature elsewhere.
+    for path in ("app/models.py", "src/state.py"):
+        assert "new-user-facing-state" in _signals(path, _STATE_LINE)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "app/contests/models.py",
+        "latest_results.py",
+        "attests/x.py",
+        "myprompts/x.md",
+        "docs/prompts/x.md",
+        "app/test_utils.txt",
+        "a/contest.py",
+    ],
+)
+def test_2454_path_boundaries_still_flagged(path):
+    assert "new-user-facing-state" in _signals(path, _STATE_LINE)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/oversight/test_x.py",
+        "tests/oversight/test_suspension_verified.py",
+        "pkg/tests/sub/test_a.py",
+        "app/__tests__/c.test.ts",
+        "tests/b_test.py",
+        "__tests__/c.spec.jsx",
+        "app/__tests__/c.spec.js",
+        "tests/c.test.tsx",
+    ],
+)
+def test_2454_test_paths_exempt(path):
+    assert "new-user-facing-state" not in _signals(path, _STATE_LINE)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "app/tests/models.py",
+        "tests/x.py",
+        "pkg/tests/conftest.py",
+        "app/__tests__/a.ts",
+        "src/test_models.py",
+        "a/test_b.py",
+        "a/b_test.py",
+        "a/c.test.ts",
+        "a/c.spec.jsx",
+        "attests/test_x.py",
+        "mytests/test_x.py",
+    ],
+)
+def test_2454_ruling_b_non_test_named_or_outside_tests_dir_flagged(path):
+    assert "new-user-facing-state" in _signals(path, _STATE_LINE)
+
+
+@pytest.mark.parametrize("path", ["tests/oversight/test_a.py", "prompts/x.md"])
+def test_2454_exemption_is_scoped_to_state_signal(path):
+    assert "new-permission-or-auth-state" in _signals(path, "@login_" + "required")
+    assert "new-user-flow-or-route" in _signals(path, "pa" + 'th("x/", v)')
+
+
+@pytest.mark.parametrize("path", ["prompts/state.py", "prompts/pkg/__init__.py", "prompts/x.md.py"])
+def test_2454_prompts_non_markdown_still_flagged(path):
+    assert "new-user-facing-state" in _signals(path, _STATE_LINE)
+
+
+def test_2454_importable_module_in_tests_dir_is_flagged():
+    # Ruling B closes the CWE-693 vector: a non-test-named module under tests/ that
+    # production code could import is no longer exempt.
+    assert "new-user-facing-state" in _signals("app/tests/models.py", _STATE_LINE)
+
+
+def test_2454_remaining_accepted_residual():
+    # Accepted residual (ruling B): a test-named file inside a tests/ dir stays exempt.
+    assert "new-user-facing-state" not in _signals("tests/pkg/test_mod.py", _STATE_LINE)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/test_x.py.bak",
+        "tests/test_x.pyc",
+        "tests/a_test.py.txt",
+        "app/__tests__/c.test.ts.map",
+        "tests/c.spec.jsx.snap",
+    ],
+)
+def test_2454_basename_must_end_at_extension(path):
+    # Kills the dropped-`$` mutant: a test-named prefix with a trailing suffix is not a test file.
+    assert "new-user-facing-state" in _signals(path, _STATE_LINE)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/xtest_a.py",
+        "tests/sub/mytest_a.py",
+        "app/__tests__/pretest_a.py",
+    ],
+)
+def test_2454_test_prefix_must_start_the_basename(path):
+    # Kills a directory-part `.*` mutant: `test_` must begin the basename, not be a mid-name substring.
+    assert "new-user-facing-state" in _signals(path, _STATE_LINE)
