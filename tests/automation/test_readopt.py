@@ -4661,3 +4661,149 @@ def test_duplicate_tip_honours_max_deletions(repo, capsys):
     out = lines_of(capsys)
     assert sum(ln.startswith("REAPED") for ln in out) == 1
     assert sum(ln.startswith("DEFERRED") for ln in out) == 1
+
+
+# --- #2556 unit-test round 1: gaps named by code review + surviving mutants ---
+
+
+def _real_refs(repo, branch):
+    return readopt._commit_issue_refs(readopt.make_git(repo), "main", branch, branch)
+
+
+def test_refs_real_git_older_subject_counts_when_newest_commit_is_body_only(repo):
+    # git emits newest first, "<msg>\n\x00\n<msg>\n\x00\n": pins the NUL split (an unsplit
+    # log would read only the newest commit's first line) and the leading-newline strip.
+    _msg_branch(repo, "worker-5-x", "fix(#1549): older", "newest\n\nsee #1 and Refs #2")
+    assert _real_refs(repo, "worker-5-x") == {1549}
+
+
+def test_refs_real_git_closing_keyword_in_older_commit_body_counts(repo):
+    _msg_branch(repo, "worker-5-x", "older\n\nCloses #2100", "newest, plain")
+    assert _real_refs(repo, "worker-5-x") == {2100}
+
+
+def test_refs_real_git_commits_on_base_are_not_scanned(repo):
+    commit(repo, "landed.txt", "y\n", "land (#4242)")  # in the branch's ancestry via main
+    _msg_branch(repo, "worker-5-x", "branch work")
+    assert _real_refs(repo, "worker-5-x") == set()
+
+
+def test_refs_leading_newline_between_messages_is_stripped():
+    # real git separates records with "\n"; the second subject sits after that newline
+    assert _refs("body only\n\nsee #1\n\x00\nfix(#1549): y\n\x00\n") == {1549}
+
+
+def test_refs_blank_messages_are_skipped():
+    assert _refs("\x00\n\x00  \n\x00") == set()
+
+
+def test_refs_closing_keyword_is_case_insensitive_and_colon_optional():
+    assert _refs("s\n\nCLOSES #3\nfixes: #4\nResolve #5\n\x00") == {3, 4, 5}
+
+
+def test_refs_unrelated_word_before_number_does_not_count():
+    assert _refs("s\n\nfixture #3 and closer #4 and prefixed #5\n\x00") == set()
+
+
+def test_refs_slug_ignores_non_digit_tokens_and_keeps_multiple_digit_tokens():
+    assert _refs("s\x00", "worker-5-12-x9-34-slug-261207182001-3089322") == {12, 34}
+
+
+def test_refs_branch_not_worker_named_adds_nothing_from_slug():
+    assert _refs("s\x00", "feature-77-88-thing") == set()
+
+
+def test_refs_slug_without_cycle_suffix_keeps_trailing_digit_token():
+    assert _refs("s\x00", "worker-5-slug-2100") == {2100}
+
+
+def test_duplicate_tip_two_recorded_refs_keep_the_greatest_name(repo, capsys):
+    _dup_pair(repo)
+    write_record(repo, "worker-90-a")
+    write_record(repo, "worker-90-b")
+    reap(repo, issues={90: "open"})
+    out = lines_of(capsys)
+    assert any(ln.startswith("REAPED branch=worker-90-a reason=duplicate-tip") for ln in out)
+    assert "worker-90-b" in branches(repo)
+
+
+def test_duplicate_tip_unrecorded_greater_name_loses_to_recorded_lesser(repo, capsys):
+    _dup_pair(repo, "worker-90-a", "worker-90-b")
+    git(repo, "branch", "worker-90-c", "worker-90-b")
+    write_record(repo, "worker-90-b")
+    reap(repo, issues={90: "open"})
+    reaped = {ln.split()[1] for ln in lines_of(capsys) if "reason=duplicate-tip" in ln}
+    assert reaped == {"branch=worker-90-a", "branch=worker-90-c"}
+    assert "worker-90-b" in branches(repo)
+
+
+def test_duplicate_tip_three_way_group_keeps_exactly_one(repo, capsys):
+    _dup_pair(repo)
+    git(repo, "branch", "worker-90-c", "worker-90-b")
+    reap(repo, issues={90: "open"})
+    reaped = {ln.split()[1] for ln in lines_of(capsys) if "reason=duplicate-tip" in ln}
+    assert reaped == {"branch=worker-90-a", "branch=worker-90-b"}
+    assert "worker-90-c" in branches(repo)
+
+
+def test_every_ref_gets_exactly_one_decision_line(repo, capsys):
+    _dup_pair(repo)
+    git(repo, "branch", "worker-90-c", "worker-90-b")
+    make_old_branch(repo, "worker-91-a")
+    out = _d2_lines(repo, capsys, {90: "open", 91: "open"})
+    named = [ln.split()[1] for ln in out if ln.startswith(("WOULD-REAP", "KEEP"))]
+    assert len(named) == len(set(named))
+    assert {f"branch=worker-90-{n}" for n in "abc"} | {"branch=worker-91-a"} <= set(named)
+
+
+def test_duplicate_tip_loser_with_fresh_open_pr_is_kept_by_the_recheck(repo, capsys):
+    _dup_pair(repo)
+    listed = [pr("unrelated-x", OTHER_SHA, merged=True, number=999)]
+    opened = [pr("worker-90-a", OTHER_SHA, state="open", number=5)]
+    reap(repo, issues={90: "open"}, pulls=lambda state: opened if state == "open" else listed)
+    out = lines_of(capsys)
+    assert not any(ln.startswith("REAPED") for ln in out)
+    assert branches(repo) >= {"worker-90-a", "worker-90-b"}
+    assert "recheck=done" in out[-1] and "reaped_local=0" in out[-1]
+
+
+def test_duplicate_tip_only_groups_names_starting_with_worker_issue(repo, capsys):
+    _dup_pair(repo, "x-worker-90-a", "x-worker-90-b")
+    reap(repo, issues={90: "open"})
+    assert "duplicate-tip" not in "\n".join(lines_of(capsys))
+    assert branches(repo) >= {"x-worker-90-a", "x-worker-90-b"}
+
+
+def test_duplicate_tip_pr_merged_ref_is_not_a_group_member(repo, capsys):
+    tip = _dup_pair(repo)
+    merged = pr("worker-90-a", tip, merged=True, number=7)
+    out = _d2_lines(repo, capsys, {90: "open"}, prs=[merged])
+    assert any(ln.startswith("WOULD-REAP branch=worker-90-a reason=pr-merged") for ln in out)
+    assert any("KEEP branch=worker-90-b reason=unlanded-open-issue" in ln for ln in out)
+    assert "duplicate-tip" not in "\n".join(out)
+
+
+def test_duplicate_tip_loser_and_d2_survivor_are_covered_by_the_survivors_archive(repo, capsys):
+    tip = _dup_pair(repo)
+    reap(repo, issues={90: "closed"})
+    out = lines_of(capsys)
+    assert f"REAPED branch=worker-90-a reason=duplicate-tip where=local pr=- tip={tip}" in out
+    assert any(ln.startswith("REAPED branch=worker-90-b reason=issue-closed") for ln in out)
+    archived = [ln for ln in out if ln.startswith("ARCHIVED")]
+    assert len(archived) == 1 and "branch=worker-90-b " in archived[0]
+    assert git(repo, "rev-parse", f"refs/archive/reap/worker-90-b@{tip[:12]}") == tip
+    assert git(repo, "for-each-ref", "refs/archive/reap/worker-90-a*") == ""
+    assert {"worker-90-a", "worker-90-b"}.isdisjoint(branches(repo))
+
+
+def test_duplicate_tip_loser_reaped_even_when_survivor_archive_fails_tip_stays_on_survivor(
+    repo, capsys, monkeypatch
+):
+    tip = _dup_pair(repo)
+    monkeypatch.setattr(readopt, "_write_local_archive", lambda git, branch, t: False)
+    reap(repo, issues={90: "closed"})
+    out = lines_of(capsys)
+    assert any(ln.startswith("REAPED branch=worker-90-a reason=duplicate-tip") for ln in out)
+    assert any("KEEP branch=worker-90-b reason=archive-failed" in ln for ln in out)
+    assert git(repo, "rev-parse", "worker-90-b") == tip
+    assert "worker-90-a" not in branches(repo)
