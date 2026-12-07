@@ -184,6 +184,26 @@ INTERNAL_TOOLING = re.compile(r"^(scripts|bootstrap|bin)/")
 # alternative is ignored; every other alternative on the same line still matches.
 INTERNAL_TOOLING_EXEMPT = {"new-user-facing-state": re.compile(_CHOICES_ALT)}
 
+# Provenance and test files cannot add user-facing state (#2454, same class as #2201).
+# `prompts/` (repo-root) holds coder-brief provenance artifacts, which are Markdown,
+# that quote state tokens as prose; only `.md` is exempt so real code there stays
+# scanned. The generated code they describe is in the same diff and scanned at its own
+# path. Test files assert on state constants of the code under test, which is scanned at
+# its own path. Test files are exempt only when test-named AND inside a `tests/` or
+# `__tests__/` directory (#2454 ruling B): a bare `tests/` component or a bare test-named
+# basename would let an importable module (e.g. app/tests/models.py) hide a state enum
+# from the Condition-10 gate (CWE-693). Accepted residual: a test-named file under tests/
+# that production code imports. Applies ONLY to the signatures named here; every other
+# signature still scans these paths. Under an unanchored `search`, `([^/]+/)*` makes the
+# worst case quadratic in path length; bounded by PATH_MAX for git paths.
+NON_STATE_PATHS = re.compile(
+    r"^prompts/.*\.md$"
+    r"|(^|/)(tests|__tests__)/([^/]+/)*"
+    r"(test_[^/]*\.py|[^/]*_test\.py|[^/]*\.(test|spec)\.(js|jsx|ts|tsx))$"
+)
+# signature name -> path regex for which the WHOLE signature is skipped.
+PATH_EXEMPT_SIGNATURES = {"new-user-facing-state": NON_STATE_PATHS}
+
 # ── Structural-modification detection (SPEC-121) ─────────────────────────────
 # Tracked design/spec documents and the keyword sets that make one of their
 # sections "structural". A diff that both removes AND adds a line in such a
@@ -501,6 +521,9 @@ def detect_structural(name_status, added) -> list[dict]:
         crx = re.compile(rx)
         for f, lines in added.items():
             if FRAMEWORK_TOOLING.search(f):
+                continue
+            path_exempt = PATH_EXEMPT_SIGNATURES.get(name)
+            if path_exempt and path_exempt.search(f):
                 continue
             exempt = INTERNAL_TOOLING_EXEMPT.get(name) if INTERNAL_TOOLING.search(f) else None
             for ln in lines:
