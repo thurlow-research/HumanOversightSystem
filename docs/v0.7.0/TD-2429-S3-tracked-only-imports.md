@@ -357,3 +357,45 @@ Amended in place: §3 (hook), §4 (trusted-checkout), §5 (T-4, T-6..T-8, S-4 ad
 | Ops NITs | A distinct WARN for the pycache `mkdir` failure (still rc 75); `anchor=<12 hex>` in the refusal WARN. |
 | Reliability NIT-1 (wrong constant named in a comment) | The comment now names the shared module; the constant it named no longer exists. |
 | Found while fixing (not in the reviews) | git skips an unopenable directory and exits 0, so a mode-0311 package directory was invisible; any git stderr now fails closed (`unreadable`). |
+
+## Architect review — iteration 3 (post-review amendment, 2026-12-07)
+
+Reviewed: the amended §3–§6, the round-2 resolution table, and the diff `68461fdc3..a2e017a01` (`bin/hos-cron`, `bin/lib/pymod_runner.py`, `scripts/automation/lib/untracked_code.py`, `overseer_second_review.py`).
+
+**Verdict: CHANGES REQUIRED. One MUST_FIX item, and it is small.** The rest of the amendment is approved as built.
+
+### MUST_FIX
+
+**MF-7. `MAX_ENTRIES` counts git-listed entries, so the check will permanently fail closed as the untracked audit log grows.** `check()` calls `scan.count()` for every entry that `ls-files` prints, including the plain untracked `audit/log/**/*.json` records that it then ignores. Measured on this Worker clone: `check()` returns `ok`, but `seen=39,026`, and 38,982 of those are untracked `audit/log` records. The month buckets show about 11.6k–13.8k a month (the known #1803 gap). The Overseer clone already holds 21,472. At that rate the 200k cap is reached in roughly one to two years. From then on, every OSR phase becomes `walk-limit` and the second review stops for good. That outcome is fail-closed and diagnosable, but it is a predictable wedge caused by benign data. The cap exists to bound the **filesystem walk** of untracked directories. Git's own listing is already bounded by the 60 s git timeout and the 90 s wrapper, and each listed entry costs one `lstat` (about 100 ms total on this clone). Required change:
+- Apply `MAX_ENTRIES` only to children visited inside `_walk`, and do not count listed entries.
+- Add a T-7 unit test that runs with a monkeypatched small cap. N listed plain-data files above the cap must stay `ok`, and a walked untracked directory holding more than the cap must give `walk-limit`.
+- No TD text beyond this note is needed. §4's "a tree of more than `MAX_ENTRIES`" is read as "a walked tree".
+
+### Approved as built (with reasons)
+
+- **Hook, lexical and real path views.** The rule correctly closes both symlink directions. A view under the root is refused unless `lexical == real`, the file is a `.py`, and it is in T. `root` and `getcwd()` are both physical paths, so tracked files compare equal. A tracked symlink is refused, which is consistent with D2. Install-time binding is preserved: `normpath` was added, and the hook still does no imports or `open`.
+- **`ctypes.dlopen`** (an audit event since 3.8). The hook ignores `None` and bare sonames, which are resolved by the loader search path, never the cwd. Every path under the root is refused. That is correct, since nothing under the root is a legitimate shared object.
+- **One shared implementation** (`untracked_code.check`) replaces the duplicated pathspecs, and is used by both callers. This is the right structural fix: the parity drift is gone by construction, and T-7's static test pins it.
+  - `--directory` plus its own walk that never follows symlinks closes MF-2 (nested `.git` hides a package) and MF-3 (untracked symlink to a directory).
+  - Refusing any untracked symlink is deliberately broad, and correct.
+  - Treating any git stderr as fail-closed correctly closes the mode-0311 hole. Liveness note: any *persistent* benign git warning in the overseer clone now disables OSR every cycle. The audit `detail=` names the first stderr line, so it is diagnosable. I accept that: a git warning during a trust check deserves a human look.
+- **Skipping dot-directories and `__pycache__`** is consistent with §4. A symlink named `__pycache__` or `.x` is still a listed file entry, so it is `lstat`ed and refused.
+- **Sanitization.** Python reduces the sample to `[A-Za-z0-9._/+@-]`, and bash then restricts the whole line to a superset and truncates it to 300 characters. No field can be forged (CWE-117). The fixed `n=`/`first=` tokens are the only `=` characters.
+- **Cause ordering** (`branch` → `head` → `dirty` → shared check), and the rule that any non-0/1 rc is `unreadable rc=<n>`: correct and fail-closed. Labelling `walk-limit` as cause `untracked-code` is slightly imprecise, but `detail` carries the real reason. That is acceptable.
+- **Timeouts:** `--kill-after=10 90` on the wrapper and 60 s on the inner git read. Correct.
+- **`_HOS_PYMOD_OK`:** it is reset at each `_hos_pymod_set_anchor` and set only on a successful self-check, and `_audit` fails fast. Correct. SHOULD (not blocking): the "audit event dropped" WARN prints once per event. In a repo with no `origin/main` that is dozens of lines per cycle. Consider printing it once per anchor epoch.
+- **File count:** 12, under the 15-file cap.
+
+### Ruling on the pre-merge window
+
+**Accepted.** One correction to how the window was described: `overseer_second_review` imports `untracked_code` at module top. So until that file is tracked at the anchor, the runner refuses the **whole** module, not just `_trusted_checkout`. Both `overseer_second_review run` and `mark-hold-label` exit non-zero. Both outcomes are fail-closed: `run` gives a phase error or hold, and with `mark-hold-label` the label stands.
+
+The window only exists where the working tree carries this branch but the anchor's `origin/main` does not. That means this branch's own clone and test fixtures, and the Worker clone does not run OSR. In the overseer clone, the first cycle after merge goes through these steps in order:
+1. the fetch at 1667;
+2. the re-anchor;
+3. the fast-forward;
+4. then OSR at ~2790, so the file is both in T and on disk.
+
+So in production the window is empty, apart from the pre-existing hazard of bash reading a script that is replaced mid-run, which this slice does not change. No transitional fallback is permitted: a fallback that served the module untracked would reopen the exact hole this slice closes.
+
+**Next:** `coder` applies MF-7 and its test. Re-review by the architect is not required if the change is limited to moving the `count()` calls and adding the T-7 test. `code-reviewer` confirms that scope. Any wider change returns here.
