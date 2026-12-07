@@ -713,7 +713,33 @@ class TestReplacementPrDedup:
         assert len(bodies) == 1
         assert bounce_count("cid-1", repo_root=str(tmp_path)) == 1
 
-    @pytest.mark.parametrize("legacy_pr", [_NO_PR, True])
+    def test_t_bg_11_legacy_failures_path_replacement_pr_gets_a_fresh_bounce(self, tmp_path):
+        bodies = []
+        a, b, c = self._ctx(bodies=bodies)
+        with a, b, c:
+            first = self._bounce_legacy(tmp_path, 10)
+            second = self._bounce_legacy(tmp_path, 11)
+            again = self._bounce_legacy(tmp_path, 11)
+        assert first.skipped is False and second.skipped is False
+        assert second.comment_url is not None and len(bodies) == 2
+        assert again.skipped is True and len(bodies) == 2
+        events = bounce_events("cid-1", repo_root=str(tmp_path))
+        assert sorted(e["pr"] for e in events) == [10, 11]
+
+    def _bounce_legacy(self, tmp_path, pr_number):
+        return record_pr_bounce(
+            OWNER,
+            REPO,
+            pr_number,
+            cid="cid-1",
+            reason_category="REGISTER_GAP",
+            summary="s",
+            repo_root=str(tmp_path),
+            failures=["register-missing"],
+            head_sha=HEAD,
+        )
+
+    @pytest.mark.parametrize("legacy_pr", [_NO_PR, True, "10"])
     def test_t_bg_13_event_without_an_int_pr_dedupes_for_any_pr(self, tmp_path, legacy_pr):
         _prior_event(tmp_path, legacy_pr)
         assert bounced_on_head("cid-1", HEAD, repo_root=str(tmp_path), pr_number=99)
@@ -873,6 +899,13 @@ class TestRepairBounceFinalize:
         self._bounced(tmp_path)
         event = {**event, "actor": {"login": login}}
         assert self._repair(tmp_path, [event]) == []
+        assert not self._wrote_label() and not self.to_draft.called
+
+    def test_deliberate_act_is_judged_against_this_prs_own_bounce_time(self, tmp_path):
+        # #2547: a later bounce of a replacement PR at the same head must not move T.
+        self._bounced(tmp_path)  # PR 123 bounced at T_BOUNCE
+        _prior_event(tmp_path, 999, ts="2026-10-31T05:00:00Z")
+        assert self._repair(tmp_path, [_ev("ready_for_review", AFTER)]) == []
         assert not self._wrote_label() and not self.to_draft.called
 
     def test_unrelated_events_are_not_deliberate(self, tmp_path):

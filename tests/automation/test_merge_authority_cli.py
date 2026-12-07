@@ -1199,6 +1199,31 @@ def test_t_cli_12_bounce_on_a_replacement_pr_posts_instead_of_same_head(world, m
     assert sorted(e["pr"] for e in events) == [42, 43]
 
 
+def test_t_cli_12_bounce_on_a_replacement_pr_at_an_exhausted_budget_is_at_cap_before_writing(
+    world, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        merge_authority,
+        "check_required_content_checks",
+        lambda *a, **k: merge_authority.RequiredChecksResult(
+            bounce_required=True,
+            failures=["check-failing:tests"],
+            reason_category="COMPLIANCE_FAILURE",
+        ),
+    )
+    _run_mut(world, "bounce", capsys)
+    world.pr["head"]["sha"] = "d" * 40
+    _run_mut(world, "bounce", capsys)
+    assert len(world.posts) == 2
+    world.pr["head"]["sha"] = _HEAD
+    _as_replacement_pr(world)
+    rc, record = _run_on_pr(world, "bounce", capsys)
+    assert (rc, record["bounced"], record["reason"], record["at_cap"]) == (0, False, "at-cap", True)
+    # decided from the PR-scoped prior before any write is attempted
+    assert record["bounce"] is None
+    assert len(world.posts) == 2
+
+
 @pytest.mark.parametrize("name", sorted(_MUTATION_ARGVS))
 def test_t_cli_8_documented_payload_keys_present(name, world, capsys):
     rc, record = _run_mut(world, name, capsys)
