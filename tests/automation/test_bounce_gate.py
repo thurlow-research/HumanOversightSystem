@@ -22,8 +22,10 @@ from scripts.automation.lib.merge_authority import (
     BounceResult,
     Finding,
     _bounce_comment_body,
+    _latest_bounce_time,
     _required_signoffs_for_step,
     bounce_count,
+    bounce_events,
     bounced_on_head,
     check_register_completeness,
     record_pr_bounce,
@@ -643,6 +645,101 @@ class TestSameHeadDedup:
             )
         assert prior[0].cls == "LEGACY" and prior[0].identity == ("LEGACY", "some-other-token")
         assert second.skipped is False
+
+
+def _prior_event(tmp_path, pr, *, ts="2026-10-31T01:00:00Z", **extra):
+    """Write one pr-bounced event for HEAD, as an earlier bounce on PR `pr` left it."""
+    from scripts.oversight.lib import audit_log
+
+    event = {
+        "event": "pr-bounced",
+        "cid": "cid-1",
+        "head_sha": HEAD,
+        "failures": ["register-missing"],
+        "timestamp": ts,
+        "comment_created_at": ts,
+    }
+    if pr is not _NO_PR:
+        event["pr"] = pr
+    event.update(extra)
+    audit_log.write_event(event, root=str(tmp_path))
+
+
+_NO_PR = object()
+
+
+class TestReplacementPrDedup:
+    """#2547: the same-head dedupe is scoped to the PR (TD-D9)."""
+
+    def _ctx(self, **gh):
+        return TestSameHeadDedup._ctx(self, **gh)
+
+    def _bounce_pr(self, tmp_path, pr_number, **kw):
+        return record_pr_bounce(
+            OWNER,
+            REPO,
+            pr_number,
+            cid="cid-1",
+            reason_category="MERITS_FINDING",
+            summary="s",
+            repo_root=str(tmp_path),
+            findings=[_f()],
+            head_sha=HEAD,
+            **kw,
+        )
+
+    def test_t_bg_11_replacement_pr_at_same_head_gets_a_fresh_bounce(self, tmp_path):
+        bodies = []
+        a, b, c = self._ctx(bodies=bodies)
+        with a, b, c:
+            first = self._bounce_pr(tmp_path, 10)
+            second = self._bounce_pr(tmp_path, 11)
+        assert first.skipped is False and second.skipped is False
+        assert second.finalize_repaired == [] and second.comment_url is not None
+        assert len(bodies) == 2
+        assert first.finding_ids == [f"{HEAD[:12]}-F1"]
+        assert second.finding_ids == [f"{HEAD[:12]}-F2"]
+        events = bounce_events("cid-1", repo_root=str(tmp_path))
+        assert sorted(e["pr"] for e in events) == [10, 11]
+        assert bounce_count("cid-1", repo_root=str(tmp_path)) == 2
+
+    def test_t_bg_12_same_pr_repeat_still_skips(self, tmp_path):
+        bodies = []
+        a, b, c = self._ctx(bodies=bodies)
+        with a, b, c:
+            self._bounce_pr(tmp_path, 10)
+            again = self._bounce_pr(tmp_path, 10)
+        assert again.skipped is True and again.comment_url is None
+        assert len(bodies) == 1
+        assert bounce_count("cid-1", repo_root=str(tmp_path)) == 1
+
+    @pytest.mark.parametrize("legacy_pr", [_NO_PR, True])
+    def test_t_bg_13_event_without_an_int_pr_dedupes_for_any_pr(self, tmp_path, legacy_pr):
+        _prior_event(tmp_path, legacy_pr)
+        assert bounced_on_head("cid-1", HEAD, repo_root=str(tmp_path), pr_number=99)
+        bodies = []
+        a, b, c = self._ctx(bodies=bodies)
+        with a, b, c:
+            result = _bounce(tmp_path, failures=["register-missing"], head_sha=HEAD)
+        assert result.skipped is True and bodies == []
+
+    def test_t_bg_14_latest_bounce_time_is_scoped_to_the_pr(self, tmp_path):
+        _prior_event(tmp_path, 10, ts="2026-10-31T01:00:00Z")
+        _prior_event(tmp_path, 11, ts="2026-10-31T05:00:00Z")
+        root = str(tmp_path)
+        assert _latest_bounce_time("cid-1", HEAD, root, 10).hour == 1
+        assert _latest_bounce_time("cid-1", HEAD, root, None).hour == 5
+        assert _latest_bounce_time("cid-1", HEAD, root, 12) is None
+
+    def test_t_bg_15_replacement_pr_at_an_exhausted_budget_is_at_cap(self, tmp_path):
+        bodies = []
+        a, b, c = self._ctx(bodies=bodies)
+        with a, b, c:
+            self._bounce_pr(tmp_path, 10, cap=1)
+            capped = self._bounce_pr(tmp_path, 11, cap=1)
+        assert capped.at_cap is True and capped.skipped is True
+        assert len(bodies) == 1
+        assert bounce_count("cid-1", repo_root=str(tmp_path)) == 1
 
 
 class TestCommentSafety:

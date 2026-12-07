@@ -1051,9 +1051,11 @@ def _epoch(
     return start, count
 
 
-def _prior_on_head(cid: str, head_sha: str, ctx: _Context):
+def _prior_on_head(cid: str, head_sha: str, pr_number: int, ctx: _Context):
     try:
-        return merge_authority.bounced_on_head(cid, head_sha, repo_root=str(ctx.repo_root))
+        return merge_authority.bounced_on_head(
+            cid, head_sha, repo_root=str(ctx.repo_root), pr_number=pr_number
+        )
     except ValueError as exc:
         raise _Fail("audit_unreadable", f"audit log unreadable: {exc}", "deterministic") from exc
 
@@ -1364,7 +1366,7 @@ def _route(args: argparse.Namespace, ctx: _Context, state: dict) -> _Outcome:
     if evidence.get("required_checks_degraded"):
         not_verified.append("required-checks read degraded; collectors treated as incomplete")
 
-    prior = _prior_on_head(cid, head_sha, ctx)
+    prior = _prior_on_head(cid, head_sha, pr["number"], ctx)
     epoch, epoch_count = _epoch(owner, repo_name, pr, cid, ctx, not_verified)
 
     try:
@@ -1667,7 +1669,7 @@ def _bounce(args: argparse.Namespace, ctx: _Context, state: dict) -> _Outcome:
         not_verified.append(
             "required-checks read degraded; the required-checks collector saw nothing"
         )
-    prior = _prior_on_head(cid, head_sha, ctx)
+    prior = _prior_on_head(cid, head_sha, pr["number"], ctx)
     epoch, count = _epoch(owner, repo_name, pr, cid, ctx, not_verified)
     common = dict(findings=findings, epoch=epoch, count=count, evidence=evidence)
 
