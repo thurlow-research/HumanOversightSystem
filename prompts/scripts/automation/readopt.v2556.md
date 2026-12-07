@@ -1,0 +1,119 @@
+# Prompt Artifact — readopt.py (#2556 narrowed batch refs + same-tip dedupe)
+
+| Field | Value |
+|---|---|
+| **Generated file** | `scripts/automation/readopt.py` (`_commit_issue_refs` narrowed, new `duplicate-tip` rule in `reap_orphans`), `tests/automation/test_readopt.py`, `docs/CRON-SETUP.md` |
+| **Description** | The #2291 batched-branch guard counts only issues a branch actually batches (subject-line ref, closing keyword, or slug token), so a bare body mention of an open epic no longer pins a closed issue's attempts; `reap-orphans` collapses same-tip duplicate `worker-<N>-*` attempts (#2556) |
+| **Date** | 2026-12-07 |
+| **Model** | claude-opus-5-5 |
+| **Risk level** | HIGH |
+| **Human review status** | Pending |
+
+---
+
+## Prompt
+
+The worker (top-level session) dispatched the `coder` subagent with this brief (verbatim):
+
+```
+You are implementing GitHub issue #2556 in the HOS repo, on the already-checked-out branch
+worker-2556-narrow-batch-ref-dedupe-261207182001-3089322. Do NOT create, switch, stash or
+reset branches; do NOT run `git stash` or `git checkout`. Do NOT edit any file under
+.claude/agents/ (the orchestrator edits worker.md itself). Do not file issues, post
+comments or change labels.
+
+Context. scripts/automation/readopt.py has two closed-issue deletion paths that share one
+batched-branch guard (#2291):
+  - reap_orphans rule D2 (`_decide_rest`, reason `issue-closed`, archived first) — already
+    runs every worker cycle from bin/hos-cron (`reap-orphans --max-deletions 25`);
+  - prune_attempts(issue_closed=True) via `_closed_issue_deletable`.
+Both call `_commit_issue_refs(git, base, tip)`, which returns EVERY `#<n>` in the
+`base..tip` commit messages. A live dry run keeps 12 closed-issue branches as
+`issue-closed-batch-open` only because a commit body cites an open parent/epic in prose,
+e.g. "(#2100)". So nothing closed ever gets reaped and the local branch count grows.
+
+Change 1 — narrow the batch signal (both callers). Replace the reference set with the set
+of issues a branch actually batches. An issue M counts when ANY of:
+  (a) `#M` appears in a commit SUBJECT line (first line of a message), e.g.
+      "feat(x): ... (#2214, #2349)" or "fix(#1549): ...";
+  (b) `#M` follows a GitHub closing keyword anywhere in a message: close/closes/closed,
+      fix/fixes/fixed, resolve/resolves/resolved, case-insensitive, word-bounded, with
+      optional ":" and whitespace between keyword and "#M" (e.g. "Closes #12",
+      "fixes: #12"). Only the number directly after the keyword counts;
+  (c) M is an all-digit hyphen token in the branch name's slug: for `worker-<N>-<rest>`,
+      strip a trailing `-<12 digits>-<digits>` cycle suffix from <rest>, then every token of
+      <rest> split on "-" that is all digits. (Branch names that do not match `worker-<N>-`
+      contribute nothing.)
+A bare `#M` only in a message body (e.g. "Refs #1549, #1643", "see #2100") no longer counts.
+Keep the None-on-git-error contract (caller keeps the branch). Implement this by changing
+`_commit_issue_refs` to take the branch name (signature e.g.
+`_commit_issue_refs(git, base, tip, branch)`) and to read messages with a NUL-separated
+format (e.g. `git log --format=%B%x00`) so subjects can be split reliably. Update both call
+sites (`reap_orphans` pass 1 uses `ref.name`; `_closed_issue_deletable` uses the attempt
+name). Everything downstream — the batched state lookup, `issue-closed-batch-open`, the
+prune-attempts WARN text — stays as is. Update docstrings (prune_attempts, the helper,
+and the module/D2 docstring text that says "every #ref") so they describe the narrowed rule.
+#2291's hazard stays covered: a branch for closed N whose commit says "Closes #M" or whose
+subject names #M, with M open, is still KEPT.
+
+Change 2 — collapse same-tip duplicates in reap_orphans (local refs only). New REAP reason
+`duplicate-tip` (NOT in ARCHIVE_REASONS: the tip survives on the kept branch). In phase B,
+for local refs matching `worker-<N>-` that are in `pending` and not already decided in
+pass 1 (open-pr / pr-merged), group by (N, tip) together with every OTHER local
+`worker-<N>-*` ref at the same tip (including ones already KEPT in phase A for
+current-branch/worktree/grace/etc. — those are never reaped by this rule). If the group has
+2+ refs: the survivor is a non-pending ref if any exists; else, among pending ones, prefer a
+ref with an ownership record (recs_by_branch), then the lexicographically greatest name.
+Every other pending ref in the group is a REAP `duplicate-tip` decision (pr field "-"),
+decided before and instead of `_decide_rest`. The survivor goes through the normal rules.
+The open-PR re-check, --max-deletions budget, dry-run WOULD-REAP output, and REAPED line
+format apply unchanged (reason matches bin/hos-cron's `[a-z-]+`). Remote refs are never
+deduped. Add `duplicate-tip` to the reap_orphans docstring and to the reason list in
+docs/CRON-SETUP.md if that doc enumerates reap reasons (keep the doc change to one or two
+sentences; also correct any CRON-SETUP.md sentence that says D2 needs "every issue its
+commits reference" closed).
+
+Do NOT add any new bin/hos-cron wiring: the per-cycle closed-issue prune the issue asks for
+is reap_orphans D2, which is already scheduled every worker cycle with archive-before-delete
+and audit events; it was ineffective only because of Change 1.
+
+Tests (tests/automation/test_readopt.py; follow the existing fake-git / injected-lookup
+patterns already used for D2 and #2291 tests):
+  - reap_orphans: closed issue N, commit body cites "(#M)" with M open -> REAPED/WOULD-REAP
+    issue-closed (archived); commit says "Closes #M" with M open -> KEEP
+    issue-closed-batch-open; subject "(#N, #M)" with M open -> KEEP; branch name
+    worker-N-M-slug-<stamp>-<pid> with M open -> KEEP; the cycle-suffix digits never count.
+  - prune_attempts --issue-closed: the same three cases (bare mention pruned; keyword kept
+    with WARN naming #M; subject kept); --dry-run deletes nothing.
+  - the #2137 shape: three attempts of a closed issue whose bodies cite an open epic -> all
+    pruned.
+  - duplicate-tip: two pending worker-N-* refs at the same tip on an OPEN issue -> one
+    REAPED duplicate-tip, the survivor KEPT unlanded-open-issue; survivor preference
+    (recorded > greatest name); a non-pending same-tip ref (e.g. grace) is the survivor and
+    is not reaped; refs of different issues at the same tip are not grouped; remote refs not
+    deduped; dry-run prints WOULD-REAP and deletes nothing; duplicate-tip writes no archive.
+  - `_commit_issue_refs` unit tests for keyword variants (Closes/fixed/Resolves:), subject
+    extraction, "Refs #M" not counted, git error -> None.
+Existing tests must pass (update any existing test whose fixture relied on a bare body
+mention pinning the branch, and say which ones you changed and why).
+
+Process: run `scripts/oversight/.venv/bin/python -m pytest tests/automation/test_readopt.py -q`
+then `bash scripts/framework/run_tests_inner_loop.sh`; then
+`bash scripts/oversight/run_gates.sh --diff origin/main` and fix black/lint findings. Self-flag
+per AGENTS.md (RISK/CONFIDENCE/BLAST RADIUS). Commit only readopt.py, test_readopt.py and
+docs/CRON-SETUP.md (if changed), in one or two commits, subject prefix `fix(#2556):`, with
+this exact contiguous trailer block at the end of each message (no blank line inside it):
+
+Prompt-Artifact: prompts/scripts/automation/readopt.v2556.md
+AI-Model: claude-opus-5-5
+AI-Risk: HIGH
+Supervised-by: ScottThurlow
+
+No closing keywords (closes/fixes/resolves #N) anywhere in commit messages — write
+"for #2556" / "(#2556)" instead. Report: files changed, test counts, any existing test you
+modified, and your self-flag.
+```
+
+### Refinement iterations
+
+(none yet)
