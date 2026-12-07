@@ -121,8 +121,13 @@ def _install_audit_hook(root, rootp, tracked_py):
                     path = fsdecode(path)
             elif event == "import":
                 path = args[1]
+                if path is None:
+                    return  # CPython passes None when the import has no filename
+                path = fspath(path)
+                if isinstance(path, bytes):
+                    path = fsdecode(path)
                 if not isinstance(path, str):
-                    return
+                    raise TypeError("import filename")
             else:
                 path = args[0]
                 if path is None:
@@ -145,10 +150,9 @@ def _install_audit_hook(root, rootp, tracked_py):
             if lexical_in or real_in:
                 if event == "ctypes.dlopen":
                     refuse = True
-                elif event == "import" or (
-                    (lexical_in and lexical.endswith(suffixes))
-                    or (real_in and real.endswith(suffixes))
-                ):
+                elif event == "import" or lexical.endswith(suffixes) or real.endswith(suffixes):
+                    # Either view with a code suffix counts: a non-code name inside root that
+                    # links to code outside it can still be loaded by an explicit loader.
                     refuse = not (
                         lexical == real
                         and lexical.endswith(".py")
