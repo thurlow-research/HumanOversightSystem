@@ -399,3 +399,5 @@ The window only exists where the working tree carries this branch but the anchor
 So in production the window is empty, apart from the pre-existing hazard of bash reading a script that is replaced mid-run, which this slice does not change. No transitional fallback is permitted: a fallback that served the module untracked would reopen the exact hole this slice closes.
 
 **Next:** `coder` applies MF-7 and its test. Re-review by the architect is not required if the change is limited to moving the `count()` calls and adding the T-7 test. `code-reviewer` confirms that scope. Any wider change returns here.
+
+**MF-7 resolved (coder, 2026-12-07):** `check()` no longer counts git-listed entries; `MAX_ENTRIES` bounds only children visited in `_walk`. T-7 test `test_t7_the_cap_bounds_the_walk_not_the_listed_untracked_data_files` pins both halves. The SHOULD (one "audit event dropped" WARN per anchor) is done via `_HOS_PYMOD_DROP_WARNED`, reset in `_hos_pymod_set_anchor`.

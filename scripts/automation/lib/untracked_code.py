@@ -174,7 +174,6 @@ def check(root: "os.PathLike[str] | str", git: Optional[GitRead] = None) -> Verd
     for entry in out.split("\0"):
         if not entry or scan.full:
             continue
-        scan.count()
         is_dir_entry = entry.endswith("/")
         rel = entry.rstrip("/")
         parts = rel.split("/")
