@@ -277,6 +277,7 @@ class Harness:
             "merge_authority.py",
             "merge_config.py",
             "overseer_second_review.py",
+            "untracked_code.py",
         ):
             shutil.copy(REPO_ROOT / "scripts" / "automation" / "lib" / fname, lib2_dir / fname)
 
