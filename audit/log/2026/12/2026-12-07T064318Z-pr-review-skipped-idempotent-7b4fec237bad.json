@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","event":"pr-review-skipped-idempotent","head_sha":"1ea150334c6939167c6c1ac077604c61f6382496","pr":2575,"reason":"same head as 05:58Z HUMAN_REQUIRED verdict; route re-run ESCALATE 6d bounce-cap unchanged; human-proxy handed back to worker (needs-ai, #2119 standing ruling) at 06:31Z; needs-ai present so no label change, no new comment"}
