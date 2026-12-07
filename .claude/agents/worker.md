@@ -490,8 +490,8 @@ show a completed review is an orphan, not a stalled branch: re-run the full chai
    another issue that is still open, or whose state cannot be read, is kept with a `WARN`
    naming that issue (#2291): its work belongs to that issue, not to this pruning. An
    attempt carries issue M when a commit subject names `#M`, a commit says
-   `Closes`/`Fixes`/`Resolves #M`, or M is a number in the branch slug; a bare `#M` in a
-   commit body does not count (#2556).
+   `Closes`/`Fixes`/`Resolves #M` (a list such as `Closes #M, #K` counts every item), or M
+   is a number in the branch slug; a bare `#M` in a commit body does not count (#2556).
    When the latest escalation comment names
    a head, pass it as `--keep <branch>`; only without one does it fall back to keeping the
    newest attempt.
@@ -522,15 +522,18 @@ show a completed review is an orphan, not a stalled branch: re-run the full chai
    Unrecorded leftover branches are out of its scope — their cleanup is human-authorized.
    That authorization is #2286: `readopt reap-orphans` (always `--dry-run` first) also covers
    unrecorded local branches and remote `worker-*` heads, by PR, issue and content state, after
-   a 7-day grace; it never deletes an open-PR head or a local branch with unlanded work on an
-   open issue. A local branch or remote head can be deleted in these cases:
+   a 7-day grace; it never deletes an open-PR head or the last local branch holding unlanded
+   work on an open issue. A local branch or remote head can be deleted in these cases:
    - its PR is merged or closed. A closed PR's commits stay reachable at `refs/pull/<N>/head`.
      A local branch whose PR is closed but whose issue is still open is kept.
    - its content has landed on `origin/main`.
    - under rule D2, its issue and every other issue it batches (the same test as
      `prune-attempts` above) are closed.
    - it is a local `worker-<N>-*` attempt at the same tip as another local attempt of the
-     same issue, which is kept (`duplicate-tip`, #2556; nothing is lost).
+     same issue that this rule spares (`duplicate-tip`, #2556). It is not archived: the tip
+     stays on that surviving attempt, or, if the survivor is itself reaped by another rule,
+     in the survivor's archive, PR head or `origin/main`. An escalation that named the
+     reaped attempt resumes from the survivor (same tip): pass that to `--keep`.
    An unlanded branch whose diff touches audit records is never deleted. Before deleting a
    branch whose tip is neither on `origin/main` nor in a PR head (rule D2 `issue-closed`),
    `reap-orphans` writes the recovery ref
