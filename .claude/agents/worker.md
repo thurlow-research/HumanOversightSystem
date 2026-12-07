@@ -529,8 +529,10 @@ show a completed review is an orphan, not a stalled branch: re-run the full chai
    - its content has landed on `origin/main`.
    - under rule D2, its issue and every other issue it batches (the same test as
      `prune-attempts` above) are closed.
-   - it is a local `worker-<N>-*` attempt at the same tip as another local attempt of the
-     same issue that this rule spares (`duplicate-tip`, #2556). It is not archived: the tip
+   - it is a local `worker-<N>-*` attempt at the same tip, with the same issue numbers in
+     its branch slug, as another local attempt of the same issue that this rule spares
+     (`duplicate-tip`, #2556). Attempts whose slugs name different issues are never
+     duplicates of each other. It is not archived: the tip
      stays on that surviving attempt, or, if the survivor is itself reaped by another rule,
      in the survivor's archive, PR head or `origin/main`. An escalation that named the
      reaped attempt resumes from the survivor (same tip): pass that to `--keep`.

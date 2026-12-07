@@ -346,7 +346,7 @@ unknown or failed-lookup issue all keep it). An issue counts as batched when it 
 in a commit subject, in a list after a closing keyword ("Closes #1, #2 and #3"), or in
 the branch name; a bare `#N` in a commit body does not count (#2556). Reason
 `duplicate-tip` reaps all but one of several local `worker-<N>-*` branches at the same
-tip, with no archive: the survivor goes through the normal rules, and if it is itself
+tip whose branch names carry the same issue numbers, with no archive: the survivor goes through the normal rules, and if it is itself
 reaped its tip is preserved by its own archive, PR head or main.
 
 PR-head deletes recover from the PR head (`pr=#N`): run `git fetch origin pull/N/head:refs/pull/N/head` first, so the `REAPED` `tip=<sha>` object and a local `refs/pull/N/head` exist.
