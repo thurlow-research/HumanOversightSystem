@@ -4843,6 +4843,16 @@ def test_slug_issue_refs_strips_cycle_suffix_and_ignores_non_worker_names():
     assert f("worker-5-a-7-b-8") == frozenset({7, 8})
 
 
+def test_slug_issue_refs_requires_worker_prefix_at_name_start():
+    # A name merely containing "worker-<N>-" mid-string is not a worker branch.
+    assert readopt._slug_issue_refs("old-worker-5-7-x") == frozenset()
+    assert readopt._slug_issue_refs("worker-5-7-x") == frozenset({7})
+
+
+def test_slug_issue_refs_token_must_be_all_digits_not_just_digit_prefixed():
+    assert readopt._slug_issue_refs("worker-5-12abc-x-8") == frozenset({8})
+
+
 def test_slug_issue_refs_ignores_non_ascii_digits():
     assert readopt._slug_issue_refs("worker-5-²-x-12") == frozenset({12})
     assert readopt._slug_issue_refs("worker-5-٣-x") == frozenset()
