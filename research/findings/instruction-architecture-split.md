@@ -23,7 +23,7 @@ The instructions an autonomous agent loads before doing any work have kept growi
 | `CLAUDE.md` | 550 |
 | `AGENTS.md` | 477 |
 
-The overseer alone loads about 2,300 lines before any task-specific content. Missed rules buried mid-file have recurred. #1710 is a documented case: the right signal was present but sat in the middle of the file. That matches the position effect Liu et al. (2024) measured: language models use information at the start and end of a long context better than information in the middle. Jaroslawicz et al. (2025) separately found that instruction-following degrades as the number of simultaneous instructions grows.
+The overseer alone loads about 2,300 lines before any task-specific content. The human reports agents missing rules buried mid-file, but no such case has yet been documented for an agent in this system. The nearest documented case is a human one, an analogue rather than an instance: in #1710 an operator merged a PR without seeing an escalation that sat below an Executive Summary reading "NO ACTION" (`buried-disclosure-fails-like-no-disclosure.md`). For language models, Liu et al. (2024) measured the corresponding position effect: models use information at the start and end of a long context better than information in the middle. Jaroslawicz et al. (2025) separately found that instruction-following degrades as the number of simultaneous instructions grows.
 
 ## The trap in the obvious fix
 
@@ -67,7 +67,7 @@ Prior art in this repo: #1577 (v0.8.0) already recommended Claude Code Skills fo
 3. **Who selects matters more than what is loaded.** Moving skill selection from the model to deterministic orchestration keeps the context benefit and removes the discretion. It is the same move as "code decides which review dimensions are required" (#1643).
 4. **Deterministic work an agent re-derives is a governance gap.** Each inline rebuild is unreviewed and may differ from the last one. A tool plus a detector turns "use the code" from a norm into something checked.
 
-**Evidence strength:** design reasoning plus one documented instance of the position effect (#1710) and the measured growth of instruction size. No outcome data yet; the replay set is the planned test.
+**Evidence strength:** design reasoning, the position effect measured in the literature (Liu et al., 2024), one human-reader analogue (#1710), and the measured growth of instruction size. No agent-side instance in this system is documented yet, and there is no outcome data; the replay set is the planned test.
 
 ## References
 
@@ -78,7 +78,7 @@ Prior art in this repo: #1577 (v0.8.0) already recommended Claude Code Skills fo
 
 - `more-rules-more-skipped-rules.md`: instruction load as an oversight risk; this finding is its structural follow-up
 - `more-context-makes-llm-review-worse-not-better.md`: more context degrades LLM review
-- `buried-disclosure-fails-like-no-disclosure.md`: the same position effect, for human readers
+- `buried-disclosure-fails-like-no-disclosure.md`: the analogous effect for human readers (#1710)
 - `llms-belong-inside-deterministic-orchestration.md`: the structural direction
 - `gate-on-computed-signal-not-self-reported-verdict.md`: discretion by the controlled party is not a control
 - `shell-as-launcher-not-logic-container.md`: logic belongs in committed code
