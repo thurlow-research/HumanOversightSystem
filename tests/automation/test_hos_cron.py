@@ -52,12 +52,12 @@ CANNOT_CHECK = "mcp_policy_preinstall_cannot_check"
 def _strip_pymod_prefix(argv_line: str) -> str:
     """Drop bin/hos-cron's isolated module-runner argv (#2429) from a logged `timeout` argv.
 
-    Logged form: `<timeout args> python3 -I [-u] -c <program> <repo root> <module> <args...>`;
-    returns `<timeout args> <module> <args...>`. The repo root may contain spaces, so the
-    module (always `scripts.*`) anchors the split rather than a single `\\S+` token.
+    Logged form: `<timeout args> python3 -I [-u] <runner> <repo root> <anchor> <module> <args...>`;
+    returns `<timeout args> <module> <args...>`. The runner and repo root may contain spaces, so
+    the runner file name and the module (always `scripts.*`) anchor the split.
     """
     m = re.match(
-        r"(.*?) python3 -I (?:-u )?-c import .*?run_name=\"__main__\", alter_sys=True\) .*? (scripts\.\S.*)$",
+        r"(.*?) python3 -I (?:-u )?.*?pymod_runner\.py .*? (scripts\.\S.*)$",
         argv_line,
     )
     assert m, argv_line
@@ -66,9 +66,8 @@ def _strip_pymod_prefix(argv_line: str) -> str:
 
 def test_strip_pymod_prefix_handles_repo_root_with_spaces():
     line = (
-        "--kill-after=30 3300 python3 -I -u -c import importlib.machinery as m, runpy, sys; root, mod = sys.argv[1:3]; "
-        'runpy.run_module(mod, run_name="__main__", alter_sys=True) '
-        "/home/a b/My Repo scripts.automation.readopt reap-landed --grace-secs 5"
+        "--kill-after=30 3300 python3 -I -u /home/a b/My Repo/bin/lib/pymod_runner.py "
+        "/home/a b/My Repo " + "a" * 40 + " scripts.automation.readopt reap-landed --grace-secs 5"
     )
     assert _strip_pymod_prefix(line) == (
         "--kill-after=30 3300 scripts.automation.readopt reap-landed --grace-secs 5"
@@ -84,6 +83,7 @@ HOS_CRON = Path(__file__).parent.parent.parent / "bin" / "hos-cron"
 EXPECTED_BOT = "hos-worker-hos[bot]"
 
 HOS_USAGE_PAUSE_LIB = HOS_CRON.parent / "lib" / "usage_pause.py"
+HOS_PYMOD_RUNNER = HOS_CRON.parent / "lib" / "pymod_runner.py"
 
 # The default reading every cycle sees unless a test opts out (#1944 S2): the usage-pause gate
 # precedes every other stage, so a fixture without a fresh reading would pause every cycle.
@@ -649,6 +649,26 @@ class CronEnv:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text((root / rel).read_text())
         (self.repo / "audit").mkdir(exist_ok=True)
+        self.anchor_repo()
+
+    def anchor_ref(self) -> None:
+        """Point origin/main at HEAD (a repo with a real origin keeps its own ref)."""
+        git = ["git", "-C", str(self.repo)]
+        if not subprocess.run(git + ["config", "remote.origin.url"], capture_output=True).stdout:
+            subprocess.run(git + ["update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+
+    def anchor_repo(self) -> None:
+        """#2429 S3: the isolated runner imports only files tracked at origin/main, so commit what is
+        installed so far and point origin/main at it (a repo that already has a real origin keeps
+        its own origin/main). Call again after writing more modules a cycle must import."""
+        git = ["git", "-C", str(self.repo)]
+        ident = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+        if not (self.repo / ".git").exists():
+            subprocess.run(git + ["init", "-q"], check=True)
+            subprocess.run(git + ["symbolic-ref", "HEAD", "refs/heads/main"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ident + ["commit", "-q", "--allow-empty", "-m", "anchor"], check=True)
+        self.anchor_ref()
 
     def audit_records(self, event: str) -> list[dict]:
         """The parsed audit/log records for `event`, oldest first."""
@@ -667,6 +687,7 @@ class CronEnv:
             text = text.replace(pin.group(0), f'export PATH="$HOME/.local/bin:{path_pin}"', 1)
         (dst / "hos-cron").write_text(text)
         shutil.copy(HOS_CRON.parent / "lib" / "git-credentials.sh", dst / "lib")
+        shutil.copy(HOS_PYMOD_RUNNER, dst / "lib" / "pymod_runner.py")
         if with_lib:
             shutil.copy(HOS_USAGE_PAUSE_LIB, dst / "lib" / "usage_pause.py")
         return dst / "hos-cron"
@@ -762,7 +783,7 @@ class CronEnv:
         ident = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ident + ["commit", "-q", "-m", "init"], check=True)
+        subprocess.run(git + ident + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
         head = subprocess.run(
             git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True
         )
@@ -778,10 +799,11 @@ class CronEnv:
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["symbolic-ref", "HEAD", "refs/heads/main"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ident + ["commit", "-q", "-m", "init"], check=True)
+        subprocess.run(git + ident + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
         head = subprocess.run(
             git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True
         )
+        self.anchor_ref()
         return head.stdout.strip()
 
     # ── #1498 branch-ownership helpers ───────────────────────────────────────
@@ -917,7 +939,7 @@ class CronEnv:
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["symbolic-ref", "HEAD", "refs/heads/main"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ident + ["commit", "-q", "-m", "base"], check=True)
+        subprocess.run(git + ident + ["commit", "-q", "--allow-empty", "-m", "base"], check=True)
         subprocess.run(git + ["remote", "add", "origin", str(origin)], check=True)
         subprocess.run(git + ["push", "-q", "-u", "origin", "main"], check=True)
         # Advance origin/main via an independent clone so the two histories share a
@@ -947,7 +969,7 @@ class CronEnv:
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["symbolic-ref", "HEAD", "refs/heads/main"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ident + ["commit", "-q", "-m", "base"], check=True)
+        subprocess.run(git + ident + ["commit", "-q", "--allow-empty", "-m", "base"], check=True)
         subprocess.run(git + ["remote", "add", "origin", str(origin)], check=True)
         subprocess.run(git + ["push", "-q", "-u", "origin", "main"], check=True)
 
@@ -977,7 +999,7 @@ class CronEnv:
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["symbolic-ref", "HEAD", "refs/heads/main"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ident + ["commit", "-q", "-m", "base"], check=True)
+        subprocess.run(git + ident + ["commit", "-q", "--allow-empty", "-m", "base"], check=True)
         subprocess.run(git + ["remote", "add", "origin", str(origin)], check=True)
         subprocess.run(git + ["push", "-q", "-u", "origin", "main"], check=True)
         # Cut a feature branch with two commits and push it — a real PR branch.
@@ -1028,7 +1050,7 @@ class CronEnv:
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["symbolic-ref", "HEAD", "refs/heads/main"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ident + ["commit", "-q", "-m", "base"], check=True)
+        subprocess.run(git + ident + ["commit", "-q", "--allow-empty", "-m", "base"], check=True)
         subprocess.run(git + ["remote", "add", "origin", str(origin)], check=True)
         subprocess.run(git + ["push", "-q", "-u", "origin", "main"], check=True)
         subprocess.run(git + ["checkout", "-q", "-b", "feat/in-progress"], check=True)
@@ -1065,7 +1087,7 @@ class CronEnv:
         subprocess.run(git + ["symbolic-ref", "HEAD", "refs/heads/main"], check=True)
         (self.repo / "config.txt").write_text("v1\n")
         subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ident + ["commit", "-q", "-m", "base"], check=True)
+        subprocess.run(git + ident + ["commit", "-q", "--allow-empty", "-m", "base"], check=True)
         subprocess.run(git + ["remote", "add", "origin", str(origin)], check=True)
         subprocess.run(git + ["push", "-q", "-u", "origin", "main"], check=True)
         # Advance origin/main via an independent clone, touching the same file
@@ -2664,6 +2686,7 @@ class TestMidCycleTokenRefresh:
             "import os\n"
             f'open({str(inprog)!r}, "a").write(os.environ.get("GH_TOKEN", "") + "\\n")\n'
         )
+        cron.anchor_repo()
         return counter, gh_tokens, inprog
 
     def test_expired_token_refreshed_before_post_agent_steps(self, cron, tmp_path):
@@ -5783,6 +5806,12 @@ class TestActionableWorkGate:
     other signal under test) explicitly.
     """
 
+    @pytest.fixture(autouse=True)
+    def _anchored(self, cron):
+        """#2429 S3: the real selector runs through the isolated runner, which imports only files
+        tracked at origin/main."""
+        cron.anchor_repo()
+
     def test_no_signals_skips_before_sync_and_baseline(self, cron):
         """No milestone-less issue, release request, open PR, or next-work
         candidate → cycle exits 0 before git sync/baseline, Claude never runs,
@@ -5988,6 +6017,12 @@ class TestSelectionGateCallerContract:
     (§2.4) — F25's launcher-side degradation, F30's `$LOG_PREFIX` cycle-log
     lines (both exits), AM-12's bounced-draft-PR independence, and AM-32's
     binding call-site test that exit 3 must NOT produce the #1395 skip."""
+
+    @pytest.fixture(autouse=True)
+    def _anchored(self, cron):
+        """#2429 S3: the real selector runs through the isolated runner, which imports only files
+        tracked at origin/main."""
+        cron.anchor_repo()
 
     def test_gate_module_missing_degrades_like_a_query_failure(self, cron):
         """F25: a broken/missing module (python3 exits non-zero on import,
@@ -7461,6 +7496,7 @@ class TestUsagePauseGate:
         """The record exists when the same cycle's audit sync starts (it is pushed that cycle)."""
         cron.install_cycle_log()
         cron.git_init_repo()
+        cron.anchor_ref()  # #2429 S3: the runner's anchor must hold the installed cycle_log
         seen = tmp_path / "sync_saw_records"
         real_git = shutil.which("git", path="/usr/bin:/bin:/usr/local/bin")
         _write_exec(
@@ -7726,6 +7762,13 @@ class TestOverseerSecondReviewPhase:
         mod = cron.repo / "scripts" / "automation" / "lib" / "overseer_second_review.py"
         mod.parent.mkdir(parents=True, exist_ok=True)
         mod.write_text(_OSR_FAKE_RUNNER)
+        # The phase's trusted-checkout test runs the real shared check through the isolated runner.
+        untracked = cron.repo / "scripts" / "automation" / "lib" / "untracked_code.py"
+        untracked.write_text(
+            (
+                Path(__file__).parent.parent.parent / "scripts/automation/lib/untracked_code.py"
+            ).read_text()
+        )
         _write_exec(cron.repo / "bootstrap" / "edit_issue.sh", _OSR_EDIT_ISSUE_STUB)
         cron.git_init_synced_main()
         # #2357 bounce of PR #2456: the cycle's audit-sync commit ran with no git identity on CI
@@ -8119,8 +8162,59 @@ class TestOverseerSecondReviewPhase:
             )
             for pr in (101, 102)
         ]
-        assert "not a clean main at origin/main" in r.stderr
+        assert "overseer checkout is not trusted (cause=dirty)" in r.stderr
         assert osr.audit_records("cycle-osr-untrusted-checkout")
+
+    @pytest.mark.parametrize(
+        "plant", ["scripts/automation/lib/foo.py", "json.py", "bootstrap/x/__init__.py"]
+    )
+    def test_t_cr_12b_an_untracked_importable_file_is_an_untrusted_checkout(self, osr, plant):
+        """#2429 S3: the python subprocesses this phase launches would import it with the token."""
+        self.approve_all(osr)
+        target = osr.repo / plant
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x = 1\n")
+        r = self.cycle(osr)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert self.calls() == []
+        assert "(cause=untracked-code detail=untracked-code n=1 first=" in r.stderr
+        assert osr.audit_records("cycle-osr-untrusted-checkout")
+        assert all("untrusted-checkout" in ln for ln in self.block()[1:])
+
+    @pytest.mark.parametrize("shape", ["nested-repo", "symlink-to-outside", "symlink-to-dot-dir"])
+    def test_t_cr_12d_nested_repos_and_untracked_symlinks_are_an_untrusted_checkout(
+        self, osr, shape, tmp_path
+    ):
+        """#2429 S3 security MF-2/MF-3: shapes `git ls-files --others` alone does not show."""
+        self.approve_all(osr)
+        lib = osr.repo / "scripts" / "oversight"
+        lib.mkdir(parents=True, exist_ok=True)
+        if shape == "nested-repo":
+            (lib / "json").mkdir()
+            (lib / "json" / "__init__.py").write_text("x = 1\n")
+            subprocess.run(["git", "init", "-q", str(lib / "json")], check=True)
+        elif shape == "symlink-to-outside":
+            outside = tmp_path / "outside_csv"
+            outside.mkdir()
+            (lib / "csv").symlink_to(outside, target_is_directory=True)
+        else:
+            (osr.repo / ".claudetmp").mkdir(exist_ok=True)
+            (osr.repo / ".claudetmp" / "pkg").mkdir()
+            (lib / "csv").symlink_to("../../.claudetmp/pkg", target_is_directory=True)
+        r = self.cycle(osr)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert self.calls() == []
+        assert "(cause=untracked-code detail=" in r.stderr
+        rec = osr.audit_records("cycle-osr-untrusted-checkout")
+        assert rec and rec[-1]["cause"] == "untracked-code", rec
+
+    def test_t_cr_12c_untracked_data_and_dot_directory_code_stay_trusted(self, osr):
+        self.approve_all(osr)
+        (osr.repo / ".claudetmp").mkdir()
+        (osr.repo / ".claudetmp" / "x.py").write_text("x = 1\n")
+        r = self.cycle(osr)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert self.calls() == ["run --pr 101", "run --pr 102"]
 
     def test_t_cr_14_the_per_pr_limit_is_clamped_to_the_lock_ceiling(self, osr):
         shim_log = osr.home / "timeout.log"

@@ -1,14 +1,18 @@
-"""#2429 S1 (CWE-427): bin/hos-cron must run every unsandboxed Python call isolated.
+"""#2429 S1+S3 (CWE-427): bin/hos-cron must run every unsandboxed Python call isolated.
 
 bin/hos-cron runs Python outside the sandbox while holding the role's App token. A
 sandboxed model session can plant an untracked stdlib-shadow file (json.py, ...) in the
 clone; `python3 -m` / `python3 -c` put the cwd first on sys.path, so it would run with the
 token on the next cycle. These tests pin the two halves of the fix: a static guard that
-no invocation lacks `-I`, and a behavioral check of the module-runner argv prefixes.
+no invocation lacks `-I`, and a behavioral check of the module-runner argv prefixes. Since S3 the
+runner (bin/lib/pymod_runner.py) resolves repo imports from files tracked at an anchor commit
+only, so every fake root here is a committed git repository and plants are made after the commit.
+The full import-trust matrix is in test_pymod_runner_import_trust.py.
 """
 
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -176,26 +180,81 @@ class TestStaticGuard:
         assert not _non_isolated_invocations(line + "\n")
 
 
-def _prefix_script() -> str:
-    """The helper's three assignments, lifted verbatim from bin/hos-cron."""
+_GIT_CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+_GIT_IDENT = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+_NO_ANCHOR = "0" * 40
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), *_GIT_IDENT, *args],
+        env=_GIT_CLEAN_ENV,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _init_repo(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    _git(root, "init", "-q")
+
+
+def _commit(root: Path, *paths: str) -> None:
+    """Commit `paths` (default: every file) so they are tracked at HEAD; later files are plants."""
+    _git(root, "add", "-f", *(paths or ("-A",)))
+    _git(root, "commit", "-q", "-m", "fixture")
+
+
+def _anchor(root: Path) -> str:
+    try:
+        return _git(root, "rev-parse", "HEAD")
+    except subprocess.CalledProcessError:
+        return _NO_ANCHOR
+
+
+def _prefix_script(root: Path) -> str:
+    """The runner path and array definitions, lifted verbatim from bin/hos-cron.
+
+    The arrays are built inside `_hos_pymod_set_anchor`; that function needs origin/main, which
+    the fixtures lack, so only its array-building lines are lifted and the anchor is the
+    fixture's HEAD (the static tests below pin the function's own anchor resolution).
+    """
     text = HOS_CRON.read_text()
-    lines = [ln for ln in text.splitlines() if re.match(r"_HOS_PYMOD(_PROG|_U)?=", ln)]
-    assert len(lines) == 3, lines
-    return "\n".join(lines)
+    runner = [ln for ln in text.splitlines() if ln.startswith("_HOS_PYMOD_RUNNER=")]
+    arrays = [
+        ln.strip() for ln in text.splitlines() if re.match(r"\s+_HOS_PYMOD(_U)?=\(python3", ln)
+    ]
+    assert len(runner) == 1 and len(arrays) == 2, (runner, arrays)
+    return "\n".join(
+        [
+            f"_HOS_CRON_DIR={shlex.quote(str(HOS_CRON.parent))}",
+            runner[0],
+            f"_HOS_PYMOD_ANCHOR={_anchor(root)}",
+            "_HOS_PYMOD_OK=1",
+            *arrays,
+        ]
+    )
 
 
-def _run(prefix: str, root: Path, cwd: Path, args: str, env_extra=None):
+def _run(prefix: str, root: Path, cwd: Path, args: str, env_extra=None, stdin=None):
     env = {"PATH": os.environ["PATH"], "REPO_ROOT": str(root)}
     env.update(env_extra or {})
-    script = f'{_prefix_script()}\n"${{{prefix}[@]}}" {args}'
+    script = f'{_prefix_script(root)}\n"${{{prefix}[@]}}" {args}'
     return subprocess.run(
-        ["bash", "-c", script], cwd=cwd, env=env, capture_output=True, text=True, timeout=60
+        ["bash", "-c", script],
+        cwd=cwd,
+        env=env,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
 
 
 @pytest.fixture
 def planted(tmp_path):
-    """A fake repo root with one module, and a cwd holding stdlib-shadow plants."""
+    """A committed fake repo root with one module, and a cwd holding stdlib-shadow plants."""
     root = tmp_path / "root"
     pkg = root / "pkg"
     pkg.mkdir(parents=True)
@@ -206,6 +265,8 @@ def planted(tmp_path):
         "    print(json.dumps({'name': __name__, 'argv': sys.argv[1:]}))\n"
         "    sys.exit(7)\n"
     )
+    _init_repo(root)
+    _commit(root)
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     marker = tmp_path / "pwned"
@@ -280,6 +341,7 @@ class TestAbsentModuleFallthrough:
         root, cwd, marker = planted
         _plant(root, "msvcrt", marker, kind)
         (root / "pkg" / "usesub.py").write_text("import subprocess\nprint('subprocess-ok')\n")
+        _commit(root, "pkg/usesub.py")
         r = _run("_HOS_PYMOD", root, cwd, "pkg.usesub")
         assert r.returncode == 0, r.stderr
         assert "subprocess-ok" in r.stdout
@@ -293,6 +355,7 @@ class TestAbsentModuleFallthrough:
         (root / "pkg" / "absent.py").write_text(
             "try:\n    import hos_absent_xyz\nexcept ModuleNotFoundError:\n    print('ok')\n"
         )
+        _commit(root, "pkg/absent.py")
         r = _run("_HOS_PYMOD", root, cwd, "pkg.absent")
         assert r.returncode == 0, r.stderr
         assert "ok" in r.stdout and "planted-ran" not in r.stdout
@@ -303,6 +366,7 @@ class TestAbsentModuleFallthrough:
         (root / "pkg" / "paths.py").write_text(
             f"import sys\nprint('onpath=' + str(any(p == {str(root)!r} for p in sys.path)))\n"
         )
+        _commit(root, "pkg/paths.py")
         r = _run("_HOS_PYMOD", root, cwd, "pkg.paths")
         assert "onpath=False" in r.stdout, r.stdout + r.stderr
 
@@ -312,6 +376,7 @@ class TestAbsentModuleFallthrough:
         (root / "pkg" / "sub.py").write_text(
             "from pkg.helper import VALUE\nprint('v=%d' % (VALUE + 1))\n"
         )
+        _commit(root, "pkg/helper.py", "pkg/sub.py")
         r = _run("_HOS_PYMOD", root, cwd, "pkg.sub")
         assert "v=42" in r.stdout, r.stdout + r.stderr
 
@@ -334,13 +399,15 @@ class TestAuditEndToEnd:
             dst = root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text((REPO / rel).read_text())
+        _init_repo(root)
+        _commit(root, "scripts")
         marker = tmp_path / "pwned"
-        # A planted stdlib shadow in the cwd the helper cds into (the repo root).
+        # A planted (untracked) stdlib shadow in the cwd the helper cds into (the repo root).
         (root / "json.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
         return root, marker
 
     def _call_audit(self, root: Path, args: str):
-        script = f"{_prefix_script()}\n{_audit_function()}\n_audit {args}"
+        script = f"{_prefix_script(root)}\n{_audit_function()}\n_audit {args}"
         env = {"PATH": os.environ["PATH"], "REPO_ROOT": str(root)}
         return subprocess.run(
             ["bash", "-c", script],
@@ -382,6 +449,7 @@ class TestRunnerFlavours:
         (root / "pkg" / "flags.py").write_text(
             "import sys\nprint('unbuf=%d isolated=%d' % (int(sys.stdout.write_through), sys.flags.isolated))\n"
         )
+        _commit(root, "pkg/flags.py")
         u = _run("_HOS_PYMOD_U", root, cwd, "pkg.flags")
         p = _run("_HOS_PYMOD", root, cwd, "pkg.flags")
         assert "unbuf=1 isolated=1" in u.stdout, u.stderr
@@ -393,6 +461,7 @@ class TestRunnerFlavours:
             "import sys\nprint('argv0=' + sys.argv[0])\nprint('main=' + sys.modules['__main__'].__name__)\n"
             "print('file=' + str(sys.modules['__main__'].__file__))\n"
         )
+        _commit(root, "pkg/who.py")
         r = _run("_HOS_PYMOD", root, cwd, "pkg.who")
         assert r.stdout.count("who.py") >= 2, r.stdout + r.stderr  # argv[0] and __main__.__file__
 
@@ -449,16 +518,7 @@ class TestFinderScope:
         shadow.mkdir()
         (shadow / "__init__.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
         (shadow / "tool.py").write_text("print('planted-tool')\n")
-        script = f'{_prefix_script()}\n"${{_HOS_PYMOD[@]}}" json.tool'
-        r = subprocess.run(
-            ["bash", "-c", script],
-            cwd=cwd,
-            env={"PATH": os.environ["PATH"], "REPO_ROOT": str(root)},
-            input="{}",
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        r = _run("_HOS_PYMOD", root, cwd, "json.tool", stdin="{}")
         assert not marker.exists(), "root-planted json package beat the stdlib one"
         assert "planted-tool" not in r.stdout
         assert r.returncode == 0, r.stderr  # the real json.tool ran on the stdin
@@ -470,6 +530,7 @@ class TestFinderScope:
         (root / "pkg" / "imp.py").write_text(
             "try:\n    import pkgextra\nexcept ModuleNotFoundError:\n    print('absent-ok')\n"
         )
+        _commit(root, "pkg/imp.py")
         r = _run("_HOS_PYMOD", root, cwd, "pkg.imp")
         assert "absent-ok" in r.stdout, r.stdout + r.stderr
         assert not marker.exists(), "a name merely starting with the run package resolved"
@@ -491,6 +552,7 @@ class TestFinderScope:
         ns = root / "nspkg"
         ns.mkdir()
         (ns / "tool.py").write_text("print('ns-token')\n")
+        _commit(root, "nspkg/tool.py")
         _plant_sentinel(root / "nspkg.py", marker)
         r = _run("_HOS_PYMOD", root, cwd, "nspkg.tool")
         assert not marker.exists(), "planted <top>.py was executed instead of the package"
@@ -502,6 +564,7 @@ class TestFinderScope:
         ns = root / "nspkg"
         ns.mkdir()
         (ns / "tool.py").write_text("print('ns-token')\n")
+        _commit(root, "nspkg/tool.py")
         r = _run("_HOS_PYMOD", root, cwd, "nspkg.tool")
         assert r.returncode == 0, r.stderr
         assert "ns-token" in r.stdout

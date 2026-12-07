@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence
 
-from scripts.automation.lib import github, merge_authority, merge_config
+from scripts.automation.lib import github, merge_authority, merge_config, untracked_code
 from scripts.oversight import second_review_logic, validation_logic
 from scripts.oversight.lib import audit_log
 
@@ -1348,6 +1348,14 @@ def _pend(ctx: _Ctx, reason: str, *, lock_held: bool = False) -> dict:
     return _result(ctx, verdict="pending", reason=reason)
 
 
+def _untracked_code_clean(ctx: _Ctx) -> bool:
+    def read(args: Sequence[str]) -> "tuple[int, str, str]":
+        res = ctx.git(*args)
+        return res.rc, res.stdout, res.stderr
+
+    return untracked_code.check(ctx.root, read).trusted
+
+
 def _trusted_checkout(ctx: _Ctx) -> bool:
     branch = ctx.git("symbolic-ref", "--short", "HEAD")
     head = ctx.git("rev-parse", "HEAD")
@@ -1360,6 +1368,9 @@ def _trusted_checkout(ctx: _Ctx) -> bool:
         and head.stdout.strip() != ""
         and head.stdout.strip() == origin.stdout.strip()
         and status.stdout.strip() == ""
+        # #2429 S3: no untracked code, symlink or nested repo; one implementation, shared with
+        # bin/hos-cron's _osr_phase. Evaluated last so a failed git read above short-circuits.
+        and _untracked_code_clean(ctx)
     )
 
 

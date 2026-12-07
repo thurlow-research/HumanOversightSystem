@@ -191,6 +191,7 @@ class Harness:
         self.git_head = "9" * 40
         self.origin_main = "9" * 40
         self.status_out = ""
+        self.untracked_out = ""
         self.objects = "present"  # present | missing | after-fetch
         self.fetched = False
         self.never_present: set[str] = set()
@@ -282,6 +283,9 @@ class Harness:
 
     def _git(self, sub, env):
         cmd = sub[0]
+        if cmd == "-c":
+            assert list(sub[1:3]) == ["core.fsmonitor=false", "ls-files"], sub
+            return osr.CmdResult(0, self.untracked_out, "")
         if cmd == "symbolic-ref":
             return osr.CmdResult(0, self.branch + "\n", "")
         if cmd == "rev-parse":
@@ -942,7 +946,7 @@ def test_t13_a_held_pr_with_no_record_is_skipped(h, label):
     h.labels = [label]
     result = h.run()
     assert (result["verdict"], result["reason"]) == ("skipped-held", "held-label")
-    checkout = {"symbolic-ref", "rev-parse", "status"}
+    checkout = {"symbolic-ref", "rev-parse", "status", "-c"}
     assert {sub[0] for kind, sub in h.calls if kind == "git"} <= checkout
     assert h.n("worktree") == 0 and h.n("review") == 0 and h.n("classifier") == 0
 
@@ -956,12 +960,14 @@ def test_t14_cache_only_misses_are_budget_pending_and_hits_are_reused(h):
     assert hit["verdict"] == "approve" and hit["reused"] is True
 
 
-@pytest.mark.parametrize("fault", ["branch", "head", "dirty"])
+@pytest.mark.parametrize("fault", ["branch", "head", "dirty", "untracked-code"])
 def test_t15_an_untrusted_checkout_is_pending_before_any_github_call(h, fault):
     if fault == "branch":
         h.branch = "feature"
     elif fault == "head":
         h.git_head = "8" * 40
+    elif fault == "untracked-code":
+        h.untracked_out = "scripts/automation/lib/foo.py\0"
     else:
         h.status_out = " M scripts/x.py\n"
     result = h.run()
@@ -2832,7 +2838,7 @@ def test_count_pending_with_no_base_does_not_reuse_a_final_record(h):
     assert (third["verdict"], third["reason"], third["reused"]) == ("hold", "pending-stuck", False)
 
 
-@pytest.mark.parametrize("failing", ["symbolic-ref", "rev-parse", "status"])
+@pytest.mark.parametrize("failing", ["symbolic-ref", "rev-parse", "status", "ls-files"])
 def test_trusted_checkout_is_false_when_any_git_read_fails(h, failing):
     # kills x__trusted_checkout__mutmut_48 (return True after a failed git read)
     inner = h.deps()

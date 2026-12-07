@@ -22,6 +22,7 @@ bin/hos-cron
 bin/hos-trim-logs
 bin/hos-usage-poll
 bin/lib/git-credentials.sh
+bin/lib/pymod_runner.py
 bin/lib/usage_pause.py
 
 # ── bootstrap/ — branch-ownership mechanism (#967, ADR-037, P1) ──────────────────
