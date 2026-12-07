@@ -1324,3 +1324,76 @@ class TestAuditHookDecisions:
     def test_opening_a_tracked_py_is_still_allowed(self, hook_env):
         root, _, hook = hook_env
         hook("open", (str(root / "pkg/ok.py"), "r", 0))
+
+
+class TestAuditHookPathForms:
+    @pytest.fixture
+    def env(self, tmp_path, monkeypatch):
+        root = _real(tmp_path) / "root"
+        outside = _real(tmp_path) / "outside"
+        root.mkdir()
+        outside.mkdir()
+        _write(root, "pkg/mod.py", "x = 1\n")
+        _write(root, "pkg/untracked.py", "x = 2\n")
+        _write(outside, "evil.py", "x = 3\n")
+        (root / "link_in.py").symlink_to(root / "pkg/mod.py")
+        (root / "link_out.py").symlink_to(outside / "evil.py")
+        tracked = frozenset({"pkg/mod.py", "link_in.py", "link_out.py"})
+        captured = []
+        monkeypatch.setattr(sys, "addaudithook", captured.append)
+        r._install_audit_hook(str(root), str(root) + "/", tracked)
+        return root, captured[0]
+
+    @pytest.mark.parametrize("name", ["link_in.py", "link_out.py"])
+    def test_open_of_a_tracked_name_that_is_a_symlink_is_refused(self, env, name):
+        root, hook = env
+        with pytest.raises(PermissionError):
+            hook("open", (str(root / name), "r", 0))
+
+    @pytest.mark.parametrize("name", ["link_in.py", "link_out.py"])
+    def test_import_of_a_tracked_name_that_is_a_symlink_is_refused(self, env, name):
+        root, hook = env
+        with pytest.raises(ImportError):
+            hook("import", ("m", str(root / name), None, None, None))
+
+    def test_a_bare_soname_dlopen_is_allowed_with_cwd_inside_root(self, env, monkeypatch):
+        root, hook = env
+        monkeypatch.chdir(root)
+        hook("ctypes.dlopen", ("libc.so.6",))
+
+    def test_dlopen_of_a_path_with_a_slash_under_root_is_refused(self, env):
+        root, hook = env
+        with pytest.raises(PermissionError):
+            hook("ctypes.dlopen", (str(root / "lib.so"),))
+
+    @pytest.mark.parametrize("event", ["open", "import"])
+    @pytest.mark.parametrize("rel", ["pkg/../pkg/mod.py", "./pkg/mod.py", "pkg/./mod.py"])
+    def test_a_tracked_py_addressed_with_dot_segments_is_allowed(self, env, event, rel):
+        root, hook = env
+        target = str(root) + "/" + rel
+        if event == "open":
+            hook("open", (target, "r", 0))
+        else:
+            hook("import", ("m", target, None, None, None))
+
+    def test_a_tracked_py_addressed_with_a_leading_dot_segment_is_allowed(self, env):
+        root, hook = env
+        hook("import", ("m", str(root.parent / "root" / "." / "pkg/mod.py"), None, None, None))
+
+    def test_import_with_a_pathlike_to_a_tracked_py_is_allowed(self, env):
+        root, hook = env
+        hook("import", ("m", root / "pkg/mod.py", None, None, None))
+
+    def test_import_with_a_pathlike_to_an_untracked_py_is_refused(self, env):
+        root, hook = env
+        with pytest.raises(ImportError):
+            hook("import", ("m", root / "pkg/untracked.py", None, None, None))
+
+    def test_dlopen_with_a_pathlike_under_root_is_refused(self, env):
+        root, hook = env
+        with pytest.raises(PermissionError):
+            hook("ctypes.dlopen", (root / "lib.so",))
+
+    def test_dlopen_with_a_pathlike_outside_root_is_allowed(self, env):
+        _, hook = env
+        hook("ctypes.dlopen", (Path("/usr/lib/libc.so.6"),))
