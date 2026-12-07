@@ -389,27 +389,54 @@ fi
 # boot_id BEFORE pid (#1666): a lock with a pid always already has its boot_id.
 [[ -z "$_cur_boot_id" ]] || echo "$_cur_boot_id" > "$_LOCK_DIR/boot_id"
 echo "$$" > "$_LOCK_DIR/pid"
-# ── Isolated module runner (#2429 S1, CWE-427) ────────────────────────────────
-# bin/hos-cron runs Python UNSANDBOXED while holding the role's App token, and a
-# sandboxed model session can write untracked files anywhere in the clone. `python3 -m`
-# and `python3 -c` put the cwd (the clone root) first on sys.path, so a planted
-# json.py / tempfile.py would run with the token next cycle. Every module call goes
-# through these argv prefixes instead: -I (isolated: no cwd/script dir on sys.path,
-# PYTHON* env ignored, no user site), and the repo root is NOT put on sys.path at all.
-# Even appended after the stdlib, a sys.path entry lets an untracked file satisfy any
-# import of a module that is ABSENT on this host (e.g. subprocess.py does
-# `try: import msvcrt except ModuleNotFoundError`; a planted msvcrt.py would run with the
-# token). Instead a meta-path finder at the END of sys.meta_path resolves from the repo
-# root only a top-level import of the run module's own top-level package (`scripts`);
-# its submodules resolve through the package __path__. Untracked files INSIDE that package
-# shadowing a tracked submodule are out of scope here (#2429 item 2).
-# Only a PACKAGE spec is accepted from the root (submodule_search_locations is not None), so a
-# planted `<top>.py` can never shadow a namespace package dir (PEP 420 loses to a module file).
+# ── Isolated module runner (#2429 S1+S3, CWE-427) ─────────────────────────────
+# bin/hos-cron runs Python UNSANDBOXED while holding the role's App token, and a sandboxed
+# model session can write untracked files anywhere in the clone. `python3 -m` and
+# `python3 -c` put the cwd (the clone root) first on sys.path, so a planted json.py /
+# tempfile.py would run with the token next cycle. Every module call goes through
+# bin/lib/pymod_runner.py instead: run with -I (no cwd/script dir on sys.path, PYTHON* env
+# ignored, no user site), it resolves repo imports ONLY from files tracked at an anchor
+# commit (the origin/main SHA resolved below, held here in memory), refuses any other code
+# file under the clone (audit hook), and never reads or writes bytecode in the clone.
+# Everything else resolves from the stdlib / site-packages as usual. Nothing sits on
+# PYTHONPATH and there is no -P. Design: docs/v0.7.0/TD-2429-S3-tracked-only-imports.md.
+# Consequence: a module that is new on a feature branch and not yet on origin/main cannot
+# be imported by a runner call. Out of scope: modified tracked files; a writable .git/ (#2570).
+# The runner is a file, so its path is made absolute once: call sites cd "$REPO_ROOT" first.
 # Usage: `[timeout N] "${_HOS_PYMOD[@]}" <module> <args...>`; `_HOS_PYMOD_U` is the same
-# with -u (unbuffered). Not PYTHONPATH (it sits ahead of the stdlib), not -P (3.11+).
-_HOS_PYMOD_PROG='import importlib.machinery as m, runpy, sys; root, mod = sys.argv[1:3]; del sys.argv[1:3]; top = mod.partition(".")[0]; sys.meta_path.append(type("RootPkgFinder", (), {"find_spec": staticmethod(lambda name, path=None, target=None: (lambda s: s if s is not None and s.submodule_search_locations is not None else None)(m.PathFinder.find_spec(name, [root])) if path is None and name == top else None)})); runpy.run_module(mod, run_name="__main__", alter_sys=True)'
-_HOS_PYMOD=(python3 -I -c "$_HOS_PYMOD_PROG" "$REPO_ROOT")
-_HOS_PYMOD_U=(python3 -I -u -c "$_HOS_PYMOD_PROG" "$REPO_ROOT")
+# with -u (unbuffered).
+_HOS_PYMOD_RUNNER="$(cd "$_HOS_CRON_DIR" && pwd -P)/lib/pymod_runner.py"
+_HOS_PYMOD_ANCHOR=""
+_HOS_PYMOD_OK=0
+_HOS_PYMOD=()
+_HOS_PYMOD_U=()
+# Resolves the anchor and rebuilds both arrays. A refusal is reported once per call and never
+# ends the cycle: this runs under `set -e`, so every failure-prone step is guarded.
+_hos_pymod_set_anchor() {
+  _HOS_PYMOD_ANCHOR="$(
+    for _v in $(compgen -e); do
+      if [[ "$_v" == GIT_* ]]; then unset "$_v"; fi
+    done
+    git -C "$REPO_ROOT" --no-replace-objects rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' 2>/dev/null
+  )" || _HOS_PYMOD_ANCHOR=""
+  _HOS_PYMOD=(python3 -I "$_HOS_PYMOD_RUNNER" "$REPO_ROOT" "$_HOS_PYMOD_ANCHOR")
+  _HOS_PYMOD_U=(python3 -I -u "$_HOS_PYMOD_RUNNER" "$REPO_ROOT" "$_HOS_PYMOD_ANCHOR")
+  local _sc=0
+  # _HOS_PYMOD_OK=0 makes _audit fail fast (no repeated runner stalls) until a re-anchor succeeds.
+  _HOS_PYMOD_OK=0
+  if [[ ! -f "$_HOS_PYMOD_RUNNER" ]]; then
+    echo "$LOG_PREFIX WARN: isolated runner missing at $_HOS_PYMOD_RUNNER (incomplete install?)" >&2
+    return 0
+  fi
+  "${_HOS_PYMOD[@]}" --self-check && _sc=0 || _sc=$?
+  if (( _sc != 0 )); then
+    echo "$LOG_PREFIX WARN: isolated runner refused (rc=$_sc anchor=${_HOS_PYMOD_ANCHOR:0:12}) — audit events and module phases will fail this cycle" >&2
+  else
+    _HOS_PYMOD_OK=1
+  fi
+  return 0
+}
+_hos_pymod_set_anchor
 
 # #2157: the worker's hos-in-progress label is cleared at cycle end however the
 # cycle ends (SIGKILL aside — the next cycle's start-clear covers that). Armed only
@@ -470,6 +497,10 @@ fi
 # ── Audit helper ──────────────────────────────────────────────────────────────
 _audit() {
   local event="$1"; shift
+  if (( _HOS_PYMOD_OK != 1 )); then
+    echo "$LOG_PREFIX WARN: audit event $event dropped (isolated runner refused)" >&2
+    return 0
+  fi
   (cd "$REPO_ROOT" && "${_HOS_PYMOD[@]}" scripts.automation.lib.cycle_log "$event" "$@") 2>/dev/null || true
 }
 
@@ -1665,6 +1696,9 @@ fi
 # remote-tracking ref would never be pruned and #1044's "upstream gone" check
 # below would never fire.
 git -C "$REPO_ROOT" fetch origin --prune --quiet 2>/dev/null || true
+# #2429 S3: the fetch's forced default refspec resets a locally moved origin/main; re-anchor
+# the isolated runner on the fetched ref before any session launch.
+_hos_pymod_set_anchor
 
 # #1415: sweep leftover debris from a dead cycle BEFORE the #1044 return-to-main
 # check and the #1393 ff-only guard — both of which a dirty tree defeats. Opt-in
@@ -2635,7 +2669,7 @@ _osr_phase() {
   _todo="${_todo# }"
 
   # Setup. The first failure wins, and it applies to every PR that is not already held.
-  local _synth="" _vt _ceil _budget _b _h _o _s
+  local _synth="" _vt _ceil _budget _b _h _o _s _u
   _OSR_PER_PR_MAX=0
   if ! { mkdir -p "$_OSR_STATE" && chmod 700 "$_OSR_STATE"; } 2>/dev/null; then _synth="config-error"; fi
   [[ -n "$_synth" || -n "$_OSR_TB" ]] || _synth="runner-unbounded"
@@ -2669,10 +2703,31 @@ _osr_phase() {
     _h="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null)" || _h=""
     _o="$(git -C "$REPO_ROOT" rev-parse refs/remotes/origin/main 2>/dev/null)" || _o=""
     _s="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no 2>/dev/null)" || _s="unreadable"
-    if [[ "$_b" != "main" || -z "$_h" || "$_h" != "$_o" || -n "$_s" ]]; then
+    # #2429 S3: untracked code, an untracked symlink or a nested git repo is a plant for the python
+    # subprocesses this phase launches. The check is ONE implementation shared with
+    # overseer_second_review._trusted_checkout (scripts/automation/lib/untracked_code.py), run
+    # through the isolated runner. rc 0 trusted, rc 1 a named reason, anything else (runner
+    # refused, timeout, crash) counts as unreadable. `_OSR_TB` is non-empty here (runner-unbounded).
+    _cause=""
+    _d=""
+    if [[ "$_b" != "main" ]]; then _cause="branch"
+    elif [[ -z "$_h" || "$_h" != "$_o" ]]; then _cause="head"
+    elif [[ -n "$_s" ]]; then _cause="dirty"
+    else
+      _u_rc=0
+      _d="$(cd "$REPO_ROOT" && "$_OSR_TB" --kill-after=10 90 "${_HOS_PYMOD[@]}" scripts.automation.lib.untracked_code "$REPO_ROOT" 2>/dev/null)" || _u_rc=$?
+      _d="${_d%%$'\n'*}"
+      _d="${_d//[^A-Za-z0-9._\/ =:+@,-]/?}"
+      _d="${_d:0:300}"
+      if (( _u_rc == 0 )); then _d=""
+      elif (( _u_rc == 1 )) && [[ "$_d" == untracked-* || "$_d" == nested-repo\ * || "$_d" == walk-limit\ * ]]; then _cause="untracked-code"
+      else _cause="unreadable"; _d="rc=$_u_rc${_d:+ $_d}"
+      fi
+    fi
+    if [[ -n "$_cause" ]]; then
       _synth="untrusted-checkout"
-      echo "$LOG_PREFIX WARN: osr phase: the overseer checkout is not a clean main at origin/main — no review runs this cycle" >&2
-      _audit cycle-osr-untrusted-checkout "role=$ROLE" "project=$PROJECT"
+      echo "$LOG_PREFIX WARN: osr phase: the overseer checkout is not trusted (cause=$_cause${_d:+ detail=$_d}): it must be a clean main at origin/main with no untracked code, symlink or nested repo — no review runs this cycle" >&2
+      _audit cycle-osr-untrusted-checkout "role=$ROLE" "project=$PROJECT" "cause=$_cause" "detail=${_d:--}"
     fi
   fi
   echo "$LOG_PREFIX osr phase: prs=[${_prs}] held=[${_held}] per_pr_max=${_OSR_PER_PR_MAX}s budget=${_budget:-n/a}s synth=${_synth:-none}"
@@ -2733,10 +2788,16 @@ _osr_run() {
   _OSR_SCRATCH="$(mktemp -d 2>/dev/null)" || _OSR_SCRATCH=""
   if [[ -z "$_OSR_SCRATCH" ]]; then
     _osr_rc=75
+  elif ! mkdir -m 700 "$_OSR_SCRATCH/pycache" 2>/dev/null; then
+    echo "$LOG_PREFIX WARN: osr pycache directory could not be created under the scratch dir" >&2
+    _osr_rc=75
   else
     _OSR_BLOCK="$_OSR_SCRATCH/block.txt"
     set +e
-    ( set -euo pipefail; _osr_phase )
+    # #2429 S3: bytecode for the whole phase subprocess tree goes to a per-cycle directory outside
+    # the clone, so a planted __pycache__/*.pyc in the clone is never read. Exported inside the
+    # subshell so it does not reach the overseer session launched afterwards.
+    ( set -euo pipefail; export PYTHONPYCACHEPREFIX="$_OSR_SCRATCH/pycache"; _osr_phase )
     _osr_rc=$?
     set -e
   fi

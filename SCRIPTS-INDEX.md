@@ -106,6 +106,7 @@ excluded.
 - `scripts/automation/lib/self_review_source.py` — Scheduled self-review work source (T12, §3.2, O6, O9).
 - `scripts/automation/lib/stale_commit_detector.py` — Pre-PR stale-commit guard (#850).
 - `scripts/automation/lib/triage.py` — Issue triage for the HOS automation loop (T6, §5).
+- `scripts/automation/lib/untracked_code.py` — Untracked-code check for the trusted-checkout test (#2429 S3, CWE-427, CWE-59).
 
 ## scripts/dev/
 
