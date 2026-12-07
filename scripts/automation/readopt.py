@@ -1083,7 +1083,9 @@ def is_protected_branch(name: str) -> bool:
 _WORKER_RE = re.compile(r"worker-(\d+)-")
 _ISSUE_REF_RE = re.compile(r"#(\d+)")
 _CLOSING_REF_RE = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*#(\d+)", re.IGNORECASE
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*#\d+"
+    r"(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s+)#\d+)*",
+    re.IGNORECASE,
 )
 _CYCLE_SUFFIX_RE = re.compile(r"(?:^|-)\d{12}-\d+$")
 # #2287 D4: names of local copies of a PR head (pr-7, pr7-check, pr-7-review...).
@@ -1220,10 +1222,12 @@ def _audit_guard(git: GitRunner, base: str, tip: str) -> Optional[str]:
 def _commit_issue_refs(git: GitRunner, base: str, tip: str, branch: str) -> "Optional[set[int]]":
     """The issues ``branch`` actually batches (#2556), not every issue its commits
     mention. An issue ``M`` counts when ``#M`` is in a commit SUBJECT of ``base..tip``,
-    follows a closing keyword (close/fix/resolve and their forms) anywhere in a message,
-    or is an all-digit hyphen token of the branch-name slug (``worker-<N>-<slug>``, the
-    trailing ``-<stamp>-<pid>`` cycle suffix excluded). A bare ``#M`` in a body ("Refs
-    #M", "see #M") is prose and does not count. None on git failure."""
+    follows a closing keyword (close/fix/resolve and their forms) anywhere in a message
+    (every ``#N`` of a list directly continuing it, joined by commas, "and" or whitespace:
+    "Closes #1, #2 and #3" pins all three; "Closes #1 see #2" pins only #1), or is an
+    all-digit hyphen token of the branch-name slug (``worker-<N>-<slug>``, the trailing
+    ``-<stamp>-<pid>`` cycle suffix excluded). A bare ``#M`` in a body ("Refs #M", "see #M")
+    is prose and does not count. None on git failure."""
     rc, out = git(["log", "--format=%B%x00", f"{base}..{tip}"])
     if rc != 0:
         return None
@@ -1233,7 +1237,8 @@ def _commit_issue_refs(git: GitRunner, base: str, tip: str, branch: str) -> "Opt
         if not message.strip():
             continue
         found.update(int(n) for n in _ISSUE_REF_RE.findall(message.split("\n", 1)[0]))
-        found.update(int(n) for n in _CLOSING_REF_RE.findall(message))
+        for closing in _CLOSING_REF_RE.finditer(message):
+            found.update(int(n) for n in _ISSUE_REF_RE.findall(closing.group(0)))
     named = _WORKER_RE.match(branch)
     if named:
         slug = _CYCLE_SUFFIX_RE.sub("", branch[named.end() :])
@@ -1481,12 +1486,14 @@ def reap_orphans(
 
             # pass 1: N5, D1, and the issue numbers D1'/D2 will need
             undecided: "list[_Ref]" = []
+            covering_by_id: "dict[int, list[dict]]" = {}
             for ref in pending:
                 prs = index.get(ref.name, [])
                 if ref.name in open_heads:
                     keep(ref, "open-pr")
                     continue
                 covering = [p for p in prs if _covers(git, p, ref.tip)]
+                covering_by_id[id(ref)] = covering
                 merged = [
                     p
                     for p in covering
@@ -1528,7 +1535,7 @@ def reap_orphans(
                 if id(ref) in duplicates:
                     continue
                 prs = index.get(ref.name, [])
-                covering = [p for p in prs if _covers(git, p, ref.tip)]
+                covering = covering_by_id[id(ref)]
                 m = _WORKER_RE.match(ref.name)
                 plan: dict = {
                     "by_number": by_number,

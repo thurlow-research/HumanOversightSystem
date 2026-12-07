@@ -4450,8 +4450,25 @@ def test_refs_closing_keyword_variants_count(body):
     assert _refs(f"subject\n\n{body}\n\x00") == {12}
 
 
-def test_refs_closing_keyword_takes_only_the_directly_following_number():
+def test_refs_closing_keyword_list_ends_at_first_non_reference_token():
+    # was "takes only the directly following number": now a #N LIST pins every item
     assert _refs("subject\n\nCloses #12 and see #13\n\x00") == {12}
+    assert _refs("subject\n\nCloses #1 see #2\n\x00") == {1}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Closes #1, #2",
+        "Fixes #1 and #2",
+        "Resolves #1, #2, and #3",
+        "closes #1 #2 #3",
+        "Closes #1,#2 and #3",
+    ],
+)
+def test_refs_closing_keyword_list_pins_every_listed_issue(body):
+    expected = {1, 2, 3} if "#3" in body else {1, 2}
+    assert _refs(f"subject\n\n{body}\n\x00") == expected
 
 
 def test_refs_keyword_must_be_word_bounded_and_adjacent():
@@ -4495,6 +4512,12 @@ def test_d2_bare_body_mention_of_open_issue_is_reaped_archived(repo, capsys):
 def test_d2_closing_keyword_naming_open_issue_is_kept(repo, capsys):
     _msg_branch(repo, "worker-80-x", "S1 work\n\nCloses #2100")
     out = _d2_lines(repo, capsys, {80: "closed", 2100: "open"})
+    assert any("KEEP branch=worker-80-x reason=issue-closed-batch-open" in ln for ln in out)
+
+
+def test_d2_closing_keyword_list_keeps_when_only_second_issue_is_open(repo, capsys):
+    _msg_branch(repo, "worker-80-x", "S1 work\n\nCloses #2100, #2101")
+    out = _d2_lines(repo, capsys, {80: "closed", 2100: "closed", 2101: "open"})
     assert any("KEEP branch=worker-80-x reason=issue-closed-batch-open" in ln for ln in out)
 
 

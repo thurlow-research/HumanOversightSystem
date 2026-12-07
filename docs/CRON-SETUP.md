@@ -341,7 +341,15 @@ when not suspended a fresh stamp or an early exit skips the reap. Save the outpu
 this run writes no audit events. The recovery handles are in that output: each `REAPED` line's
 `tip=<sha>`. A delete whose tip is neither on `main` nor inside a PR head (today rule D2
 `issue-closed`) first writes an `ARCHIVED` line and the ref `refs/archive/reap/<branch>@<tip12>`
-(#2314). Rule D2 keeps a closed-issue branch only when it batches another open issue, meaning one named in a commit subject, after a closing keyword, or in the branch name; a bare `#N` in a commit body does not count (#2556). Reason `duplicate-tip` reaps all but one of several local `worker-<N>-*` branches at the same tip, with no archive because the tip survives on the kept branch. PR-head deletes recover from the PR head (`pr=#N`): run `git fetch origin pull/N/head:refs/pull/N/head` first, so the `REAPED` `tip=<sha>` object and a local `refs/pull/N/head` exist.
+(#2314). Rule D2 keeps a closed-issue branch unless every issue it batches is closed (an open,
+unknown or failed-lookup issue all keep it). An issue counts as batched when it is named
+in a commit subject, in a list after a closing keyword ("Closes #1, #2 and #3"), or in
+the branch name; a bare `#N` in a commit body does not count (#2556). Reason
+`duplicate-tip` reaps all but one of several local `worker-<N>-*` branches at the same
+tip, with no archive: the survivor goes through the normal rules, and if it is itself
+reaped its tip is preserved by its own archive, PR head or main.
+
+PR-head deletes recover from the PR head (`pr=#N`): run `git fetch origin pull/N/head:refs/pull/N/head` first, so the `REAPED` `tip=<sha>` object and a local `refs/pull/N/head` exist.
 Recover with `git branch <name> <tip>` or `git branch <name> refs/archive/reap/<name>@<tip12>`.
 The direct run needs GitHub read access (`gh` authenticated, or `GH_TOKEN` set) because it lists
 PRs; without it the run aborts with `aborted=1` (listing failed) and deletes nothing.
