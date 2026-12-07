@@ -408,6 +408,7 @@ echo "$$" > "$_LOCK_DIR/pid"
 _HOS_PYMOD_RUNNER="$(cd "$_HOS_CRON_DIR" && pwd -P)/lib/pymod_runner.py"
 _HOS_PYMOD_ANCHOR=""
 _HOS_PYMOD_OK=0
+_HOS_PYMOD_DROP_WARNED=0
 _HOS_PYMOD=()
 _HOS_PYMOD_U=()
 # Resolves the anchor and rebuilds both arrays. A refusal is reported once per call and never
@@ -424,6 +425,7 @@ _hos_pymod_set_anchor() {
   local _sc=0
   # _HOS_PYMOD_OK=0 makes _audit fail fast (no repeated runner stalls) until a re-anchor succeeds.
   _HOS_PYMOD_OK=0
+  _HOS_PYMOD_DROP_WARNED=0
   if [[ ! -f "$_HOS_PYMOD_RUNNER" ]]; then
     echo "$LOG_PREFIX WARN: isolated runner missing at $_HOS_PYMOD_RUNNER (incomplete install?)" >&2
     return 0
@@ -498,7 +500,10 @@ fi
 _audit() {
   local event="$1"; shift
   if (( _HOS_PYMOD_OK != 1 )); then
-    echo "$LOG_PREFIX WARN: audit event $event dropped (isolated runner refused)" >&2
+    if (( _HOS_PYMOD_DROP_WARNED != 1 )); then
+      echo "$LOG_PREFIX WARN: audit event $event dropped (isolated runner refused)" >&2
+      _HOS_PYMOD_DROP_WARNED=1
+    fi
     return 0
   fi
   (cd "$REPO_ROOT" && "${_HOS_PYMOD[@]}" scripts.automation.lib.cycle_log "$event" "$@") 2>/dev/null || true

@@ -971,16 +971,17 @@ class TestSetAnchorFunction:
         marker = main_clone.parent / "runner-was-called"
         script = (
             "set -euo pipefail\n"
-            f"REPO_ROOT={shlex.quote(str(main_clone))} LOG_PREFIX=t _HOS_PYMOD_OK=0\n"
+            f"REPO_ROOT={shlex.quote(str(main_clone))} LOG_PREFIX=t _HOS_PYMOD_OK=0 _HOS_PYMOD_DROP_WARNED=0\n"
             f"_HOS_PYMOD=(touch {shlex.quote(str(marker))})\n"
             f"{audit}"
-            "_audit some-event a=b\necho rc=$?\n"
+            "_audit some-event a=b\necho rc=$?\n_audit other-event\n"
         )
         proc = subprocess.run(
             ["bash", "-c", script], env=_env(main_clone.parent), capture_output=True, text=True
         )
         assert proc.stdout.strip() == "rc=0", proc.stdout + proc.stderr
         assert "WARN: audit event some-event dropped (isolated runner refused)" in proc.stderr
+        assert "other-event" not in proc.stderr, "the drop WARN must print once per anchor"
         assert not marker.exists(), "_audit re-invoked the refused runner"
 
 
@@ -1191,6 +1192,20 @@ class TestUntrackedCodeModule:
         assert v.reason == uc.WALK_LIMIT
         monkeypatch.setattr(uc, "MAX_ENTRIES", 1000)
         assert uc.check(main_clone).trusted
+
+    def test_t7_the_cap_bounds_the_walk_not_the_listed_untracked_data_files(
+        self, main_clone, monkeypatch
+    ):
+        # MF-7: untracked data (audit/log JSON) listed by git must never count toward the cap.
+        monkeypatch.setattr(uc, "MAX_ENTRIES", 5)
+        listing = "".join(f"audit/log/r{i}.json\0" for i in range(20))
+        for i in range(20):
+            _write(main_clone, f"audit/log/r{i}.json", "{}")
+        assert uc.check(main_clone, lambda args: (0, listing, "")).trusted
+        for i in range(12):
+            _write(main_clone, f"walked/f{i}.json", "{}")
+        walked = uc.check(main_clone, lambda args: (0, listing + "walked/\0", ""))
+        assert walked.reason == uc.WALK_LIMIT
 
     def test_a_nested_repo_is_named_as_such(self, main_clone):
         _write(main_clone, "scripts/json/__init__.py", "")
