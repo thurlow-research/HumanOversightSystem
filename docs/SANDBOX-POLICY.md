@@ -216,8 +216,8 @@ Each role's sandbox is granted **its own dir only**: `additionalDirectories`,
   generator fails closed when the clone's `HOS_TMP_ROOT` is not
   `__HOS_ROOT__/.tmp` or `__HOS_ROOT__` is not under `__HOME__`.
 - **Residual: disk exhaustion.** A runaway on disk fills the root filesystem
-  instead of hitting a per-user quota. The pytest hygiene guardrail (50 MiB per
-  session) and the reaper bound it. `Bash(quota *)` and `Bash(findmnt *)` are
+  instead of hitting a per-user quota. The pytest hygiene guardrail (64 MiB per
+  session, temporarily raised from 50 MiB by #2435; #2436 restores it) and the reaper bound it. `Bash(quota *)` and `Bash(findmnt *)` are
   allowed for diagnosis (`df`, `du` and `stat` already were).
 - **Never grant `~/.local/state`.** `~/.local/state/hos/tmp-roots.json` is the
   machine registry of which role dirs the reaper may delete from; it is trustworthy

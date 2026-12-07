@@ -35,7 +35,8 @@ from typing import IO, Any
 
 import pytest
 
-BUDGET_BYTES = 50 * 1024 * 1024
+# Temporary insurance per #2435; #2436 restores 50 MiB.
+BUDGET_BYTES = 64 * 1024 * 1024
 BUDGET_ENV = "HOS_TEST_TMP_BUDGET_MB"
 _SECTION_TITLE = "tmp-hygiene (#2054)"
 

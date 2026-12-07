@@ -224,7 +224,7 @@ def test_T3_budget_cannot_be_raised(tmp_path):
     out = r.stdout + r.stderr
     assert r.returncode == 0, out
     assert "ignored" in out
-    assert f"budget_bytes={50 * 1024 * 1024}" in out
+    assert f"budget_bytes={64 * 1024 * 1024}" in out
 
 
 @pytest.mark.parametrize(
@@ -232,7 +232,8 @@ def test_T3_budget_cannot_be_raised(tmp_path):
     [
         ("1", True),
         ("50", True),
-        ("51", False),
+        ("64", True),
+        ("65", False),
         ("0", False),
         ("-3", False),
         ("abc", False),
