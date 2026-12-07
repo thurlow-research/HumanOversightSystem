@@ -160,3 +160,55 @@ Supervised-by: ScottThurlow
 
 Report: commit SHA, test counts, which existing test changed, self-flag.
 ```
+
+**Round 3 (2026-12-07)** — fixes for the cross-vendor second review (agy + codex: duplicate-tip grouping ignored slug batch refs; Unicode digits; docstring). Brief, verbatim:
+
+```
+Round 3 for #2556 on the already-checked-out branch
+worker-2556-narrow-batch-ref-dedupe-261207182001-3089322 (head 5f6f6fb8f). Same rules as
+before: no branch create/switch/stash/reset, do not edit .claude/agents/ or prompts/, no
+issues/comments/labels. Commit only scripts/automation/readopt.py and
+tests/automation/test_readopt.py (explicit git add paths).
+
+The cross-vendor second review (agy + codex, both independently) found:
+
+1. HIGH — duplicate-tip bypasses the slug batch signal. reap_orphans groups same-tip
+   worker-<N>-* refs by (N, tip) only. Example: worker-90-91-work and worker-90-z at the
+   same tip, #90 closed, #91 open. worker-90-91-work loses (name order) and is reaped as
+   duplicate-tip; worker-90-z then has no #91 in its slug and D2 reaps it as issue-closed.
+   Fix: extract the slug-token parsing from `_commit_issue_refs` into a helper
+   `_slug_issue_refs(branch) -> frozenset[int]` (used by `_commit_issue_refs` too, so the
+   two never diverge) and make the duplicate-tip grouping key
+   (N, tip, _slug_issue_refs(name)). Refs with different slug issue sets are never
+   duplicates of each other. (Commit-message refs are identical within a group because the
+   tip is identical, so the slug is the only per-branch part.) Settled-survivor logic still
+   applies within the narrowed group: a settled ref only spares/absorbs pending refs that
+   share its full key.
+2. LOW — `t.isdigit()` accepts Unicode digits like '²' that int() rejects -> ValueError
+   aborts the reap. Use ASCII-only digit matching (e.g. re.fullmatch(r"[0-9]+", t)).
+3. LOW — reap_orphans docstring (~lines 1292-1295) says the duplicate-tip survivor is a ref
+   "decided or kept by another rule" and calls it "the kept branch". pr-merged refs are
+   excluded from grouping, not survivors; a pending survivor goes through the normal rules
+   and, if reaped, its tip is preserved by its own archive, PR head or origin/main. Fix the
+   wording.
+
+Tests: the exact worker-90-91-work / worker-90-z scenario (#90 closed, #91 open) -> neither
+is reaped as duplicate-tip; worker-90-91-work KEPT issue-closed-batch-open; worker-90-z is
+decided by its own rules. Two same-slug-set duplicates still collapse. A settled ref with a
+different slug set does not absorb a pending one. A branch token '²' (or another non-ASCII
+digit) neither raises nor counts. `_slug_issue_refs` unit tests (cycle suffix stripped,
+non-worker names -> empty).
+
+Run the readopt tests, then `bash scripts/framework/run_tests_inner_loop.sh` (redirect to
+.claudetmp/ and Read), then `bash scripts/oversight/run_gates.sh --diff origin/main`. Single
+commands only, no && chains or pipes. One commit, subject `fix(#2556): ...`, ending with
+exactly this contiguous trailer block and nothing after it (no Co-Authored-By line), no
+closing keywords anywhere in the message:
+
+Prompt-Artifact: prompts/scripts/automation/readopt.v2556.md
+AI-Model: claude-opus-5-5
+AI-Risk: HIGH
+Supervised-by: ScottThurlow
+
+Report: commit SHA, test counts, self-flag.
+```

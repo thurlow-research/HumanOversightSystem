@@ -1219,6 +1219,16 @@ def _audit_guard(git: GitRunner, base: str, tip: str) -> Optional[str]:
     return "audit-content" if out.strip() else None
 
 
+def _slug_issue_refs(branch: str) -> "frozenset[int]":
+    """Issues named by an all-ASCII-digit hyphen token of a ``worker-<N>-<slug>`` branch
+    name, the trailing ``-<stamp>-<pid>`` cycle suffix excluded (#2556). Empty otherwise."""
+    named = _WORKER_RE.match(branch)
+    if not named:
+        return frozenset()
+    slug = _CYCLE_SUFFIX_RE.sub("", branch[named.end() :])
+    return frozenset(int(t) for t in slug.split("-") if re.fullmatch(r"[0-9]+", t))
+
+
 def _commit_issue_refs(git: GitRunner, base: str, tip: str, branch: str) -> "Optional[set[int]]":
     """The issues ``branch`` actually batches (#2556), not every issue its commits
     mention. An issue ``M`` counts when ``#M`` is in a commit SUBJECT of ``base..tip``,
@@ -1239,10 +1249,7 @@ def _commit_issue_refs(git: GitRunner, base: str, tip: str, branch: str) -> "Opt
         found.update(int(n) for n in _ISSUE_REF_RE.findall(message.split("\n", 1)[0]))
         for closing in _CLOSING_REF_RE.finditer(message):
             found.update(int(n) for n in _ISSUE_REF_RE.findall(closing.group(0)))
-    named = _WORKER_RE.match(branch)
-    if named:
-        slug = _CYCLE_SUFFIX_RE.sub("", branch[named.end() :])
-        found.update(int(t) for t in slug.split("-") if t.isdigit())
+    found.update(_slug_issue_refs(branch))
     return found
 
 
@@ -1289,10 +1296,12 @@ def reap_orphans(
     another issue that is not closed: one named in a commit subject, after a closing keyword,
     or in the branch-name slug. A bare ``#M`` in a commit body does not count (#2556).
 
-    ``duplicate-tip`` (#2556, LOCAL refs only, not archived: the tip survives on the kept
-    branch): when several local ``worker-<N>-*`` refs of one issue sit at the same tip, every
-    pending one is reaped except a survivor. The survivor is a ref decided or kept by another
-    rule if any exists, else the pending ref with an ownership record, else the greatest name.
+    ``duplicate-tip`` (#2556, LOCAL refs only, not archived): when several local
+    ``worker-<N>-*`` refs of one issue with the same slug issue set sit at the same tip, every
+    pending one is reaped except a survivor. The survivor is a ref kept or decided by another
+    rule if any exists (pr-merged refs are excluded from grouping), else the pending ref with
+    an ownership record, else the greatest name. The survivor goes through the normal rules;
+    if it is itself reaped, its tip is preserved by its own archive, PR head or origin/main.
 
     Archive-before-delete (#2293): a decision whose reason is in ``ARCHIVE_REASONS``
     writes ``refs/archive/reap/<branch>@<tip12>`` first (``remote_archive`` pushes it to
@@ -1508,11 +1517,12 @@ def reap_orphans(
 
             # #2556: collapse same-tip duplicate attempts of one issue (local refs only)
             decided_ids = {id(d.ref) for d in decisions if d.reap}
-            groups: "dict[tuple[int, str], list[_Ref]]" = {}
+            groups: "dict[tuple[int, str, frozenset[int]], list[_Ref]]" = {}
             for ref in local_refs:
                 m = _WORKER_RE.match(ref.name)
                 if m and id(ref) not in decided_ids:
-                    groups.setdefault((int(m.group(1)), ref.tip), []).append(ref)
+                    key = (int(m.group(1)), ref.tip, _slug_issue_refs(ref.name))
+                    groups.setdefault(key, []).append(ref)
             undecided_ids = {id(r) for r in undecided}
             duplicates: "set[int]" = set()
             for members in groups.values():

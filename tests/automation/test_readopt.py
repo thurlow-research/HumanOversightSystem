@@ -4830,3 +4830,53 @@ def test_duplicate_tip_loser_reaped_even_when_survivor_archive_fails_tip_stays_o
     assert any("KEEP branch=worker-90-b reason=archive-failed" in ln for ln in out)
     assert git(repo, "rev-parse", "worker-90-b") == tip
     assert "worker-90-a" not in branches(repo)
+
+
+# --- #2556 round 3: slug issue set is part of the duplicate-tip key ---
+
+
+def test_slug_issue_refs_strips_cycle_suffix_and_ignores_non_worker_names():
+    f = readopt._slug_issue_refs
+    assert f("worker-2556-2100-narrow-261207182001-3089322") == frozenset({2100})
+    assert f("worker-9-261207182001-3089322") == frozenset()
+    assert f("fix/12-thing") == frozenset()
+    assert f("worker-5-a-7-b-8") == frozenset({7, 8})
+
+
+def test_slug_issue_refs_ignores_non_ascii_digits():
+    assert readopt._slug_issue_refs("worker-5-²-x-12") == frozenset({12})
+    assert readopt._slug_issue_refs("worker-5-٣-x") == frozenset()
+
+
+def test_refs_non_ascii_digit_slug_token_neither_raises_nor_counts():
+    assert _refs("s\x00", "worker-5-²-x") == set()
+
+
+def test_duplicate_tip_does_not_bypass_slug_batch_signal(repo, capsys):
+    _dup_pair(repo, "worker-90-91-work", "worker-90-z")
+    reap(repo, issues={90: "closed", 91: "open"}, dry_run=True)
+    out = lines_of(capsys)
+    assert "duplicate-tip" not in "\n".join(out)
+    assert any("KEEP branch=worker-90-91-work reason=issue-closed-batch-open" in ln for ln in out)
+    assert any(
+        ln.startswith("WOULD-REAP branch=worker-90-z reason=issue-closed") and "archive=" in ln
+        for ln in out
+    )
+
+
+def test_duplicate_tip_same_slug_set_still_collapses(repo, capsys):
+    _dup_pair(repo, "worker-90-91-a", "worker-90-91-b")
+    reap(repo, issues={90: "open", 91: "open"}, dry_run=True)
+    out = lines_of(capsys)
+    assert sum("reason=duplicate-tip" in ln for ln in out) == 1
+
+
+def test_duplicate_tip_settled_ref_with_different_slug_set_does_not_absorb_pending(repo, capsys):
+    _dup_pair(repo, "worker-90-91-a", "worker-90-b")
+    now = time.time() + 10 * 86400
+    rec = write_record(repo, "worker-90-91-a", age_secs=0)
+    os.utime(rec, (now - 3600, now - 3600))
+    reap(repo, issues={90: "open", 91: "open"}, now=now, dry_run=True)
+    out = lines_of(capsys)
+    assert any("KEEP branch=worker-90-91-a reason=grace" in ln for ln in out)
+    assert "duplicate-tip" not in "\n".join(out)
