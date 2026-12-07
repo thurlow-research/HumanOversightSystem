@@ -702,9 +702,7 @@ class TestFinder:
         (froot / "pkg" / "a" / "__init__.py").symlink_to("m.py")
         f = _finder(froot, "pkg", FPY)
         spec = f.find_spec("pkg.a", f.find_spec("pkg").submodule_search_locations)
-        # The init is refused; the directory is still tracked, so it degrades to a namespace
-        # package and never executes the symlink target as its __init__.
-        assert spec is None or isinstance(spec.loader, r._NamespaceLoader)
+        assert spec is None
 
     def test_a_tracked_directory_replaced_by_a_symlink_is_not_served(self, froot, tmp_path):
         shutil.rmtree(froot / "pkg" / "sub")

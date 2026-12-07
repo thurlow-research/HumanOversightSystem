@@ -2674,7 +2674,7 @@ _osr_phase() {
   _todo="${_todo# }"
 
   # Setup. The first failure wins, and it applies to every PR that is not already held.
-  local _synth="" _vt _ceil _budget _b _h _o _s _u
+  local _synth="" _vt _ceil _budget _b _h _o _s _cause _d _u_rc
   _OSR_PER_PR_MAX=0
   if ! { mkdir -p "$_OSR_STATE" && chmod 700 "$_OSR_STATE"; } 2>/dev/null; then _synth="config-error"; fi
   [[ -n "$_synth" || -n "$_OSR_TB" ]] || _synth="runner-unbounded"

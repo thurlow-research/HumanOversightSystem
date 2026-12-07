@@ -121,6 +121,8 @@ class _Scan:
         return self.limit_hit or len(self.offenders) >= _MAX_OFFENDERS
 
     def count(self) -> None:
+        if len(self.offenders) >= _MAX_OFFENDERS:
+            return  # a full offender list is the verdict; never re-label it as walk-limit
         self.seen += 1
         if self.seen > MAX_ENTRIES:
             self.limit_hit = True
@@ -132,32 +134,52 @@ def _walk(scan: _Scan, top: str, top_rel: str) -> None:
     while stack and not scan.full:
         directory, rel = stack.pop()
         try:
-            with os.scandir(directory) as it:
-                children = list(it)
+            os.lstat(os.path.join(directory, ".git"))
+        except FileNotFoundError:
+            pass
         except OSError:
             scan.offend(UNREADABLE, rel)
             continue
-        if any(child.name == ".git" for child in children):
+        else:
             scan.offend(NESTED_REPO, rel)
             continue
-        for child in children:
-            scan.count()
+        try:
+            it = os.scandir(directory)
+        except OSError:
+            scan.offend(UNREADABLE, rel)
+            continue
+        with it:
+            _walk_children(scan, it, stack, rel)
             if scan.full:
                 return
-            child_rel = f"{rel}/{child.name}"
-            try:
-                is_link = child.is_symlink()
-                is_dir = child.is_dir(follow_symlinks=False)
-            except OSError:
-                scan.offend(UNREADABLE, child_rel)
-                continue
-            if is_link:
-                scan.offend(UNTRACKED_SYMLINK, child_rel)
-            elif is_dir:
-                if not _skipped_dir(child.name):
-                    stack.append((child.path, child_rel))
-            elif child.name.endswith(CODE_SUFFIXES):
-                scan.offend(UNTRACKED_CODE, child_rel)
+
+
+def _walk_children(scan: _Scan, it, stack: list, rel: str) -> None:
+    while not scan.full:
+        try:
+            child = next(it, None)
+        except OSError:
+            scan.offend(UNREADABLE, rel)
+            return
+        if child is None:
+            return
+        scan.count()
+        if scan.full:
+            return
+        child_rel = f"{rel}/{child.name}"
+        try:
+            is_link = child.is_symlink()
+            is_dir = child.is_dir(follow_symlinks=False)
+        except OSError:
+            scan.offend(UNREADABLE, child_rel)
+            continue
+        if is_link:
+            scan.offend(UNTRACKED_SYMLINK, child_rel)
+        elif is_dir:
+            if not _skipped_dir(child.name):
+                stack.append((child.path, child_rel))
+        elif child.name.endswith(CODE_SUFFIXES):
+            scan.offend(UNTRACKED_CODE, child_rel)
 
 
 def check(root: "os.PathLike[str] | str", git: Optional[GitRead] = None) -> Verdict:
