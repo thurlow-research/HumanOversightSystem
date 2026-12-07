@@ -125,10 +125,15 @@ def _install_audit_hook(root, rootp, tracked_py):
                     return
             else:
                 path = args[0]
+                if path is None:
+                    return  # dlopen(NULL): the main program
+                path = fspath(path)
                 if isinstance(path, bytes):
                     path = fsdecode(path)
-                if not isinstance(path, str) or "/" not in path:
-                    return  # the main program, or a bare soname the loader searches for itself
+                if not isinstance(path, str):
+                    raise TypeError("dlopen target")
+                if "/" not in path:
+                    return  # a bare soname the loader searches for itself
             absolute = path if isabs(path) else join(getcwd(), path)
             # Both views matter: a symlink under root that points outside it has a real path
             # outside root but is still the name python opens, and one outside root that points
@@ -212,7 +217,9 @@ class TrackedRootFinder:
             return None
         rel = name.replace(".", "/")
         init = rel + "/__init__.py"
-        if init in self._py and self._on_disk(init, False):
+        if init in self._py:
+            if not self._on_disk(init, False):
+                return None  # tracked but replaced on disk: never degrade to a namespace package
             return self._package_spec(
                 name, TrackedSourceLoader(name, self._root + "/" + init), init
             )

@@ -127,14 +127,15 @@ else:
 """
 
 _DLOPENER = """\
-import ctypes, sys
+import ctypes, pathlib, sys
 res = {}
-for path in sys.argv[1:]:
+for arg in sys.argv[1:]:
+    path = arg[5:] if arg.startswith("PATH:") else arg
     try:
-        ctypes.CDLL(path)
-        res[path] = "ok"
+        ctypes.CDLL(pathlib.Path(path) if arg.startswith("PATH:") else path)
+        res[arg] = "ok"
     except BaseException as e:
-        res[path] = type(e).__name__
+        res[arg] = type(e).__name__
 print(__import__("json").dumps(res))
 """
 
@@ -607,6 +608,7 @@ class TestHookRefusals:
             str(croot / "plant.so"),
             str(croot / "link.so"),
             str(tmp_path / "into.so"),
+            "PATH:" + str(croot / "plant.so"),  # an os.PathLike must not slip past the hook
             "./plant.so",  # relative to the cwd (the root); a bare soname is searched by the loader
         ]
         res = json.loads(
