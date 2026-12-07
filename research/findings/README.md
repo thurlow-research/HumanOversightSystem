@@ -168,13 +168,14 @@ These are experiences referenced by the observations that do **not** yet have a 
 | `human-approval-model-design.md` | *(none)* | Human Approval Model Design — HOS Merge Authority |
 | `human-gate-enforcement-limits.md` | oversight-mechanism | A behavioral prohibition on forging human-authorization files can't be made mechanically unbeatable until AI/human identities are separable. |
 | `install-time-placeholder-substitution.md` | signal-generation | Framework files carrying project-specific content silently corrupt every non-reference install; substitution is an invariant, not a one-time step. |
+| `instruction-architecture-split.md` | oversight-mechanism | Loading agent instructions on demand (skills) cuts the context load but is fail-open for constraints. Proposed split: deterministic steps into tested tools, invariants in a short always-loaded core, procedures as skills selected by the orchestrator. Design proposal in the v0.7.2 refactor (#1643); untested, with a replay-set measurement planned. |
 | `interactive-vs-autonomous-mode-in-same-agent-spec.md` | oversight-mechanism | One agent spec, two behavioral modes — the case against splitting interactive and autonomous into separate agent files |
 | `interface-definition-reveals-hidden-coupling.md` | oversight-mechanism | Defining an extension point is itself a discovery mechanism — it forces hidden coupling into the open |
 | `issue-vs-pr-thread-routing.md` | oversight-mechanism | "Would a human file a GitHub issue for this?" correctly routes findings between issues (project-level) and PR threads (inner-loop). |
 | `jidoka-reactive-pipeline.md` | oversight-mechanism | Make-style dependency tracking + Jidoka: auto-re-run steps when inputs change, but stop for the human only on a NEW finding. |
 | `llm-reviewer-can-mask-deterministic-scanner-failures.md` | oversight-mechanism | An LLM synthesis layer can mask a deterministic scanner failure with a plausible "this is fine" summary |
 | `llms-belong-inside-deterministic-orchestration.md` | oversight-mechanism | Naming a technique in a prompt is not applying it: LLM output "looks correct but fails mathematically". Orchestrate the LLM inside deterministic structure (navigation, combinatorics, write-path checks). External: Trong et al., IEEE Access 2026. |
-| `local-models-fail-toward-approval.md` | signal | On a 12-model ground-truth review benchmark, every local model's errors were misses toward "safe" (6–9 dangerous calls in 24, 0 false alarms); commercial defaults made 0. Size bought nothing; one model never finished (DNF is a result). As test proposers with a real capture and a harness, the two best local models caught the bug every time. Role ruled: proposer, never judge. |
+| `local-models-fail-toward-approval.md` | signal | On a 12-model ground-truth review benchmark, every local model's errors were misses toward "safe" (6–9 dangerous calls in 24, 0 false alarms); commercial defaults made 0. Size bought nothing; one model never finished (DNF is a result). As test proposers with a real capture and a harness, the two best local models caught the bug every time. Role ruled: proposer, never judge. Update 2026-12-06: under failure framing, `qwen3-coder:30b` reversed direction: 0 of 7 claims on a real PR held, all false or fabricated, and it missed both real highs. |
 | `maintenance-class-changes-carry-higher-agentic-risk-than-generation.md` | oversight-mechanism | Maintenance-Class Changes Carry Higher Agentic Risk Than Generation |
 | `more-context-makes-llm-review-worse-not-better.md` | oversight-mechanism | More context makes LLM code review worse, not better — the large-context assumption is empirically disconfirmed |
 | `more-rules-more-skipped-rules.md` | oversight-mechanism | Each gap was patched with another prose rule until ~160–170 KB (~40k tokens) of instructions loaded per cycle; two consecutive PRs then skipped the required review chain, and the overseer approved despite the disclosure. Response: move checks into code and delete the prose (#1643), give stopgap rules an expiry (#2339, #1973), cap instruction size (#2340), and do deterministic orchestration next (v0.7.2). |
@@ -203,6 +204,7 @@ These are experiences referenced by the observations that do **not** yet have a 
 | `stamp-based-ci-enforcement.md` | oversight-mechanism | A committed git-*commit*-timestamp stamp bridges local validation and CI, proving validation ran current to the changes. |
 | `state-assertions-decay-faster-than-their-documents.md` | oversight-mechanism | State Assertions Decay Faster Than the Documents That Carry Them |
 | `structured-fault-explanation-drives-developer-action.md` | *(none)* | Structured Fault Explanation Drives Developer Action (vs. Bare Flags) |
+| `summaries-are-the-oversight-surface.md` | oversight-mechanism | When the human approves from summaries rather than code, the summary is the oversight surface, and nothing reviews it. Proposed critique stage (#2567): fidelity checked by code, a local-model naive-reader comprehension test judged by code, a cross-vendor critique, and a frontier adversarial final pass. Design proposal; a local-model benchmark is in progress. |
 | `system-tests-run-on-the-real-host-by-code-not-by-agents.md` | oversight-mechanism | CI-runnable tiers are blind to environment-dependent behaviour; a check with no category is optional by construction. System tests form their own category: they run on the real host, are executed by code at fixed pipeline points, and are re-executed independently. The LLM interprets results and never decides whether a test ran. |
 | `the-1point7x-defect-rate-claim-has-a-precise-empirical-source.md` | research provenance / citation hygiene | The 1.7× agentic defect rate claim has a precise empirical source — cite it correctly or the premise weakens |
 | `the-distrust-check-exempted-its-most-important-target.md` | oversight-mechanism | An anti-gaming re-derivation check carved out code-review — its most important target; coverage must be scoped by threat model. |
@@ -225,7 +227,7 @@ Rows added on 2026-10-20 use the finding's own title as the description. 10 find
 
 ## Not yet mapped to an observation
 
-67 of 109 findings are not cited under any observation above or under the lens. Most postdate the observation draft. Mapping them is Scott's synthesis call; listed here so the gap is visible.
+69 of 111 findings are not cited under any observation above or under the lens. Most postdate the observation draft. Mapping them is Scott's synthesis call; listed here so the gap is visible.
 
 - `a-confidently-wrong-error-message-costs-more-than-no-message.md`
 - `a-decision-records-intent-not-enforcement.md`
@@ -265,6 +267,7 @@ Rows added on 2026-10-20 use the finding's own title as the description. 10 find
 - `hos-scores-severity-and-controllability-but-never-exposure.md`
 - `human-approval-model-design.md`
 - `install-time-placeholder-substitution.md`
+- `instruction-architecture-split.md` (candidate: O3, since a rule the agent must choose to load gets skipped unless forced)
 - `interactive-vs-autonomous-mode-in-same-agent-spec.md`
 - `interface-definition-reveals-hidden-coupling.md`
 - `issue-vs-pr-thread-routing.md`
@@ -285,6 +288,7 @@ Rows added on 2026-10-20 use the finding's own title as the description. 10 find
 - `spec-gap-routing-chain.md`
 - `state-assertions-decay-faster-than-their-documents.md`
 - `structured-fault-explanation-drives-developer-action.md`
+- `summaries-are-the-oversight-surface.md`
 - `system-tests-run-on-the-real-host-by-code-not-by-agents.md` (candidate: O3, since a check with no test category is skipped unless forced, and the category is how it gets forced)
 - `the-1point7x-defect-rate-claim-has-a-precise-empirical-source.md`
 - `the-ratchet-counts-human-attention-as-free.md` (candidate: a qualification of O7, since the ratchet needs a human-load cost term)
