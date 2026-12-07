@@ -704,6 +704,7 @@ ENTRY_POINTS = [
     ("scripts.framework.select_work_candidates", ["--help"]),
     ("scripts.automation.readopt", ["--help"]),
     ("scripts.automation.lib.overseer_second_review", ["--help"]),
+    ("scripts.automation.lib.untracked_code", ["{root}"]),
 ]
 
 
@@ -733,7 +734,9 @@ def scripts_repo(tmp_path_factory):
 def _run_entry(tmp, root, module, args, tag):
     work = tmp / tag
     work.mkdir(exist_ok=True)
-    proc, snap = _run_harness(work, root, module, *args)
+    proc, snap = _run_harness(
+        work, root, module, *(str(root) if a == "{root}" else a for a in args)
+    )
     assert snap is not None, proc.stdout + proc.stderr
     assert proc.returncode == 0, f"{module}: {proc.stdout}\n{proc.stderr}"
     return snap
@@ -788,7 +791,13 @@ def test_s1_companion_prefix_check_is_pinned(scripts_repo):
 class TestAbsentNamePlants:
     """D-2: every name that was looked up and not found is planted untracked; nothing changes."""
 
-    @pytest.mark.parametrize("module,args", ENTRY_POINTS, ids=[m for m, _ in ENTRY_POINTS])
+    # untracked_code is itself the plant detector: it exits 1 on any plant by design, so a run
+    # with plants is not comparable to the clean run. Its invariants are covered above.
+    @pytest.mark.parametrize(
+        "module,args",
+        [e for e in ENTRY_POINTS if e[0] != "scripts.automation.lib.untracked_code"],
+        ids=[m for m, _ in ENTRY_POINTS if m != "scripts.automation.lib.untracked_code"],
+    )
     def test_planting_every_absent_name_changes_nothing(self, scripts_repo, module, args):
         tmp, root = scripts_repo
         tag = f"d2-{module}"
@@ -808,12 +817,19 @@ class TestAbsentNamePlants:
             {str(Path(f).parent) for f in _tracked_files(root) if f.endswith(".py")}
         )
         planted: list[Path] = []
+        made_dirs: list[Path] = []
 
         def plant(rel_dir: str, name: str) -> None:
             base = root / rel_dir
             for target in (base / f"{name}.py", base / name / "__init__.py"):
                 if not target.exists() and not target.parent.is_file():
+                    missing = []
+                    d = target.parent
+                    while not d.exists():
+                        missing.append(d)
+                        d = d.parent
                     target.parent.mkdir(parents=True, exist_ok=True)
+                    made_dirs.extend(missing)
                     target.write_text(sentinel)
                     planted.append(target)
 
@@ -830,8 +846,9 @@ class TestAbsentNamePlants:
         finally:
             for target in planted:
                 target.unlink(missing_ok=True)
+            for d in sorted(set(made_dirs), key=lambda p: len(p.parts), reverse=True):
                 try:
-                    target.parent.rmdir()
+                    d.rmdir()
                 except OSError:
                     pass
         assert not list(marks.iterdir()), [p.name for p in marks.iterdir()]

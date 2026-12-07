@@ -1264,3 +1264,63 @@ class TestUntrackedCodeModule:
         for i in range(60):
             _write(main_clone, f"scripts/p{i}.py", "x")
         assert uc.check(main_clone).found <= 20
+
+
+# --------------------------------------------------------------------------------------------
+# The audit hook's decision logic, driven directly: addaudithook is captured, never installed
+# --------------------------------------------------------------------------------------------
+class TestAuditHookDecisions:
+    @pytest.fixture
+    def hook_env(self, tmp_path, monkeypatch):
+        root = _real(tmp_path) / "root"
+        outside = _real(tmp_path) / "outside"
+        root.mkdir()
+        outside.mkdir()
+        _write(root, "pkg/ok.py", "x = 1\n")
+        _write(root, "pkg/untracked.py", "x = 2\n")
+        _write(root, "data.txt", "d")
+        _write(root, "notes.txt", "n")
+        _write(outside, "evil.py", "x = 3\n")
+        captured = []
+        monkeypatch.setattr(sys, "addaudithook", captured.append)
+        r._install_audit_hook(str(root), str(root) + "/", frozenset({"pkg/ok.py"}))
+        return root, outside, captured[0]
+
+    def test_import_with_a_none_filename_is_allowed(self, hook_env):
+        _, _, hook = hook_env
+        hook("import", ("m", None, None, None, None))
+
+    def test_import_with_a_bytes_path_to_a_tracked_py_is_allowed(self, hook_env):
+        root, _, hook = hook_env
+        hook("import", ("m", os.fsencode(root / "pkg/ok.py"), None, None, None))
+
+    def test_import_with_a_bytes_path_to_an_untracked_file_is_refused(self, hook_env):
+        root, _, hook = hook_env
+        with pytest.raises(ImportError):
+            hook("import", ("m", os.fsencode(root / "pkg/untracked.py"), None, None, None))
+
+    @pytest.mark.parametrize("bad", [7, object()], ids=["int", "object"])
+    def test_import_with_a_non_path_filename_is_refused(self, hook_env, bad):
+        _, _, hook = hook_env
+        with pytest.raises(ImportError):
+            hook("import", ("m", bad, None, None, None))
+
+    def test_a_non_code_name_in_root_linked_to_code_outside_is_refused(self, hook_env):
+        root, outside, hook = hook_env
+        (root / "x.txt").symlink_to(outside / "evil.py")
+        with pytest.raises(PermissionError):
+            hook("open", (str(root / "x.txt"), "r", 0))
+
+    def test_a_code_name_outside_root_linked_to_data_inside_is_refused(self, hook_env):
+        root, outside, hook = hook_env
+        (outside / "a.py").symlink_to(root / "data.txt")
+        with pytest.raises(PermissionError):
+            hook("open", (str(outside / "a.py"), "r", 0))
+
+    def test_opening_a_plain_untracked_data_file_is_still_allowed(self, hook_env):
+        root, _, hook = hook_env
+        hook("open", (str(root / "notes.txt"), "r", 0))
+
+    def test_opening_a_tracked_py_is_still_allowed(self, hook_env):
+        root, _, hook = hook_env
+        hook("open", (str(root / "pkg/ok.py"), "r", 0))
