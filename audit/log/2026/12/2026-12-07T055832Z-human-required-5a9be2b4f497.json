@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","event":"human-required","head_sha":"1ea150334c6939167c6c1ac077604c61f6382496","pr":2575,"reason":"OSR request_changes sr-codex-d93a66d6 (CWE-367 bin/hos-cron:2723) + REVIEW_CHAIN second-review-codex/agy; route ESCALATE rule 6d bounce-cap (issue-2429); comment verdict REQUEST CHANGES","review_id":6216329547,"tier":"HIGH"}
