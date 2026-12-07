@@ -193,6 +193,8 @@ case-insensitively. Otherwise they exit 1 with `acting_identity_not_overseer`. T
 
 ### TD-D9. A same-head skip repairs an unfinished finalize, and never re-bounces
 
+The skip applies only when every key was already bounced on this head **on this PR** (#2547).
+
 `record_pr_bounce`'s finalize steps (label, then draft) are best-effort, and with the same-head skip a
 failed label would otherwise never be retried. That is the #2207 silent-stall class. On a skip, the
 PR's current state is read and handled deterministically:
@@ -207,7 +209,7 @@ PR's current state is read and handled deterministically:
 
 **Disambiguating the last two rows [codex second review].**
 - **Where `T` comes from.** `T` is the `comment_created_at` of the latest `pr-bounced` event for
-  `(cid, head_sha)`. A legacy event without that field uses its `timestamp` instead.
+  `(cid, head_sha, pr)` (#2547). A legacy event without that field uses its `timestamp` instead.
   **Residual R-TD9 (clock skew):** that fallback `timestamp` comes from the overseer's local clock, not
   GitHub's. Skew can therefore misread a deliberate ready-marking or label removal made just after the
   bounce as "before `T`", and the repair would undo it. Only pre-S1a events are exposed: every event
@@ -233,6 +235,17 @@ still best-effort: it goes into `finalize_errors`, and it is retried next cycle.
 
 No comment is posted, no event is written and no budget is spent. The payload reports
 `finalize_repaired: [...]`.
+
+**#2547 amendment (PR scope).** The dedupe was keyed on `(cid, head_sha)` alone. A replacement PR B
+opened at the same head as an already-bounced PR A therefore found every identity already recorded
+and took this skip: B was labelled and drafted with no bounce comment and no `pr-bounced` event
+(observed on PR #2545 and its replacement #2546). The same-head dedupe (§3.6 step 3), rule 6c's
+`prior_on_head` (§3.8) and `T` are now scoped to `(cid, head_sha, pr)`. An event whose `pr` is an
+`int` (not a `bool`) for a different PR is ignored. A legacy event with no int `pr` field still
+counts for every PR, as before. A different PR at the same `(cid, head_sha)` is a fresh bounce
+subject: the comment is posted, the event is written with its own `pr`, the finalize runs, and the
+cap applies. Finding-id allocation (§3.6 step 5) still uses the **unfiltered** prior on the head,
+so `<head12>-F<k>` stays unique per head across PRs.
 
 ### TD-D10. Rule 2's `PROCEED` also requires every blocker to be absent (stricter than the ADR)
 
@@ -441,7 +454,8 @@ epoch_start(*, this_pr_created_at: str, escalations: Sequence[EscalationRecord],
 ### 3.6 Same-head dedup, finding ids and `record_pr_bounce`
 
 ```
-bounced_on_head(cid, head_sha, *, repo_root=".") -> tuple[PriorFinding, ...]
+bounced_on_head(cid, head_sha, *, repo_root=".",
+                pr_number: Optional[int] = None) -> tuple[PriorFinding, ...]   # #2547
 next_finding_index(prior: Sequence[PriorFinding]) -> int        # 1 + max k over "<head12>-F<k>", else 1
 record_pr_bounce(owner, repo, pr_number, *, cid, reason_category, summary,
                  failures: Sequence[str] = (),                  # was required; now defaulted
@@ -453,8 +467,9 @@ record_pr_bounce(owner, repo, pr_number, *, cid, reason_category, summary,
                  ) -> BounceResult
 BounceResult += skipped: bool = False; finding_ids: list[str] = []; finalize_repaired: list[str] = []; at_cap: bool = False
 ```
-- `bounced_on_head` reads every `pr-bounced` event with `cid == cid` and `head_sha == head_sha`. It
-  returns each `findings[]` entry. A legacy event (no `findings`) has each `failures` token mapped by
+- `bounced_on_head` reads every `pr-bounced` event with `cid == cid` and `head_sha == head_sha`.
+  With `pr_number` given, it also skips an event whose `pr` is an `int` (not a `bool`) other than
+  `pr_number`; an event with no int `pr` still counts (#2547, TD-D9). It returns each `findings[]` entry. A legacy event (no `findings`) has each `failures` token mapped by
   `legacy_token_finding(token) -> (cls, key, identity)` **[AR1-C3]**, with `finding_id=""` and
   `origin="code"` for the first two rows below:
 
@@ -474,7 +489,8 @@ BounceResult += skipped: bool = False; finding_ids: list[str] = []; finalize_rep
      otherwise `GitHubError` (TD-D5).
   3. **Dedup.** The new key set is `[f.key for f in findings]`, or, on the legacy path,
      `[legacy_token_finding(t).key for t in failures]` **[AR1-C3]**. The prior key set is
-     `{p.key for p in bounced_on_head(cid, head_sha)}`. If the new set is non-empty
+     `{p.key for p in bounced_on_head(cid, head_sha, pr_number=pr_number)}`, scoped to this PR
+     (#2547). If the new set is non-empty
      and is a subset of the prior set, the call **skips**. It calls `repair_bounce_finalize`
      (TD-D9), which reads `GET /pulls/{n}` for `draft` and `labels`, plus the issue events in the
      ambiguous state. It returns
@@ -485,7 +501,8 @@ BounceResult += skipped: bool = False; finding_ids: list[str] = []; finalize_rep
      count `>= cap` posts and writes nothing and returns `skipped=True, at_cap=True` (#2272).
   5. Assign ids. When `findings` is given:
      `"<head_sha[:12]>-F<k>"` for `k = next_finding_index(prior), next_finding_index(prior)+1, …`, in
-     input order.
+     input order. Here `prior` is the **unfiltered** `bounced_on_head(cid, head_sha)`, every PR
+     (#2547), so ids stay unique per head.
   6. Render the body (§3.7), post it, and confirm the read-back (unchanged; it raises).
   7. Write the event (§3.15; it raises on failure).
   8. Finalize the label and the draft (unchanged, best-effort).
@@ -589,7 +606,7 @@ concatenation of every action that the evaluated rules attach. Rule 4's comes fi
 | 5 | `upheld_unescalated` is non-empty | `ESCALATE`, `upheld-dispute` |
 | 6a | rejections exist, and `reviewer_act_on_head.kind == "APPROVED"` | `ESCALATE`, `reviewer-conflict` (ESC-2 C) |
 | 6b | rejections exist, and any has `conflicts_with` | `ESCALATE`, `reviewer-conflict` |
-| 6c | rejections exist, and every identity is in `{p.identity for p in prior_on_head}` | `NOOP`, `no-new-keys`; **appends** `repair-finalize` to `actions` [AR4-1]. `prior_on_head` is always non-empty here [codex second review] |
+| 6c | rejections exist, and every identity is in `{p.identity for p in prior_on_head}` | `NOOP`, `no-new-keys`; **appends** `repair-finalize` to `actions` [AR4-1]. `prior_on_head` is always non-empty here [codex second review]. `prior_on_head` is scoped to this PR (`bounced_on_head(..., pr_number=pr)`, legacy no-`pr` events included), so a replacement PR at the same head reaches 6d/6e (#2547) |
 | 6d | rejections exist, and `epoch_bounce_count >= BOUNCE_CAP` | `ESCALATE`, `bounce-cap` |
 | 6e | rejections exist otherwise | `BOUNCE`, where `to_bounce` = the rejections with a new identity, in input order |
 | 7 | `decisions` is non-empty | `ESCALATE`, `decision` |
@@ -736,7 +753,7 @@ collect_code_findings(owner, repo, *, step, head_sha, pr: dict, changed_paths, r
 6. `check_runs = list_check_runs_for_ref(head)`. `findings_llm = canonicalize_findings(...)`, where a
    `FindingsSchemaError` is exit 1 with `findings_schema: <msg>`.
 7. `code_findings, evidence = collect_code_findings(...)`.
-8. Audit reads: `bounce_events`, `escalation_records`, `bounced_on_head`. A `ValueError` is exit 1 with
+8. Audit reads: `bounce_events`, `escalation_records`, `bounced_on_head` (with `pr_number=pr`, #2547). A `ValueError` is exit 1 with
    `audit_unreadable`.
 9. Sibling closures, then `epoch_start`, then `epoch_bounce_count` (§3.5).
 10. `text = fetch_codeowners_text(base.sha)`, `resolved = resolve_reviewer_from_text(...)`, then the
@@ -779,7 +796,7 @@ reads no findings file and no CODEOWNERS file, and it does no #902 check or revi
 `route`'s job). Then:
 - not worker-authored → exit 0, `bounced: false, reason: "non-worker-pr"`;
 - no code findings → exit 0, `bounced: false, reason: "clean"`;
-- every key already bounced on this head → `record_pr_bounce` skips (with repair). Exit 0,
+- every key already bounced on this head on this PR (#2547) → `record_pr_bounce` skips (with repair). Exit 0,
   `bounced: false, reason: "same-head", bounce: {...}`;
 - `epoch_bounce_count >= BOUNCE_CAP` → exit 0, `bounced: false, reason: "at-cap", at_cap: true`. The
   caller escalates; this subcommand never escalates;
@@ -1176,6 +1193,7 @@ Source: `.claudetmp/design/architect-2209-s1-2026-10-31T060000Z.md` (verdict CHA
 | 19 | TD-D9: the ambiguous "ready, unlabeled" state, and route `NOOP` never repairing | **required, codex second review (CWE-703, medium, blocking)** | TD-D9 tells deliberate from both-failed using server-side issue events after `T`, with any actor counting as deliberate. A failed or truncated read is exit 1. Rule 6c's `NOOP` carries `repair-finalize`, and `route` runs `repair_bounce_finalize`. T-BG-5 now covers five states; T-CLI-10 added |
 | 20 | R4-1 actions accumulate; R4-2 Q5 option (1) | **required, architect round 4** (TD-D9 amendment approved in substance) | §3.2 and §3.8: `actions` is the ordered concatenation of every attached action, rule 4's first, and 6c appends `repair-finalize`. Rule 2 gains the pending-ruling and upheld rows. P1 is unconditional. A new T-RP-T row. §6.3 and §11 Q5 are marked ruled. The product consequence is in Human Review Required. Residual R-TD9 (clock skew) is stated |
 | 21 | Single-missing repair states undo deliberate acts (CWE-841); bounce read-then-write is not serialized (CWE-362) | **required, codex final second review** | CWE-841: TD-D9's two single-missing states now check `unlabeled` or `ready_for_review` events after `T` (any actor) before writing, and the read raises before any write. R-TD9b and its §6.3 row are resolved in S1a; T-BG-5 extended. CWE-362: a §6.3 S2 obligation that #2227 lands before S2 goes live |
+| 22 | #2547: a replacement PR at an already-bounced head was silently repaired, not bounced | **bug fix, #2547** | TD-D9 amendment: the same-head dedupe (§3.6 step 3), rule 6c's `prior_on_head` (§3.8, §3.13 step 8) and `T` are scoped to `(cid, head_sha, pr)`; an event with an int `pr` for another PR is ignored, a legacy event with no `pr` still counts. A different PR at the same head is a fresh bounce (comment, event, finalize, cap). Finding ids still use the unfiltered prior, unique per head |
 | 15 | Q3: the forged-date flaw in `hold-directive` and the matrix | **separate issue, architect round 1** | Filed as #2226. This TD references it only as a follow-up (§2 TD-D6, §11) |
 | 16 | Q4: soft size limits as code-collected `SCOPE` | **approved, architect round 1; not a product question** | No pm-agent routing |
 | 17 | Landing order S1a → S1b → S2 → S3 | **binding, architect round 1** | §1 |
