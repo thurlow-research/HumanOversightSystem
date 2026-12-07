@@ -247,6 +247,15 @@ subject: the comment is posted, the event is written with its own `pr`, the fina
 cap applies. Finding-id allocation (§3.6 step 5) still uses the **unfiltered** prior on the head,
 so `<head12>-F<k>` stays unique per head across PRs.
 
+**One shared predicate (#2547, architect R4).** `bounced_on_head` and `_latest_bounce_time` must both
+decide PR scope through **one** private predicate in `merge_authority.py`,
+`_event_applies_to_pr(event, pr_number) -> bool`: `True` when `pr_number is None`, or when the
+event's `pr` is not an `int` (or is a `bool`), or when it equals `pr_number`; `False` otherwise.
+Neither function may restate the rule inline. **Invariant:** every event that makes the skip or rule
+6c fire is in `T`'s candidate set, so `T` is never `None` when a skip fires (otherwise the
+events-after-`T` check would treat every ready-marking or label removal as deliberate). Tests:
+T-BG-11 to T-BG-15, T-CLI-11, T-CLI-12.
+
 ### TD-D10. Rule 2's `PROCEED` also requires every blocker to be absent (stricter than the ADR)
 
 ADR AD-5a says that on an escalated head "no later rule applies". The carry-list property says there is
@@ -469,7 +478,8 @@ BounceResult += skipped: bool = False; finding_ids: list[str] = []; finalize_rep
 ```
 - `bounced_on_head` reads every `pr-bounced` event with `cid == cid` and `head_sha == head_sha`.
   With `pr_number` given, it also skips an event whose `pr` is an `int` (not a `bool`) other than
-  `pr_number`; an event with no int `pr` still counts (#2547, TD-D9). It returns each `findings[]` entry. A legacy event (no `findings`) has each `failures` token mapped by
+  `pr_number`; an event with no int `pr` still counts (#2547, TD-D9). The rule is the shared
+  `_event_applies_to_pr` predicate, which `_latest_bounce_time` also uses (TD-D9). It returns each `findings[]` entry. A legacy event (no `findings`) has each `failures` token mapped by
   `legacy_token_finding(token) -> (cls, key, identity)` **[AR1-C3]**, with `finding_id=""` and
   `origin="code"` for the first two rows below:
 
@@ -1015,6 +1025,11 @@ or deferred to S1b, so the slice stays at 10 files (the cap is 15). `correlation
 | T-BG-8 | `findings` given together with `failures`, or `findings` without `head_sha`, raises `ValueError` before any I/O | §3.6 |
 | T-BG-9 | Neither rendering contains `REQUEST CHANGES`, `Expected action` or `needs-human` | REQ-5 |
 | T-BG-10 | **[AR1-C3]** A legacy `failures=["register-missing-role:security", "check-failing:tests"]` bounce on head H, then a findings-path bounce on H with the collector findings `PROCEDURAL:register-missing-role:security` and `REQUIRED_CHECK:check-failing:tests`, gives one comment and one event; the second call returns `skipped=True`. The reverse order also skips. An unknown legacy token stays `LEGACY` and does not match any collector key | AR1-C3, REQ-12 |
+| T-BG-11 | **[#2547]** A `pr-bounced` event for PR A at `(cid, H)`, then `record_pr_bounce` for PR B at the same `(cid, H)` with the same findings: one comment posted on B, one new `pr-bounced` event with `pr == B`, `skipped` is `False`, no repair-only path runs, and B's finding ids do not collide with A's (allocated from the unfiltered prior) | TD-D9 #2547 amendment |
+| T-BG-12 | **[#2547]** A same-PR repeat on the same head still skips and repairs exactly as before: `skipped=True`, no comment, no event. The existing T-BG-3 and T-BG-5 stay green unchanged | TD-D9; REQ-12 |
+| T-BG-13 | **[#2547]** A legacy prior event with no `pr` field (and, separately, a `bool` `pr`) dedupes for any PR: `record_pr_bounce` for any PR at that `(cid, H)` with the same keys skips | TD-D9 legacy rule |
+| T-BG-14 | **[#2547]** `_latest_bounce_time(..., pr_number=A)` ignores a later event for PR B at the same `(cid, H)` and returns A's time; with `pr_number=None` it returns B's. Both it and `bounced_on_head` go through `_event_applies_to_pr` | TD-D9 `T`; shared predicate |
+| T-BG-15 | **[#2547, architect R3]** Replacement PR B at an already-bounced `(cid, H)` with the budget exhausted (`bounce_count >= cap`): `record_pr_bounce` returns `skipped=True, at_cap=True`, posts nothing and writes no event | §3.6 step 4; #2272 |
 | existing | `test_second_bounce_increments_bounce_number` patches the head read to return two **different** heads, which keeps its meaning | regression |
 
 ### 5.3 The PR #2207 replay (`fixtures/pr2207_0227Z.json` and `T-REPLAY`)
@@ -1065,6 +1080,8 @@ with the github reads monkeypatched from the fixture, `HOS_BOT_LOGIN` set to the
 | T-CLI-6 | `route` never emits `PROCEED` in S1a: a clean worker PR gives `HOLD`, `collectors-incomplete`, and `not_verified` contains the S1b notes |
 | T-CLI-7 | `bounce`: clean, same-head, at-cap and bounced paths, with their payload keys |
 | T-CLI-10 | **[codex second review]** `route` on an already-bounced head (rule 6c `NOOP`) whose earlier bounce left the PR not draft, without `needs-ai`, and with no events after `T`: exit 0, `disposition` `NOOP`, `needs-ai` added and the PR converted to draft, `finalize_repaired` listing both, no comment and no new `pr-bounced` event. The same setup with a later `ready_for_review` event does nothing. An events read that raises gives exit 1 and no write |
+| T-CLI-11 | **[#2547]** `route` on PR B whose findings were bounced on PR A at the same head: the result is not rule 6c and carries no `repair-finalize`; it reaches 6e `BOUNCE`. With `epoch_bounce_count >= BOUNCE_CAP` it reaches 6d `ESCALATE`, `bounce-cap` [architect R3] |
+| T-CLI-12 | **[#2547]** `bounce` on PR B whose findings were bounced on PR A at the same head posts a comment and writes an event with `pr == B`, rather than returning `reason: "same-head"` |
 | T-CLI-8 | The documented payload keys are present for `route` and `bounce` |
 | T-CLI-9 | **[AR1-C6]** One case per exit-1 row of §3.16 asserts `error_code` and `error_class`. `classify_github_error` gives transient for `RateLimitError`, `status_code=None` and 502, and deterministic for 404, 422 and a plain 403. Exit 0 and exit 2 records carry `error_class: null` |
 | existing | T2.8: the `bounce-count` handler still calls `bounce_count(cid, repo_root=...)` with no `since` |
@@ -1121,6 +1138,7 @@ ruled into `github.py` by architect round 1, Q2/C5); `tests/automation/test_boun
 | **Ready-for-review check in the "not draft, `needs-ai` present" repair state (security delta review of be2f3c69f, SHOULD_FIX low) — RESOLVED in S1a (codex second review, CWE-841)** | Both single-missing states now check the events after `T` before writing (TD-D9 table). Nothing is left for S1b |
 | **S2 obligation: serialize the bounce read-then-write (codex second review, CWE-362)** | `record_pr_bounce` and `repair_bounce_finalize` read the audit log and the PR, then write. That sequence is not serialized. The per-role cron overlap lock stops two cron cycles from overlapping, but nothing stops a concurrent interactive caller from producing a double bounce or a double repair. **#2227 must land before S2 makes `route` and `bounce` the overseer's live path** |
 | Interface | S1b populates `blocks`, `pending_rulings`, `upheld_unescalated`, `withdrawn_on_head` and `veto` in `RouteInputs`, and removes them from `s1b_inputs_stubbed`. `route_pr` is unchanged, except where a ruling requires otherwise |
+| **S1b obligation: withdrawals vs. the PR-scoped prior (#2547, architect R5)** | `route_pr` derives `withdrawn_keys` from `prior_on_head` (`merge_authority.py`, `route_pr`), which #2547 makes PR-scoped. `withdrawn_on_head` is stubbed empty in S1a, so there is no defect today. Before S1b populates it, S1b must either resolve withdrawn finding ids against the **unfiltered** per-head prior (a separate `RouteInputs` field), or explicitly rule that withdrawals are PR-scoped. The same choice applies to the ADR epoch text's "earlier-withdrawn key set" |
 | **R-7 (risk-assessor)** | A withdraw drops only the exact **finding id** it ruled on. `withdrawn_on_head` holds ids, never class+path, so withdrawing F1 cannot suppress a different finding that shares its class and path |
 | **Held head (security)** | The held head is chosen by server-set order only: `effective_head_time`-style bounds and `head_ref_force_pushed.created_at`. Timeline `committed` dates (commit metadata) are never used |
 | **`head-observed` first (code review)** | For worker PRs, `head-observed` is written immediately after `worker_authored` is known (§3.13 step 4) and before rule 1's hold evaluation |
@@ -1193,7 +1211,7 @@ Source: `.claudetmp/design/architect-2209-s1-2026-10-31T060000Z.md` (verdict CHA
 | 19 | TD-D9: the ambiguous "ready, unlabeled" state, and route `NOOP` never repairing | **required, codex second review (CWE-703, medium, blocking)** | TD-D9 tells deliberate from both-failed using server-side issue events after `T`, with any actor counting as deliberate. A failed or truncated read is exit 1. Rule 6c's `NOOP` carries `repair-finalize`, and `route` runs `repair_bounce_finalize`. T-BG-5 now covers five states; T-CLI-10 added |
 | 20 | R4-1 actions accumulate; R4-2 Q5 option (1) | **required, architect round 4** (TD-D9 amendment approved in substance) | §3.2 and §3.8: `actions` is the ordered concatenation of every attached action, rule 4's first, and 6c appends `repair-finalize`. Rule 2 gains the pending-ruling and upheld rows. P1 is unconditional. A new T-RP-T row. §6.3 and §11 Q5 are marked ruled. The product consequence is in Human Review Required. Residual R-TD9 (clock skew) is stated |
 | 21 | Single-missing repair states undo deliberate acts (CWE-841); bounce read-then-write is not serialized (CWE-362) | **required, codex final second review** | CWE-841: TD-D9's two single-missing states now check `unlabeled` or `ready_for_review` events after `T` (any actor) before writing, and the read raises before any write. R-TD9b and its §6.3 row are resolved in S1a; T-BG-5 extended. CWE-362: a §6.3 S2 obligation that #2227 lands before S2 goes live |
-| 22 | #2547: a replacement PR at an already-bounced head was silently repaired, not bounced | **bug fix, #2547** | TD-D9 amendment: the same-head dedupe (§3.6 step 3), rule 6c's `prior_on_head` (§3.8, §3.13 step 8) and `T` are scoped to `(cid, head_sha, pr)`; an event with an int `pr` for another PR is ignored, a legacy event with no `pr` still counts. A different PR at the same head is a fresh bounce (comment, event, finalize, cap). Finding ids still use the unfiltered prior, unique per head |
+| 22 | #2547: a replacement PR at an already-bounced head was silently repaired, not bounced | **bug fix, #2547** | TD-D9 amendment: the same-head dedupe (§3.6 step 3), rule 6c's `prior_on_head` (§3.8, §3.13 step 8) and `T` are scoped to `(cid, head_sha, pr)`; an event with an int `pr` for another PR is ignored, a legacy event with no `pr` still counts. A different PR at the same head is a fresh bounce (comment, event, finalize, cap). Finding ids still use the unfiltered prior, unique per head. **Architect round 1 (CHANGES_REQUESTED):** R2/R3 test rows T-BG-11 to T-BG-15, T-CLI-11, T-CLI-12; R4 the shared `_event_applies_to_pr` predicate and its invariant (TD-D9); R5 a §6.3 S1b withdrawal obligation. R1 (ADR text) is the architect's |
 | 15 | Q3: the forged-date flaw in `hold-directive` and the matrix | **separate issue, architect round 1** | Filed as #2226. This TD references it only as a follow-up (§2 TD-D6, §11) |
 | 16 | Q4: soft size limits as code-collected `SCOPE` | **approved, architect round 1; not a product question** | No pm-agent routing |
 | 17 | Landing order S1a → S1b → S2 → S3 | **binding, architect round 1** | §1 |
