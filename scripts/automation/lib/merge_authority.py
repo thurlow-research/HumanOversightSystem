@@ -2020,11 +2020,30 @@ def _prior_identity(entry: dict) -> tuple:
     return finding_identity(str(cls), key, str(origin), path, check_run)
 
 
-def bounced_on_head(cid: str, head_sha: str, *, repo_root: str = ".") -> tuple[PriorFinding, ...]:
-    """Every finding already bounced on (cid, head_sha), legacy events included."""
+def _event_applies_to_pr(event: dict, pr_number: Optional[int]) -> bool:
+    """Whether a pr-bounced event counts for `pr_number` (TD-D9, #2547).
+
+    `None` matches every event. An event with no int `pr` (legacy, or a bool)
+    cannot be attributed to a PR, so it counts for any PR.
+    """
+    if pr_number is None:
+        return True
+    event_pr = event.get("pr")
+    if isinstance(event_pr, int) and not isinstance(event_pr, bool):
+        return event_pr == pr_number
+    return True
+
+
+def bounced_on_head(
+    cid: str, head_sha: str, *, repo_root: str = ".", pr_number: Optional[int] = None
+) -> tuple[PriorFinding, ...]:
+    """Every finding already bounced on (cid, head_sha), legacy events included.
+
+    `pr_number` restricts the result to events for that PR (see _event_applies_to_pr).
+    """
     prior: list[PriorFinding] = []
     for event in bounce_events(cid, repo_root=repo_root):
-        if event.get("head_sha") != head_sha:
+        if event.get("head_sha") != head_sha or not _event_applies_to_pr(event, pr_number):
             continue
         findings = event.get("findings")
         if isinstance(findings, list):
@@ -2507,15 +2526,18 @@ class RepairReadError(GitHubError):
     The original error is `__cause__`. Raised before any write (TD-D9)."""
 
 
-def _latest_bounce_time(cid: str, head_sha: str, repo_root: str) -> Optional[datetime]:
+def _latest_bounce_time(
+    cid: str, head_sha: str, repo_root: str, pr_number: Optional[int] = None
+) -> Optional[datetime]:
     """T (TD-D9): comment_created_at of the latest pr-bounced event for
-    (cid, head_sha); a legacy event without it falls back to its timestamp."""
+    (cid, head_sha) on `pr_number` (any PR when None); a legacy event without
+    it falls back to its timestamp."""
     times = [
         t
         for t in (
             _bounce_event_time(e)
             for e in bounce_events(cid, repo_root=repo_root)
-            if e.get("head_sha") == head_sha
+            if e.get("head_sha") == head_sha and _event_applies_to_pr(e, pr_number)
         )
         if t is not None
     ]
@@ -2614,7 +2636,7 @@ def _repair_bounce_finalize_unlocked(
             f"repair read of events for PR #{pr_number} failed: {exc}", exc.status_code
         ) from exc
     ready, unlabeled = _deliberate_after(
-        events, _latest_bounce_time(cid, head_sha, repo_root), label
+        events, _latest_bounce_time(cid, head_sha, repo_root, pr_number), label
     )
     if not is_draft and not has_label:
         # Both missing: either deliberate act suppresses both repairs.
@@ -2716,7 +2738,9 @@ def record_pr_bounce(
             raise GitHubError(f"could not resolve head.sha for PR #{pr_number}")
 
     with _bounce_lock(owner, repo, cid, repo_root=repo_root):
-        prior = bounced_on_head(cid, head_sha, repo_root=repo_root)
+        # Ids stay unique per head across PRs; the dedupe is scoped to this PR (#2547).
+        prior_on_head = bounced_on_head(cid, head_sha, repo_root=repo_root)
+        prior = bounced_on_head(cid, head_sha, repo_root=repo_root, pr_number=pr_number)
         if findings is not None:
             prior_identities = {p.identity for p in prior}
             fresh = [f for f in findings if f.identity not in prior_identities]
@@ -2760,7 +2784,7 @@ def record_pr_bounce(
         bounce_marker = _bounce_marker(cid, head_sha, new_keys, bounce_number)
         finding_ids: list[str] = []
         if findings is not None:
-            start = next_finding_index(prior)
+            start = next_finding_index(prior_on_head)
             finding_ids = [f"{head_sha[:12]}-F{start + k}" for k in range(len(fresh))]
             body = _bounce_comment_body_findings(
                 list(zip(finding_ids, fresh)),

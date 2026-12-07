@@ -1135,6 +1135,95 @@ def test_t_cli_7_bounce_paths(world, capsys, monkeypatch):
     assert len(world.posts) == 2
 
 
+def _as_replacement_pr(world, number=43):
+    """The worker's replacement PR: same head and findings, a new number."""
+    world.pr["number"] = number
+
+
+def _run_on_pr(world, name, capsys, number=43):
+    argv = [world.findings.as_posix() if a == "FINDINGS" else a for a in _MUTATION_ARGVS[name]]
+    argv[argv.index("--pr") + 1] = str(number)
+    rc = cli.main(argv, repo_root=str(world.root))
+    return rc, _record(capsys)
+
+
+def test_t_cli_11_route_on_a_replacement_pr_bounces_instead_of_6c(world, capsys):
+    _write_findings(
+        world, [{"class": "MERITS", "summary": "bad", "path": "a.py", "slug": "bad-thing"}]
+    )
+    rc, record = _run_mut(world, "route", capsys)
+    assert record["rule"] == "6e" and len(world.posts) == 1
+    _as_replacement_pr(world)
+    rc, record = _run_on_pr(world, "route", capsys)
+    assert rc == 0, record
+    assert (record["disposition"], record["rule"]) == ("BOUNCE", "6e")
+    assert "repair-finalize" not in record["actions"]
+    assert len(world.posts) == 2
+    assert record["bounce"]["finding_ids"] == [f"{_HEAD[:12]}-F2"]
+
+
+def test_t_cli_11_route_on_a_replacement_pr_at_an_exhausted_budget_escalates(world, capsys):
+    _write_findings(
+        world, [{"class": "MERITS", "summary": "bad", "path": "a.py", "slug": "bad-thing"}]
+    )
+    _run_mut(world, "route", capsys)
+    world.pr["head"]["sha"] = "d" * 40
+    _run_mut(world, "route", capsys)
+    assert len(world.posts) == 2
+    world.pr["head"]["sha"] = _HEAD
+    _as_replacement_pr(world)
+    rc, record = _run_on_pr(world, "route", capsys)
+    assert rc == 0, record
+    assert (record["disposition"], record["rule"]) == ("ESCALATE", "6d")
+    assert record["trigger"] == "bounce-cap"
+    assert len(world.posts) == 2
+
+
+def test_t_cli_12_bounce_on_a_replacement_pr_posts_instead_of_same_head(world, monkeypatch, capsys):
+    monkeypatch.setattr(
+        merge_authority,
+        "check_required_content_checks",
+        lambda *a, **k: merge_authority.RequiredChecksResult(
+            bounce_required=True,
+            failures=["check-failing:tests"],
+            reason_category="COMPLIANCE_FAILURE",
+        ),
+    )
+    rc, record = _run_mut(world, "bounce", capsys)
+    assert record["bounced"] is True and len(world.posts) == 1
+    _as_replacement_pr(world)
+    rc, record = _run_on_pr(world, "bounce", capsys)
+    assert (rc, record["bounced"], record["reason"]) == (0, True, "bounced")
+    assert record["bounce"]["skipped"] is False and len(world.posts) == 2
+    events = merge_authority.bounce_events("issue-9", repo_root=str(world.root))
+    assert sorted(e["pr"] for e in events) == [42, 43]
+
+
+def test_t_cli_12_bounce_on_a_replacement_pr_at_an_exhausted_budget_is_at_cap_before_writing(
+    world, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        merge_authority,
+        "check_required_content_checks",
+        lambda *a, **k: merge_authority.RequiredChecksResult(
+            bounce_required=True,
+            failures=["check-failing:tests"],
+            reason_category="COMPLIANCE_FAILURE",
+        ),
+    )
+    _run_mut(world, "bounce", capsys)
+    world.pr["head"]["sha"] = "d" * 40
+    _run_mut(world, "bounce", capsys)
+    assert len(world.posts) == 2
+    world.pr["head"]["sha"] = _HEAD
+    _as_replacement_pr(world)
+    rc, record = _run_on_pr(world, "bounce", capsys)
+    assert (rc, record["bounced"], record["reason"], record["at_cap"]) == (0, False, "at-cap", True)
+    # decided from the PR-scoped prior before any write is attempted
+    assert record["bounce"] is None
+    assert len(world.posts) == 2
+
+
 @pytest.mark.parametrize("name", sorted(_MUTATION_ARGVS))
 def test_t_cli_8_documented_payload_keys_present(name, world, capsys):
     rc, record = _run_mut(world, name, capsys)

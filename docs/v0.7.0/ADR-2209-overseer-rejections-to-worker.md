@@ -135,8 +135,8 @@
 - **Same-head idempotency:**
   - `pr-bounced` gains `head_sha` and `findings[]`;
   - `human-required` gains `cid`, `head_sha`, `trigger`, `merge_base_sha` and `escalation_created_at` (the GitHub timestamp);
-  - on a head that already has a bounce, `NOOP` applies only when no key is new by class and path and no ruling is pending (AD-5 rules 3 and 6(c)). New keys get a further bounce under rule 6(e);
-  - `record_pr_bounce` skips a bounce whose keys were all already bounced on that `(cid, head)`.
+  - on a head that already has a bounce on this PR (#2547), `NOOP` applies only when no key is new by class and path and no ruling is pending (AD-5 rules 3 and 6(c)). New keys get a further bounce under rule 6(e);
+  - `record_pr_bounce` skips a bounce whose keys were all already bounced on that `(cid, head)` **on the same PR**. An event whose `pr` is an `int` (not a `bool`) for another PR is ignored. An event with no `int` `pr` counts for every PR. A different PR at the same `(cid, head)`, such as a replacement PR, is a fresh bounce: comment, event, finalize, and the shared cid budget and cap. Finding ids stay unique per head, across PRs. *Amended for #2547, 2026-12-07: the `(cid, head)` key let a replacement PR at an already-bounced head be labelled and drafted with no comment and no event.*
 - **Epoch** (code review round 8 MUST_FIX-1; codex HIGH, round 9). The epoch resets **only** two things: the bounce budget, and the earlier-withdrawn key set used by rule 4's "not raised again" trigger. For a PR, `epoch_start(cid, pr)` is the later of the cid's latest AD-5 `ESCALATE` record (a `human-required` with a `trigger`), and the latest merge or close by a **non-worker** actor (`merged_by`, or the issue events API's `closed` actor) of **another** PR of the cid **before this PR was opened**. Sequential slices therefore start fresh. A concurrent sibling merging does not reset a PR that was already open. A worker closing its own PR resets nothing. `BOUNCE_CAP` stays 2, and all classes share it.
   - **Never cleared by an epoch reset:** live obligations stay bound to their own `(PR, head)`. These are an active veto window, a `path_hold`, a `path_pending_escalation`, and an unresolved ruling or `--carry` obligation. They clear only by their own rules.
 - **Residuals:**
@@ -198,7 +198,7 @@
   6. **Rejections remain** after dropping the keys withdrawn on **this head**:
      - (a) the resolved `reviewer`'s latest act on this head is `APPROVED` → `ESCALATE reviewer-conflict` (ESC-2(C));
      - (b) a finding carries `conflicts_with` → `ESCALATE reviewer-conflict`;
-     - (c) **no new keys** → `NOOP`. A key is *new* unless an earlier bounce on this head already has a key of the same class and path that is still open. The worker owes a fix, or a dispute that will be ruled on (rule 3).
+     - (c) **no new keys** → `NOOP`. A key is *new* unless an earlier bounce on this head **and this PR** (or a legacy bounce event with no `int` `pr`, #2547) already has a key of the same class and path that is still open. The worker owes a fix, or a dispute that will be ruled on (rule 3).
      - (d) `bounce_count >= 2` → `ESCALATE bounce-cap`;
      - (e) otherwise → `BOUNCE` the new keys only, continuing the `F<k>` numbering. Each such bounce counts against the budget.
   7. **Decisions only** → `ESCALATE decision`.
