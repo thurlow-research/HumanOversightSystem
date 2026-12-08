@@ -145,3 +145,12 @@ MEDIUM finding and codex approved. Braced `${SCRIPT_DIR}/` and non-`lib/`
 every name; any path after a script-dir or repo-root variable resolves
 (normpath); every other name is drift unless a protected per-file variable
 entry clears it.
+
+Round 7 came from the code-reviewer (MUST_FIX, `bin/hos-cron:408`
+`$(cd "$_HOS_CRON_DIR" && pwd -P)/lib/...` dropped) and agy at `6cf8c12a0`
+(suffix truncated before normpath; parameter-expansion operators). codex
+approved. Enumerating shell forms did not converge, so the `architect` made
+the code scan default-deny: every code-dir segment or expansion-before-`/`
+occurrence must be consumed by a positive rule (literal path, root plus fully
+literal suffix incl. the `cd && pwd` wrapper, Python edge, protected
+allowlist entry), or it is pattern drift.
