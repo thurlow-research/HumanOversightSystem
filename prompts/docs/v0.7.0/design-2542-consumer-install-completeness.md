@@ -7,7 +7,7 @@
 | **Date** | 2026-12-08 |
 | **Model** | claude-opus-5-5 |
 | **Risk level** | HIGH (diff_size tier floor: over 400 changed lines; no code changes) |
-| **Human review status** | ⬜ Pending; ADR ESC-1 (whether to protect `scripts/automation/**` on consumers) needs a human ruling before S2 merges |
+| **Human review status** | ✅ Human ruled C on #2542 (ScottThurlow, 2026-12-08 18:35Z): split; this PR carries REQ + ADR AD-1/AD-2/AD-6 S1 + TD-S1. ⬜ PR approval pending. ESC-1 moved to #2593 with AD-3..AD-5 |
 
 ---
 
@@ -163,3 +163,32 @@ the tokenizer grammar, fixture catalogue and drift-count measurement into the
 S2 TD. It protected `tests/framework/install_refs/**` behind a protected
 isolated runner, folded into ESC-1. This was the architect's fifth round;
 a further AD-3..AD-5 defect escalates to the human.
+
+Round 9 (re-entry after closing #2591, human ruling C on #2542, 2026-12-08).
+The full-range second review at `d7249ccff` raised three more AD-3..AD-5
+findings (codex HIGH CWE-427, agy MEDIUM x2). The worker escalated A/B/C and
+ScottThurlow chose C: split. The worker filed S2 design chain #2593 (carrying
+the three findings, the two carried code-reviewer SHOULD_FIX items, #2590,
+and the #1276 ESC-1 relay) and dispatched:
+
+- `architect` (brief summarised): implement ruling C on the ADR only. Replace
+  §4-§6 (AD-3..AD-5) with one withdrawal section pointing at #2593 and at
+  `d7249ccff` as non-binding history; keep §1 facts, AD-1, AD-2, §7, the §8 S1
+  scope table and §9 unchanged; delete round 1-8 amendments (all AD-3..AD-5
+  only) and add one round-9 amendment; verify S1 does not depend on AD-3..AD-5
+  against TD-2542-S1. Result: APPROVED, 403 → 90 lines.
+- `pm-agent` (brief summarised): status line, §4 slicing note and §6 ESC-1
+  carry-forward only; REQ-1..6 and acceptance criteria unchanged. Result:
+  APPROVED.
+
+Fresh full-range reviews of the adopted commits followed:
+
+- `code-reviewer`: APPROVED, with 5 NITs.
+- `security-reviewer`: APPROVED, with 2 SHOULD_FIX items. The LOW branch requires a default-branch base and a 40-hex `<B>`, and a LOW verdict must quote the classifier, trailer and raise outputs.
+- `reliability-reviewer`: APPROVED, with 2 SHOULD_FIX items. The state-record `rm -f` was not set-e-safe, and a failed write left `.tmp` behind.
+
+The worker then dispatched:
+
+- `technical-design` (brief summarised): fold the four SHOULD_FIX items into TD-2542-S1 as post-approval delta 6, with narrowing and hardening only, and add §8 needles and cases. It also found and closed a GNU `mv`-into-directory silent success, using a `-d` guard.
+- `architect`: ratified delta 6 (APPROVED; consistent with AD-1 layer 2 and AD-2b).
+- `security-reviewer` and `reliability-reviewer`: delta re-check APPROVED.

@@ -1,6 +1,6 @@
 # REQUIREMENTS-2542: Consumer install completeness (folds in #2430)
 
-**Status:** Draft. The worker may proceed on the stated assumptions; ESC-1 and ESC-2 need a human answer before the slice that depends on them merges (§6).
+**Status:** Accepted (human ruling C on #2542, 2026-12-08). The S1 design is in ADR-2542 AD-1/AD-2 and TD-2542-S1. The S2+ design, including ESC-1, is owned by #2593. ESC-1 still blocks the S2 merge only; ESC-2 still applies only if S4 finds it (§6).
 **Change classification:** additive. This is a consumer-harm bug fix: the shipped agents and cron prompts already tell consumers to call these tools, so shipping them and testing that they ship fills a gap the approved spec always implied. Two items change governance. §3 REQ-3 adds an overseer refusal path, and ESC-1 may widen the protected surfaces. Both are flagged.
 **Date:** 2026-12-08. **Author:** pm-agent (autonomous worker cycle, no human present).
 **Tree read at:** `04a7f757f` (branch `worker-2542-install-completeness-261208080501-1512213`).
@@ -117,6 +117,8 @@ The order differs from the brief's: the no-silent-skip slice comes first. Today 
 
 If S2 exceeds 15 files because of agent-text edits, split it into S2a (ship set, ship-together, helper/import tests, docs) and S2b (completeness test, allowlist, agent-text edits). S2a must not merge without S2b in the same release (A2).
 
+The S2 design, including whether to split it into S2a/S2b, is decided in #2593 (human ruling C on #2542, 2026-12-08). The S2 row above states the requirements scope only.
+
 ---
 
 ## 5. Risks to flag
@@ -128,7 +130,7 @@ If S2 exceeds 15 files because of agent-text edits, split it into S2a (ship set,
 
 ## 6. Escalations
 
-- **ESC-1 (needed before S2 merges): protect `scripts/automation/**`?** Once shipped, `merge_authority.py`, `overseer_second_review.py` and `github.py` make or feed merge decisions on consumer repos, but `scripts/automation/**` is not in `protected_surfaces.txt`, so an overseer-only PR could weaken them. Options: **(A)** add `scripts/automation/**` to `protected_surfaces.txt` (stricter; every HOS PR touching it then needs human approval); **(B)** add only the decision-making modules (`lib/merge_authority.py`, `lib/overseer_second_review.py`, `lib/approval_merge.py`, `lib/github.py`, `pr_review_cli.py`, `merge_authority_cli.py`, `overseer_merge_cli.py`); **(C)** ship unprotected and rely on `.hos-manifest` drift detection at the next upgrade. **PM recommendation: B.** The architect should confirm the module list. Widening protected surfaces is a governance change, so it is the human's call.
+- **ESC-1 (needed before S2 merges): protect `scripts/automation/**`?** Once shipped, `merge_authority.py`, `overseer_second_review.py` and `github.py` make or feed merge decisions on consumer repos, but `scripts/automation/**` is not in `protected_surfaces.txt`, so an overseer-only PR could weaken them. Options: **(A)** add `scripts/automation/**` to `protected_surfaces.txt` (stricter; every HOS PR touching it then needs human approval); **(B)** add only the decision-making modules (`lib/merge_authority.py`, `lib/overseer_second_review.py`, `lib/approval_merge.py`, `lib/github.py`, `pr_review_cli.py`, `merge_authority_cli.py`, `overseer_merge_cli.py`); **(C)** ship unprotected and rely on `.hos-manifest` drift detection at the next upgrade. **PM recommendation: B.** The architect should confirm the module list. Widening protected surfaces is a governance change, so it is the human's call. **Carried to #2593 (2026-12-08):** per the human-proxy relay on #2542, ESC-1 is to be re-evaluated in the S2 design chain against #1276 (HOS runs only a gitignored, vendored installed copy, which the v0.7.4 sandbox work makes read-only), instead of the options above.
 - **ESC-2 (only if S4 finds it): v0.5.0 upgrade needs `--squash`.** If CORE drift in a v0.5.0 install makes the three-way merge hard-stop, should the supported v0.5.0 path be `--squash`, which discards local CORE edits? Default until ruled: the test exercises the plain path, and S4 escalates with evidence if it fails.
 
 No other open product questions. Everything else is covered by A1-A5.
