@@ -98,3 +98,28 @@ AI-Model: claude-opus-5-5
 AI-Risk: HIGH
 Supervised-by: ScottThurlow
 ```
+
+## Bounce re-entry (2026-12-08, PR #2584 bounce #1)
+
+Author: the worker session directly. `.claude/agents/*.md` is a governance artifact
+(CLAUDE.md, #1347), so `coder` was not dispatched.
+
+Instruction the worker acted on (overseer bounce finding `6100fa4ed67f-F1`, agy):
+Condition 12 in `.claude/agents/oversight-evaluator.md` is an escalation predicate that
+evaluates `security` and `privacy` even when neither is in `required_signoffs`. Applying
+the Phase 1 waiver rule there ("only exit 0 counts as suspended") fails open on `unknown`
+(exit 5) or `unverified` (exit 6) for a role outside `required_signoffs`.
+
+Change:
+- Predicate 2 goes back to plain line presence, as it is on main. Condition 12 fires
+  whenever a `SUSPENDED: security|privacy` line exists, whether or not it verifies.
+- A new "Verification step (#2393)" runs `--verified-suspension-status` for each role,
+  with the same single-fetch retry as the Phase 1 check (partly covers #2453 item 1).
+  - Exit 0 → the role continues to the CRITICAL guard and the Step A/B authorization
+    branches, as before.
+  - Any other exit → the line waives nothing. That role's APPROVED or CONDITIONAL register
+    sign-off is then required whether or not the role is in `required_signoffs`.
+    Otherwise → COMPLIANCE FAIL.
+
+Finding `6100fa4ed67f-F2` (codex, CWE-863, the branch-controlled verifier) is disputed on
+PR #2584. It is the recorded deferral #2452 and is not changed here.

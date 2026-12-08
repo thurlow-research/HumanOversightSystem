@@ -288,13 +288,8 @@ step's `id:` field) and reuse the register-header `BASE_SHA`/`HEAD_SHA`.
 1. Validated tier is **exactly HIGH** (not CRITICAL — see the CRITICAL guard below, which
    wins) — and not LOW/MEDIUM (those are unchanged, AC6).
 2. `security` OR `privacy` appears as `SUSPENDED: {role}` in `contract/gate-suspension.md`
-   **and** `python3 scripts/oversight/suspension_manager.py --verified-suspension-status {role}`
-   exits 0 for that role. Run this command here for `security` and `privacy` yourself: do not
-   rely on the gate-suspension check above, which runs only for roles in `required_signoffs`.
-   Any other exit (including `unverified`, exit 6, or a second `unknown`) means that role is not
-   suspended, and its sign-off is required as normal. Evaluate each role separately: this
-   predicate holds if **either** role exits 0. Only when neither `security` nor `privacy`
-   exits 0 does Condition 12 not apply.
+   (any line, verified or not — whether it waives anything is decided by the verification
+   step below, not here).
 3. The step touches a **security-relevant surface**. Determine this from the tier-floor
    classifier evidence:
    ```bash
@@ -313,6 +308,35 @@ step's `id:` field) and reuse the register-header `BASE_SHA`/`HEAD_SHA`.
    - If the classifier runs cleanly and finds **no** security-relevant evidence → the
      surface is not relevant → Condition 12 does NOT fire → the existing blanket HIGH-tier
      warning behavior applies unchanged (AC5).
+
+**Verification step (#2393) — runs first once all three predicates hold.** For each of
+`security` and `privacy` that has a `SUSPENDED:` line, run
+`python3 scripts/oversight/suspension_manager.py --verified-suspension-status {role}` yourself.
+Do not reuse the gate-suspension check above: it runs only for roles in `required_signoffs`,
+and this step covers both roles whether or not they are listed there. Use the same
+single-fetch retry as that check. If the result is `unknown` and its `DETAIL=` line says the
+local `origin/<default>` is stale, run `git fetch origin` once and re-run the command. Any
+other `unknown` is final as it stands.
+
+- **Exit 0 (`STATUS=active`, verified on the default branch):** the role is suspended for
+  Condition 12. Carry it into the CRITICAL guard and the authorization branches below.
+- **Any other exit** (`expired`, `malformed`, `unknown` after the one retry, or `unverified`
+  exit 6 for a line that this branch added or edited): the line waives nothing. Condition 12
+  then requires that role's own sign-off. This applies **even when the role is not in
+  `required_signoffs`**, because a security-relevant HIGH-tier step that carries an
+  unhonoured suspension of that role must not pass without that review. Report the role's
+  `DETAIL=` line in your evaluation output. If the register has no entry for the role on this
+  step with `Status: APPROVED` or `Status: CONDITIONAL` → **COMPLIANCE FAIL**:
+  > "HIGH-tier security-relevant step {N}: `SUSPENDED: {role}` is present but did not verify
+  > (`STATUS={status}`, exit {code}), so it waives nothing, and the register has no approving
+  > {role} sign-off for this step. Obtain the {role} review, or get the suspension merged to the
+  > default branch by a human."
+
+  If that sign-off is present, the role passes Condition 12 without per-step authorization,
+  because it was actually reviewed.
+
+Only roles that exited 0 continue to the CRITICAL guard and the Step A/B branches. If neither
+`security` nor `privacy` exited 0, Condition 12 ends after this step.
 
 **CRITICAL guard (R2.6 — evaluated FIRST, before the scope/override branches).** If
 validated tier == CRITICAL AND (`security` or `privacy` is suspended), no per-step
