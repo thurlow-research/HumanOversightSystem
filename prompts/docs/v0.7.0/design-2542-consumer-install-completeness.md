@@ -71,3 +71,14 @@ amended them, each editing only its own file:
   the re-adopted S1 code PR must bring the code into line with it.
 
 The architect then re-reviewed the amended TD.
+
+Round 2 of the second review, at `2b1200d04`, raised three further findings
+(agy, MEDIUM/LOW, verified by the worker). They were fixed in a third commit:
+
+- `architect`, AD-4 stage 1: an optional leading `./` is now matched outside
+  the token.
+- `architect`, AD-4 stage 2(b): a closing Markdown emphasis run is stripped only
+  when the emphasis is balanced. Any other trailing `*` is pattern drift or a
+  glob discard. Recorded as the second §10 bullet.
+- `technical-design`, TD §3.3: the prior `first_seen`/`count` are kept only as a
+  pair. Recorded as delta 3a.
