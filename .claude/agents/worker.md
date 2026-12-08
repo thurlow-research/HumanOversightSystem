@@ -532,13 +532,13 @@ show a completed review is an orphan, not a stalled branch: re-run the full chai
    - it is a local `worker-<N>-*` attempt at the same tip, with the same issue numbers in
      its branch slug, as another local attempt of the same issue that this rule spares
      (`duplicate-tip`, #2556). Attempts whose slugs name different issues are never
-     duplicates of each other. It is not archived: the tip
-     stays on that surviving attempt, or, if the survivor is itself reaped by another rule,
-     in the survivor's archive, PR head or `origin/main`. An escalation that named the
-     reaped attempt resumes from the survivor (same tip): pass that to `--keep`.
+     duplicates of each other. It is archived before it is deleted (an archive failure
+     keeps it), so its tip survives even if the survivor moves or is reaped. An escalation
+     that named the reaped attempt resumes from the survivor (same tip): pass that to
+     `--keep`.
    An unlanded branch whose diff touches audit records is never deleted. Before deleting a
    branch whose tip is neither on `origin/main` nor in a PR head (rule D2 `issue-closed`),
-   `reap-orphans` writes the recovery ref
+   or a `duplicate-tip` attempt, `reap-orphans` writes the recovery ref
    `refs/archive/reap/<branch>@<tip12>`, locally and pushed to origin for a remote head. If
    that write fails, the branch is kept (`reason=archive-failed`). Restore with
    `git branch <branch> refs/archive/reap/<branch>@<tip12>`, after

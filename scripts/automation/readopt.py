@@ -58,7 +58,7 @@ Exit codes
 Safety
 ------
 ``reap-orphans`` is archive-before-delete (#2293): a reap whose tip is neither on base nor
-inside a PR head (ARCHIVE_REASONS; today rule D2 ``issue-closed``) first writes the
+inside a PR head (ARCHIVE_REASONS; rule D2 ``issue-closed`` and ``duplicate-tip``) first writes the
 recovery ref ``refs/archive/reap/<branch>@<tip12>`` (local, create-only; for a remote head
 it is also pushed to origin) and deletes only if that succeeded; otherwise it prints
 ``KEEP ... reason=archive-failed`` and deletes nothing. A successful write is reported on
@@ -111,6 +111,7 @@ from pathlib import Path
 from typing import Callable, Optional, Sequence
 from urllib.parse import quote
 
+from scripts.automation import closing_keywords
 from scripts.automation.lib import github
 from scripts.automation.pre_pr_stale_check import parse_remote_url
 
@@ -550,9 +551,10 @@ def prune_attempts(
     A batched attempt may also carry unlanded work for another issue (#2291):
     an attempt is kept, with a WARN, when any other issue it batches is not
     verified ``closed`` (open, unknown, lookup failure, or a git error reading
-    the refs). Batched means named in a commit subject, after a closing keyword,
-    or in the branch-name slug (``_commit_issue_refs``, #2556); a bare mention
-    in a commit body does not pin the attempt.
+    the refs). Batched means named in a commit subject, a closing reference as
+    ``closing_keywords`` recognises it, or in the branch-name slug
+    (``_commit_issue_refs``, #2556); a bare mention in a commit body does not pin
+    the attempt.
     Otherwise keep ``keep`` (must exist) or the newest tip, delete the rest.
     The checked-out branch is never deleted. Raises GitError on git failure or
     an unknown ``keep``.
@@ -724,8 +726,10 @@ def _closed_issue_deletable(git, names, tips, issue, base, issue_states, slug) -
     ``_commit_issue_refs`` for what counts as batched)."""
     others: "dict[str, set[int]]" = {}
     safe: "list[str]" = []
+    slug = slug or (_slug_from_origin(git) if names else None)
+    repo_slug = f"{slug[0]}/{slug[1]}" if slug else ""
     for name in names:
-        refs = _commit_issue_refs(git, base, tips[name], name)
+        refs = _commit_issue_refs(git, base, tips[name], name, repo_slug)
         if refs is None:
             print(f"WARN: '{name}' kept — cannot read its commit refs (git error)")
             continue
@@ -738,7 +742,7 @@ def _closed_issue_deletable(git, names, tips, issue, base, issue_states, slug) -
         return safe
     needed = set().union(*others.values())
     try:
-        states = (issue_states or _github_issue_states(slug or _slug_from_origin(git)))(needed)
+        states = (issue_states or _github_issue_states(slug))(needed)
     except Exception as exc:  # never delete on uncertainty
         for name in others:
             print(
@@ -1001,7 +1005,7 @@ def _push_delete(
 # Reap reasons that delete a tip which is neither on base nor contained in a PR head
 # (refs/pull/N/head), i.e. the only copy of the work. Decided by reason so a future
 # unlanded-deleting rule must be added here explicitly (#2293).
-ARCHIVE_REASONS = frozenset({"issue-closed"})
+ARCHIVE_REASONS = frozenset({"issue-closed", "duplicate-tip"})
 ARCHIVE_PREFIX = "refs/archive/reap/"
 
 # [(branch, sha)] -> {branch: True | False | PUSH_TIMEOUT}. Never raises for a per-ref failure.
@@ -1082,11 +1086,6 @@ def is_protected_branch(name: str) -> bool:
 
 _WORKER_RE = re.compile(r"worker-(\d+)-")
 _ISSUE_REF_RE = re.compile(r"#(\d+)")
-_CLOSING_REF_RE = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*#\d+"
-    r"(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s+)#\d+)*",
-    re.IGNORECASE,
-)
 _CYCLE_SUFFIX_RE = re.compile(r"(?:^|-)\d{12}-\d+$")
 # #2287 D4: names of local copies of a PR head (pr-7, pr7-check, pr-7-review...).
 # Group 1 is the PR number; the leading number wins (pr1830-809 -> #1830).
@@ -1209,7 +1208,7 @@ def _covers(git: GitRunner, pr: dict, tip: str) -> bool:
 def _audit_guard(git: GitRunner, base: str, tip: str) -> Optional[str]:
     """#2287 N6: KEEP reason when ``tip`` adds or changes audit records relative to
     its merge-base with ``base`` ("audit-content"; "git-error" on any git failure),
-    else None. Applied before every unlanded deletion (D1', D2, D4)."""
+    else None. Applied before every unlanded deletion (D1', D2, D4, duplicate-tip)."""
     rc, mb = git(["merge-base", base, tip])
     if rc != 0 or not mb.strip():
         return "git-error"
@@ -1226,18 +1225,23 @@ def _slug_issue_refs(branch: str) -> "frozenset[int]":
     if not named:
         return frozenset()
     slug = _CYCLE_SUFFIX_RE.sub("", branch[named.end() :])
-    return frozenset(int(t) for t in slug.split("-") if re.fullmatch(r"[0-9]+", t))
+    return frozenset(int(t) for t in slug.split("-") if re.fullmatch(r"[1-9][0-9]*", t))
 
 
-def _commit_issue_refs(git: GitRunner, base: str, tip: str, branch: str) -> "Optional[set[int]]":
+def _commit_issue_refs(
+    git: GitRunner, base: str, tip: str, branch: str, repo_slug: str
+) -> "Optional[set[int]]":
     """The issues ``branch`` actually batches (#2556), not every issue its commits
     mention. An issue ``M`` counts when ``#M`` is in a commit SUBJECT of ``base..tip``,
-    follows a closing keyword (close/fix/resolve and their forms) anywhere in a message
-    (every ``#N`` of a list directly continuing it, joined by commas, "and" or whitespace:
-    "Closes #1, #2 and #3" pins all three; "Closes #1 see #2" pins only #1), or is an
-    all-digit hyphen token of the branch-name slug (``worker-<N>-<slug>``, the trailing
-    ``-<stamp>-<pid>`` cycle suffix excluded). A bare ``#M`` in a body ("Refs #M", "see #M")
-    is prose and does not count. None on git failure."""
+    is a closing reference of a message as ``closing_keywords.find_closing_refs`` (the
+    matcher bootstrap/submit_pr.sh enforces) reports it for ``repo_slug`` ("owner/repo"),
+    or is an all-digit hyphen token of the branch-name slug (``worker-<N>-<slug>``, the
+    trailing ``-<stamp>-<pid>`` cycle suffix excluded). Only references to THIS repository
+    count (plain decimal keys); ``owner/repo#N`` of another repository does not. The
+    chain grammar is that of closing_keywords: "Closes #1, #2 and #3" and "Fixes #1 & #2"
+    pin all of them, a whitespace-only list ("Closes #1 #2") pins only #1, as on GitHub.
+    A bare ``#M`` in a body ("Refs #M", "see #M") is prose and does not count. None on
+    git failure."""
     rc, out = git(["log", "--format=%B%x00", f"{base}..{tip}"])
     if rc != 0:
         return None
@@ -1247,8 +1251,11 @@ def _commit_issue_refs(git: GitRunner, base: str, tip: str, branch: str) -> "Opt
         if not message.strip():
             continue
         found.update(int(n) for n in _ISSUE_REF_RE.findall(message.split("\n", 1)[0]))
-        for closing in _CLOSING_REF_RE.finditer(message):
-            found.update(int(n) for n in _ISSUE_REF_RE.findall(closing.group(0)))
+        found.update(
+            int(c.key)
+            for c in closing_keywords.find_closing_refs(message, repo_slug)
+            if c.key.isdecimal()
+        )
     found.update(_slug_issue_refs(branch))
     return found
 
@@ -1289,19 +1296,27 @@ def reap_orphans(
     More than ``GIT_ERROR_WARN_THRESHOLD`` ``git-error`` KEEPs in one run print
     ``WARN: git-error KEEPs=<n> exceeds <t> — first stderr: <line>``.
 
-    ``issue_closed=False`` (CLI ``--no-issue-closed``, #2288 S3) suppresses rule D2 only:
-    a closed-issue branch that has not landed is KEPT as ``issue-closed-unlanded``.
+    ``issue_closed=False`` (CLI ``--no-issue-closed``, #2288 S3) suppresses the two rules that
+    delete unlanded work, D2 and ``duplicate-tip``: a closed-issue branch that has not landed
+    is KEPT as ``issue-closed-unlanded``, and same-tip duplicates are not grouped at all.
 
     Rule D2 keeps a closed-issue branch (``issue-closed-batch-open``) only when it batches
-    another issue that is not closed: one named in a commit subject, after a closing keyword,
-    or in the branch-name slug. A bare ``#M`` in a commit body does not count (#2556).
+    another issue that is not closed: one named in a commit subject, a closing reference as
+    ``closing_keywords.find_closing_refs`` recognises it (``Fixes #1 & #2``, ``GH-N``,
+    ``owner/repo#N`` of this repository, issue URLs; a whitespace-only list pins only its
+    first number), or in the branch-name slug. A bare ``#M`` in a commit body does not
+    count (#2556).
 
-    ``duplicate-tip`` (#2556, LOCAL refs only, not archived): when several local
+    ``duplicate-tip`` (#2556, LOCAL refs only, archived before delete): when several local
     ``worker-<N>-*`` refs of one issue with the same slug issue set sit at the same tip, every
     pending one is reaped except a survivor. The survivor is a ref kept or decided by another
     rule if any exists (pr-merged refs are excluded from grouping), else the pending ref with
-    an ownership record, else the greatest name. The survivor goes through the normal rules;
-    if it is itself reaped, its tip is preserved by its own archive, PR head or origin/main.
+    an ownership record, else the greatest name. The survivor goes through the normal rules.
+    Each loser writes its own ``refs/archive/reap/<branch>@<tip12>`` before its delete, so its
+    tip never depends on the survivor ref staying put (CWE-367); a failed archive KEEPs the
+    loser as ``archive-failed``. A group whose shared tip adds or changes audit records (or
+    whose audit check fails) is not collapsed: every member goes through the normal rules,
+    where the audit guard applies (#2287 N6).
 
     Archive-before-delete (#2293): a decision whose reason is in ``ARCHIVE_REASONS``
     writes ``refs/archive/reap/<branch>@<tip12>`` first (``remote_archive`` pushes it to
@@ -1515,10 +1530,12 @@ def reap_orphans(
                     continue
                 undecided.append(ref)
 
-            # #2556: collapse same-tip duplicate attempts of one issue (local refs only)
+            # #2556: collapse same-tip duplicate attempts of one issue (local refs only).
+            # Like D2 it deletes unlanded work, so --no-issue-closed (the Human-clone prune)
+            # skips it: every ref then goes through the normal rules.
             decided_ids = {id(d.ref) for d in decisions if d.reap}
             groups: "dict[tuple[int, str, frozenset[int]], list[_Ref]]" = {}
-            for ref in local_refs:
+            for ref in local_refs if issue_closed else ():
                 m = _WORKER_RE.match(ref.name)
                 if m and id(ref) not in decided_ids:
                     key = (int(m.group(1)), ref.tip, _slug_issue_refs(ref.name))
@@ -1535,6 +1552,9 @@ def reap_orphans(
                 else:
                     candidates.sort(key=lambda r: (bool(recs_by_branch.get(r.name)), r.name))
                     losers = candidates[:-1]
+                # N6: losers skip _decide_rest, so apply the audit guard here (the tip is shared)
+                if losers and _audit_guard(git, base, members[0].tip):
+                    continue
                 for ref in losers:
                     duplicates.add(id(ref))
                     decisions.append(_Decision(ref, True, "duplicate-tip"))
@@ -1557,7 +1577,9 @@ def reap_orphans(
                 if plan["issue"] is not None:
                     needed.add(plan["issue"])
                     if issue_closed:
-                        plan["refs"] = _commit_issue_refs(git, base, ref.tip, ref.name)
+                        plan["refs"] = _commit_issue_refs(
+                            git, base, ref.tip, ref.name, f"{owner_repo[0]}/{owner_repo[1]}"
+                        )
                         needed |= plan["refs"] or set()
                 plans[id(ref)] = plan
 
@@ -2126,7 +2148,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ro.add_argument(
         "--no-issue-closed",
         action="store_true",
-        help="do not evaluate rule D2 (issue-closed); unlanded closed-issue branches are kept",
+        help="do not evaluate rule D2 (issue-closed) or duplicate-tip (#2556), the rules that"
+        " delete unlanded work; such branches are kept",
     )
     ro.add_argument(
         "--remote-scope",

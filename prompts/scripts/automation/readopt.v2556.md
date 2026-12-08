@@ -212,3 +212,92 @@ Supervised-by: ScottThurlow
 
 Report: commit SHA, test counts, self-flag.
 ```
+
+**Round 4 (2026-12-07, re-adopting cycle worker-hos-261207203501-1204169)** — fixes for the full-range cross-vendor second review at ebe3648ae (codex HIGH CWE-367; agy LOW zero token). Brief given to coder: archive every duplicate-tip loser before deleting it by adding "duplicate-tip" to ARCHIVE_REASONS (refs/archive/reap/<branch>@<tip12>, archive failure keeps the branch as archive-failed, same as issue-closed), so the loser delete no longer depends on the survivor still holding the tip (codex: survivor moved between listing and delete leaves no durable ref). Restrict slug issue tokens to positive integers, re.fullmatch(r"[1-9][0-9]*", t), so a -0- or leading-zero token is not an issue (agy: issue 0 can never verify closed and pins the branch forever). Update the reap_orphans docstring, module docstring and the tests that assert duplicate-tip writes no archive; add tests for the archive line and archive-failed keep on a duplicate-tip loser, and for 0 / 007 slug tokens. Worker session updates worker.md and docs/CRON-SETUP.md wording (no longer "not archived"). Trailers: Prompt-Artifact: prompts/scripts/automation/readopt.v2556.md, AI-Model: claude-opus-5-5, AI-Risk: HIGH, Supervised-by: ScottThurlow.
+
+**Round 5 (2026-12-07, same cycle)** — fix for the full-range second review at cfc5e3dd8 (agy MEDIUM spec-adherence; codex approve). Brief given to coder: a duplicate-tip loser must pass the audit-records guard (_audit_guard, R5: an unlanded branch whose diff touches audit records is never deleted) before it is reaped; the duplicate-tip pass skipped _decide_rest and so skipped that guard. Evaluate the guard once per duplicate group (members share the tip, so the result is identical); a git error (None-safe semantics as in _decide_rest) or a hit means the group is not collapsed and every member goes through the normal rules. Tests: a same-tip pair whose diff touches audit/ is not reaped as duplicate-tip; a guard error keeps both from duplicate-tip. agy LOWs (#0 / leading-zero in _ISSUE_REF_RE, \s joiner) not changed: both only over-pin, which keeps branches.
+
+**Round 6 (2026-12-07, PR #2581 needs-fix cycle)** — fixes for the human-proxy bounce on PR #2581 at da8605e8b (comment 7499307879: required 1 and 2; required 3 is a PR-body correction with no code change). Brief, verbatim:
+
+```
+Round 6 for #2556 on the already-checked-out branch
+worker-2556-narrow-batch-ref-dedupe-r3-261207203501-1204169 (head da8605e8b), which is
+open PR #2581. Rules: do not create/switch/stash/reset/rebase branches, do not edit
+.claude/agents/, prompts/, bootstrap/ or docs/v0.7.0/; no issues/comments/labels/pushes.
+Commit only scripts/automation/readopt.py and tests/automation/test_readopt.py (plus
+docs/CRON-SETUP.md only if a sentence there becomes false), with explicit git add paths.
+This is the reviewers' last allowed round: make every change below in ONE commit.
+
+1. --no-issue-closed must also suppress duplicate-tip.
+   bootstrap/hos_repo_sync.sh (the Human-clone prune) runs `reap-orphans --local-only
+   --grace-days 1 --max-deletions 25 --no-issue-closed`. Its header and TD-2288-S3 say that
+   call deletes a branch only when its PR is merged/closed or its content is on main,
+   because unlanded (possibly never-pushed) commits must not be deleted there. The new
+   duplicate-tip block in reap_orphans is not gated by issue_closed, so that call can now
+   delete an unlanded same-tip attempt. Fix: when issue_closed is False, skip the
+   duplicate-tip grouping entirely (no duplicate-tip decisions; every ref goes through the
+   normal rules exactly as on main). Update: the reap_orphans docstring ("suppresses rule
+   D2 only" -> D2 and duplicate-tip, the two unlanded-deleting rules), the --no-issue-closed
+   argparse help text, and the module docstring if it describes the flag.
+   Tests: (a) a same-tip duplicate pair of an OPEN issue with issue_closed=False ->
+   neither is reaped, no ARCHIVED line, no duplicate-tip in output; (b) the same pair with
+   the default issue_closed=True still collapses (existing test may already cover this —
+   name it); (c) CLI: main([... "reap-orphans", "--local-only", "--no-issue-closed",
+   "--dry-run"]) on such a pair prints no WOULD-REAP for duplicate-tip.
+
+2. Use the repository's closing-keyword matcher, not a second copy.
+   scripts/automation/closing_keywords.py (what bootstrap/submit_pr.sh enforces) defines a
+   closing reference: keywords close/closes/closed/fix/fixes/fixed/resolve/resolves/
+   resolved, optional colon, then #N, owner/repo#N, GH-N, or an issues/pull URL, with chains
+   joined by ",", ", and", "&" or "and". readopt's `_CLOSING_REF_RE` is narrower: "Fixes #80
+   & #81", "Closes GH-81", "Closes thurlow-research/HumanOversightSystem#81" and
+   "Closes https://github.com/thurlow-research/HumanOversightSystem/issues/81" do not pin
+   #81, so rule D2 can delete a branch that closes a still-open issue (unsafe direction).
+   Fix: delete `_CLOSING_REF_RE`; in `_commit_issue_refs`, take the closing references of
+   each commit message from `closing_keywords.find_closing_refs(message, repo_slug)` and
+   keep the keys that are plain decimal numbers (refs to THIS repository; a key for another
+   repo, "owner/repo#N", does not pin). `_commit_issue_refs` therefore needs the repo slug
+   as "owner/repo": thread it from the callers (reap_orphans and
+   _closed_issue_deletable / prune_attempts already resolve `slug or _slug_from_origin(git)`
+   — resolve it before calling, lazily where it is resolved today, and do not add a git
+   call on paths that never reach _commit_issue_refs). Import as
+   `from scripts.automation import closing_keywords` (precedent:
+   scripts/oversight/suspension_manager.py). Keep the subject-line rule (any #M in a
+   commit SUBJECT pins M) and the slug rule unchanged.
+   Behaviour change to state in the docstrings and report: a whitespace-only list
+   ("Closes #1 #2") now pins only #1, matching GitHub and closing_keywords; update the
+   existing test that asserted it pins both (name it). Update the `_commit_issue_refs`
+   docstring and the reap_orphans/prune_attempts docstrings to say closing references are
+   those closing_keywords recognises.
+   Tests: one shared table, parametrized, that asserts `_commit_issue_refs` pins exactly
+   the issues closing_keywords.find_closing_refs reports as this-repo numbers, over at
+   least: "Fixes #80 & #81", "Closes GH-81", "Closes <owner>/<repo>#81" (this repo -> pins
+   81), "Closes other/repo#81" (does not pin 81), "Closes https://github.com/<owner>/<repo>/issues/81",
+   ".../pull/81", "Closes #1, #2 and #3", "Resolves: #5", "Closes #1 see #2" (pins 1 only),
+   "Refs #9" in a body (pins nothing). Put each in a commit BODY (not the subject) so the
+   subject rule cannot mask the closing-keyword path. Plus one reap_orphans D2 case:
+   closed #80 branch whose body says "Fixes #79 & #81" with #81 open -> KEPT
+   issue-closed-batch-open naming 81.
+
+3. Small test fix: test_duplicate_tip_guard_not_called_for_singleton_groups asserts
+   `len(calls) <= 2`; with two open-issue singletons the expected count is exactly 0.
+   Make it assert the exact expected count so it can fail.
+
+Then run, single commands only (no &&, ;, pipes; redirect to .claudetmp/ and Read):
+  python3 -m pytest tests/automation/test_readopt.py tests/automation/test_closing_keywords.py -q > .claudetmp/r6-2556-readopt.txt 2>&1
+  bash scripts/framework/run_tests_inner_loop.sh > .claudetmp/inner-2556-r8.log 2>&1
+  python3 -m black scripts/automation/readopt.py tests/automation/test_readopt.py
+  bash scripts/oversight/run_gates.sh --diff origin/main > .claudetmp/gates-2556-r9.txt 2>&1
+One commit, subject `fix(#2556): ...`, ending with exactly this contiguous trailer block
+and nothing after it (no Co-Authored-By line), and no closing keywords anywhere in the
+message (write the forms as "the & chain, GH-N, owner/repo#N and URL forms", never a
+keyword followed by a reference):
+
+Prompt-Artifact: prompts/scripts/automation/readopt.v2556.md
+AI-Model: claude-opus-5-5
+AI-Risk: HIGH
+Supervised-by: ScottThurlow
+
+Report: commit SHA, test counts (readopt + inner loop), gate result, which existing tests
+changed and why, the self-flag (RISK/CONFIDENCE/BLAST RADIUS).
+```
