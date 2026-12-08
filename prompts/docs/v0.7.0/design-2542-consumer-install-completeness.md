@@ -117,3 +117,22 @@ architect fixed them:
   installer-generated templates (the two cron prompts).
 - AD-3/AD-5 (LOW): one shared edge set, which now includes Python
   subprocess and by-path script edges.
+
+Round 5 came from the overseer bounce of #2591 (bounce 2 of 2), from the agy
+second review at `090b30cc4`. The bounced docs were cherry-picked onto a fresh
+branch from main, and the worker verified each finding against the tree:
+
+- `architect`, AD-3/AD-4 (agy, MEDIUM): `$REPO_ROOT/` and `${REPO_ROOT}/` shell
+  path edges (`bin/hos-cron:526`, `:551`) were dropped by the AD-4 lookbehind.
+  They now resolve to repo-relative paths. Any other `$NAME/` path is pattern
+  drift unless a protected `dynamic:` allowlist entry clears it.
+- `architect`, AD-3 (agy, MEDIUM): relative imports resolve against the
+  importing package. A direct package import yields that package's own
+  `__init__.py` node. The `parents[N]` by-path load in `pr_readiness.py:161` is
+  now an edge.
+- `architect`, AD-5: the A' set is `scripts/automation/**` plus the closure
+  of all its roots. The count is a lower bound for S2 to pin. This resolves the
+  items filed as #2590 in the ADR.
+- `technical-design`, TD §4.1(c) (agy, MEDIUM): `<H>` is the full 40-hex head
+  SHA. The raise check fails on any `pr<N>-*-raise.json`, on any head. Recorded
+  as delta 5, with new NI-10 needles.
