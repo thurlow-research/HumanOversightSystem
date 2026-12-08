@@ -136,3 +136,12 @@ branch from main, and the worker verified each finding against the tree:
 - `technical-design`, TD §4.1(c) (agy, MEDIUM): `<H>` is the full 40-hex head
   SHA. The raise check fails on any `pr<N>-*-raise.json`, on any head. Recorded
   as delta 5, with new NI-10 needles.
+
+Round 6 came from the full-range second review at `c99f86d08`. agy raised one
+MEDIUM finding and codex approved. Braced `${SCRIPT_DIR}/` and non-`lib/`
+`$_HOS_CRON_DIR/` forms (`bin/hos-cron:3104`,
+`scripts/framework/setup_branch_protection.sh:47`) were dropped silently. The
+`architect` closed it as a class: braced and unbraced forms are the same for
+every name; any path after a script-dir or repo-root variable resolves
+(normpath); every other name is drift unless a protected per-file variable
+entry clears it.
