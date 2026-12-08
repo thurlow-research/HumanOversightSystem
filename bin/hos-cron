@@ -506,7 +506,41 @@ _audit() {
     fi
     return 0
   fi
-  (cd "$REPO_ROOT" && "${_HOS_PYMOD[@]}" scripts.automation.lib.cycle_log "$event" "$@") 2>/dev/null || true
+  # #2542: a consumer clone can lack cycle_log.py (an incomplete install). Fall back to the
+  # stdlib-only canonical writer (audit_log.py write) so the event still lands as the same
+  # write-once record; only when both writers fail is the event dropped, and loudly.
+  if [[ -f "$REPO_ROOT/scripts/automation/lib/cycle_log.py" ]]; then
+    if (cd "$REPO_ROOT" && "${_HOS_PYMOD[@]}" scripts.automation.lib.cycle_log "$event" "$@") >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  if (set -o pipefail; cd "$REPO_ROOT" && python3 -I -c 'import datetime, json, sys
+a = sys.argv[1:]
+if not a:
+    sys.exit(2)
+d = {"event": a[0], "role": "worker", "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+for t in a[1:]:
+    if "=" in t:
+        k, v = t.split("=", 1)
+        if k == "event":
+            sys.exit(3)
+        try:
+            v = int(v)
+        except ValueError:
+            pass
+        d[k] = v
+    else:
+        if t == "event":
+            sys.exit(3)
+        d[t] = True
+sys.stdout.write(json.dumps(d))' "$event" "$@" | "${_HOS_PYMOD[@]}" scripts.oversight.lib.audit_log write "$REPO_ROOT") >/dev/null 2>&1; then
+    return 0
+  fi
+  if (( _HOS_PYMOD_DROP_WARNED != 1 )); then
+    echo "$LOG_PREFIX WARN: audit event $event dropped (no audit writer succeeded)" >&2
+    _HOS_PYMOD_DROP_WARNED=1
+  fi
+  return 0
 }
 
 # ── Role model (#2359) — resolved early so a bad role file fails fast ─────────
@@ -2028,6 +2062,11 @@ _branch_reap_orphans() {
   fi
 }
 
+# #2542: branch-reap sites skipped because readopt.py is absent (an incomplete install),
+# reported once per cycle after the last site below instead of skipping silently.
+_RNI_SITES=""
+_rni_add() { _RNI_SITES="${_RNI_SITES:+$_RNI_SITES,}$1"; }
+
 # #2126 (D-8): after a re-adopted or ordinary worker PR merges, delete the
 # local branch and its ownership record. readopt.py only considers branches
 # that HAVE an ownership record, skips the checked-out branch and records
@@ -2068,6 +2107,12 @@ if [[ "$ROLE" == "worker" && -f "$REPO_ROOT/scripts/automation/readopt.py" ]]; t
   # S2-2). One combined budget of 25 deletions per run, at most one run per 6 h (360 min).
   _rb_cfg="${HOS_WORKER_BRANCH_REAP:-$(_conf_val worker_branch_reap)}"
   _branch_reap_orphans worker "${_rb_cfg:-on}" '#2286' 360 -- reap-orphans --max-deletions 25
+elif [[ "$ROLE" == "worker" ]]; then
+  # reap-landed has no mode, so it is always skipped here. An invalid mode counts as off.
+  _rni_add reap-landed
+  case "${HOS_WORKER_BRANCH_REAP:-$(_conf_val worker_branch_reap)}" in
+    ""|dry-run|on) _rni_add reap-orphans ;;
+  esac
 fi
 
 # #2287 (slice 2 of #2285): the overseer's own branch hygiene. Once per 24 h,
@@ -2081,6 +2126,10 @@ fi
 if [[ "$ROLE" == "overseer" && -f "$REPO_ROOT/scripts/automation/readopt.py" ]]; then
   _rb_cfg="${HOS_OVERSEER_BRANCH_REAP:-$(_conf_val overseer_branch_reap)}"
   _branch_reap_orphans overseer "${_rb_cfg:-dry-run}" '#2287' 1440 -- reap-orphans --local-only --max-deletions 100
+elif [[ "$ROLE" == "overseer" ]]; then
+  case "${HOS_OVERSEER_BRANCH_REAP:-$(_conf_val overseer_branch_reap)}" in
+    ""|dry-run|on) _rni_add reap-orphans ;;
+  esac
 fi
 
 # #2288 S4: cycle-log line with branch counts (read-only, fail-open, never deletes).
@@ -2135,6 +2184,14 @@ if [[ ( "$ROLE" == "worker" || "$ROLE" == "overseer" ) \
     _audit cycle-branch-counts "role=$ROLE" "local=unknown" "local_recorded=unknown" \
       "remote=unknown" "threshold=$_bc_threshold" "over=0" "reason=$_bc_why"
   fi
+elif [[ ( "$ROLE" == "worker" || "$ROLE" == "overseer" ) \
+        && "${HOS_BRANCH_COUNTS:-1}" != "0" ]]; then
+  _rni_add branch-counts
+fi
+
+if [[ -n "$_RNI_SITES" ]]; then
+  echo "$LOG_PREFIX WARN: branch reap NOT INSTALLED — scripts/automation/readopt.py is absent; skipped: ${_RNI_SITES} (role=${ROLE})" >&2
+  _audit cycle-branch-reap-not-installed "role=$ROLE" "site=$_RNI_SITES"
 fi
 
 # #996/#1044: never let a diverged local main be masked by `|| true`. A SIGTERM
@@ -2581,6 +2638,10 @@ fi
 # a `pending phase-error` block, so the model still runs and G1c still refuses any approval
 # that has no record. The third consecutive abort labels every non-held PR needs-human.
 # `pending` is the only label-less outcome, and every path to it is bounded by a strike count.
+# #2542: when the runner is incomplete (any of its three files absent) the phase is not run at
+# all. `_osr_not_installed` warns, audits, records the condition and renders a `pending
+# reason=not-installed` block (`skipped-held` for held PRs); it is not an abort and never
+# touches the strike count.
 _OSR_HEADER='[hos-cron overseer second review (#2357)]'
 _OSR_LINE_RE='^OSR pr=#[1-9][0-9]{0,6} head=([0-9a-f]{40}|-) base=([0-9a-f]{40}|-) tier=(LOW|MEDIUM|HIGH|CRITICAL|-) vendors=(none|agy|agy[+]codex|-) verdict=(approve|request_changes|not-required|hold|pending|skipped-held) reason=[a-z0-9:-]{1,64} findings_file=(/[A-Za-z0-9._/+-]{1,512}|-) reused=(true|false) persisted=(true|false|-) count=([1-9][0-9]{0,5}|-) last_reason=([a-z0-9:-]{1,64}|-) label=(applied|failed|existing|-)$'
 _OSR_STATE="$_HOS_DIR/osr-phase/$PROJECT"
@@ -2596,12 +2657,18 @@ _osr_py() { python3 -I "$_HOS_CRON_DIR/lib/osr_phase.py" "$@"; }
 
 # The block the phase renders itself when the helper cannot: one pending line per PR, no
 # helper output involved, so a broken helper cannot break the fallback.
+# $1 = reason: `phase-error` (default, and the fallback for any other value) or `not-installed`
+# (#2542), where a PR already held renders `skipped-held` so the overseer does not re-post.
 _osr_phase_error_block() {
-  local _tok
+  local _tok _reason="${1:-phase-error}" _verdict _n
+  [[ "$_reason" == "not-installed" ]] || _reason="phase-error"
   printf '%s\n' "$_OSR_HEADER"
   for _tok in $_HOS_ACTIONABLE_PRS; do
     [[ "$_tok" =~ ^#([1-9][0-9]{0,6})$ ]] || continue
-    printf 'OSR pr=#%s head=- base=- tier=- vendors=- verdict=pending reason=phase-error findings_file=- reused=false persisted=- count=- last_reason=- label=-\n' "${BASH_REMATCH[1]}"
+    _n="${BASH_REMATCH[1]}"
+    _verdict="pending"
+    if [[ "$_reason" == "not-installed" && " ${_HOS_HELD_PRS:-} " == *" $_n "* ]]; then _verdict="skipped-held"; fi
+    printf 'OSR pr=#%s head=- base=- tier=- vendors=- verdict=%s reason=%s findings_file=- reused=false persisted=- count=- last_reason=- label=-\n' "$_n" "$_verdict" "$_reason"
   done
   printf '%s\n' '---'
 }
@@ -2623,6 +2690,47 @@ _osr_block_valid() {
     fi
   done < "$1"
   (( _done == 1 && _count == $2 ))
+}
+
+# $1 = comma list of missing runner files (#2542). The second review is not installed: warn,
+# audit, record the condition for the operator and render the block. This is not an abort,
+# so the strike count (and the label call it would need) is never involved. Never ends the cycle.
+_osr_not_installed() {
+  local _missing="$1" _tok _prs="" _n=0 _dir _file _now _first _count _k _v _pf="" _pc=""
+  for _tok in $_HOS_ACTIONABLE_PRS; do
+    [[ "$_tok" =~ ^#([1-9][0-9]{0,6})$ ]] || continue
+    _prs="${_prs:+$_prs,}$_tok"
+    _n=$(( _n + 1 ))
+  done
+  echo "$LOG_PREFIX WARN: osr phase NOT INSTALLED — missing ${_missing}; ${_n} actionable PR(s) will be routed to a human" >&2
+  _audit cycle-osr-not-installed "role=$ROLE" "project=$PROJECT" "cycle_id=$HOS_CYCLE_ID" "missing=$_missing" "prs=$_prs"
+  _dir="$_HOS_DIR/osr-not-installed"
+  _file="$_dir/$_project_safe"
+  _now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  _first="$_now"
+  _count=0
+  # The prior record is data, never sourced. Both fields must be well formed to be kept.
+  if [[ -f "$_file" && ! -L "$_file" ]]; then
+    while IFS='=' read -r _k _v || [[ -n "$_k" ]]; do
+      case "$_k" in
+        first_seen) _pf="$_v" ;;
+        count) _pc="$_v" ;;
+      esac
+    done 2>/dev/null < "$_file" || true
+    if [[ "$_pf" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ && "$_pc" =~ ^[0-9]{1,9}$ ]]; then
+      _first="$_pf"
+      _count=$(( 10#$_pc ))
+    fi
+  fi
+  if ! {
+    mkdir -p "$_dir" && chmod 700 "$_dir" && rm -f "$_file.tmp" \
+      && ( umask 077; printf 'first_seen=%s\nlast_seen=%s\ncount=%s\ncycle_id=%s\nmissing=%s\nprs=%s\n' \
+             "$_first" "$_now" "$(( _count + 1 ))" "$HOS_CYCLE_ID" "$_missing" "$_prs" > "$_file.tmp" ) \
+      && mv -f "$_file.tmp" "$_file"
+  } 2>/dev/null; then
+    echo "$LOG_PREFIX WARN: could not write the osr-not-installed record $_file" >&2
+  fi
+  _OSR_BLOCK_TEXT="$(_osr_phase_error_block not-installed)"
 }
 
 # $1 = PR. Idempotent. Returns non-zero (after a WARN and an audit event) when the label
@@ -2836,11 +2944,20 @@ _osr_run() {
   _OSR_SCRATCH=""
 }
 
-if [[ "$ROLE" == "overseer" && -n "$_HOS_ACTIONABLE_PRS" ]]; then
-  if [[ -f "$REPO_ROOT/scripts/automation/lib/overseer_second_review.py" ]]; then
-    _osr_run
-  else
-    echo "$LOG_PREFIX osr phase skipped: scripts/automation/lib/overseer_second_review.py is absent" >&2
+if [[ "$ROLE" == "overseer" ]]; then
+  # #2542: the runner is complete only when all three files exist. Fixed report order.
+  _osr_missing=""
+  [[ -f "$REPO_ROOT/scripts/automation/lib/overseer_second_review.py" ]] \
+    || _osr_missing="scripts/automation/lib/overseer_second_review.py"
+  [[ -f "$REPO_ROOT/scripts/automation/pr_review_cli.py" ]] \
+    || _osr_missing="${_osr_missing:+$_osr_missing,}scripts/automation/pr_review_cli.py"
+  [[ -f "$_HOS_CRON_DIR/lib/osr_phase.py" ]] \
+    || _osr_missing="${_osr_missing:+$_osr_missing,}bin/lib/osr_phase.py"
+  if [[ -z "$_osr_missing" ]]; then
+    rm -f "$_HOS_DIR/osr-not-installed/$_project_safe" 2>/dev/null || true
+    if [[ -n "$_HOS_ACTIONABLE_PRS" ]]; then _osr_run; fi
+  elif [[ -n "$_HOS_ACTIONABLE_PRS" ]]; then
+    _osr_not_installed "$_osr_missing"
   fi
 fi
 

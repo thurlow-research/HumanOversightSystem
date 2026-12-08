@@ -439,7 +439,11 @@ class TestAuditEndToEnd:
         root, _ = fake_root
         r = self._call_audit(root / "missing", "cycle-e2e-probe")  # cd fails; _audit still rc 0
         assert r.returncode == 0
-        assert r.stderr == ""  # the helper's own 2>/dev/null
+        # #2542: neither writer succeeded, so the drop is announced once, never silent.
+        assert r.stderr.splitlines() == [
+            " WARN: audit event cycle-e2e-probe dropped (no audit writer succeeded)"
+        ]
+        assert r.stdout == ""
         assert not list((root / "audit" / "log").rglob("*.json"))
 
 

@@ -7762,6 +7762,9 @@ class TestOverseerSecondReviewPhase:
         mod = cron.repo / "scripts" / "automation" / "lib" / "overseer_second_review.py"
         mod.parent.mkdir(parents=True, exist_ok=True)
         mod.write_text(_OSR_FAKE_RUNNER)
+        # #2542: the runner is complete only with its CLI too; without it every phase test would
+        # be a not-installed test.
+        (cron.repo / "scripts" / "automation" / "pr_review_cli.py").write_text("# stub\n")
         # The phase's trusted-checkout test runs the real shared check through the isolated runner.
         untracked = cron.repo / "scripts" / "automation" / "lib" / "untracked_code.py"
         untracked.write_text(
@@ -7845,12 +7848,29 @@ class TestOverseerSecondReviewPhase:
         assert "hos-cron overseer second review" not in self.prompt()
         assert self.calls() == []
 
-    def test_t_cr_03_an_absent_module_skips_the_phase_with_a_reason(self, osr):
+    def test_t_cr_03_an_absent_module_is_not_installed_not_a_silent_skip(self, osr):
         (osr.repo / "scripts" / "automation" / "lib" / "overseer_second_review.py").unlink()
         r = self.cycle(osr)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert "osr phase skipped" in r.stderr and "overseer_second_review.py is absent" in r.stderr
-        assert "hos-cron overseer second review" not in self.prompt()
+        assert (
+            "WARN: osr phase NOT INSTALLED \u2014 missing "
+            "scripts/automation/lib/overseer_second_review.py; 2 actionable PR(s)"
+        ) in r.stderr
+        not_installed = [
+            _osr_line(
+                pr,
+                head="-",
+                base="-",
+                tier="-",
+                vendors="-",
+                verdict="pending",
+                reason="not-installed",
+                persisted="-",
+            )
+            for pr in (101, 102)
+        ]
+        assert self.block()[1:] == not_installed
+        assert self.calls() == []
         assert osr.claude_ran()
 
     # -- T-CR-04: no timeout binary -------------------------------------------------------
