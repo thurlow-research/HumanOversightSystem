@@ -339,9 +339,18 @@ command does not read the suspend marker, so suspension does not block it. A man
 `bin/hos-cron` run is not the attended run: it exits at the suspend check when suspended, and
 when not suspended a fresh stamp or an early exit skips the reap. Save the output, because
 this run writes no audit events. The recovery handles are in that output: each `REAPED` line's
-`tip=<sha>`. A delete whose tip is neither on `main` nor inside a PR head (today rule D2
-`issue-closed`) first writes an `ARCHIVED` line and the ref `refs/archive/reap/<branch>@<tip12>`
-(#2314). PR-head deletes recover from the PR head (`pr=#N`): run `git fetch origin pull/N/head:refs/pull/N/head` first, so the `REAPED` `tip=<sha>` object and a local `refs/pull/N/head` exist.
+`tip=<sha>`. A delete for rule D2 `issue-closed` (a tip neither on `main` nor inside a PR head) or
+for reason `duplicate-tip` first writes an `ARCHIVED` line and the ref `refs/archive/reap/<branch>@<tip12>`
+(#2314). Rule D2 keeps a closed-issue branch unless every issue it batches is closed (an open,
+unknown or failed-lookup issue all keep it). An issue counts as batched when it is named
+in a commit subject, in a list after a closing keyword ("Closes #1, #2 and #3"), or in
+the branch name; a bare `#N` in a commit body does not count (#2556). Reason
+`duplicate-tip` reaps all but one of several local `worker-<N>-*` branches at the same
+tip whose branch names carry the same issue numbers. Each reaped duplicate is archived
+first (an archive failure keeps it), so its tip survives even if the survivor later moves;
+the survivor goes through the normal rules.
+
+PR-head deletes recover from the PR head (`pr=#N`): run `git fetch origin pull/N/head:refs/pull/N/head` first, so the `REAPED` `tip=<sha>` object and a local `refs/pull/N/head` exist.
 Recover with `git branch <name> <tip>` or `git branch <name> refs/archive/reap/<name>@<tip12>`.
 The direct run needs GitHub read access (`gh` authenticated, or `GH_TOKEN` set) because it lists
 PRs; without it the run aborts with `aborted=1` (listing failed) and deletes nothing.

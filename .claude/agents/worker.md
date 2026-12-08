@@ -486,9 +486,12 @@ show a completed review is an orphan, not a stalled branch: re-run the full chai
 1. **Prune first.** If the issue is closed, or several `worker-<N>-*` attempts exist, run
    `python3 -m scripts.automation.readopt prune-attempts --issue <N>` (`--issue-closed` when
    the issue is closed — the script confirms the closed state with GitHub and refuses
-   otherwise; then stop, there is nothing to adopt). A batched attempt whose commits also
-   reference an issue that is still open, or whose state cannot be read, is kept with a
-   `WARN` naming that issue (#2291): its work belongs to that issue, not to this pruning.
+   otherwise; then stop, there is nothing to adopt). A batched attempt that also carries
+   another issue that is still open, or whose state cannot be read, is kept with a `WARN`
+   naming that issue (#2291): its work belongs to that issue, not to this pruning. An
+   attempt carries issue M when a commit subject names `#M`, a commit says
+   `Closes`/`Fixes`/`Resolves #M` (a list such as `Closes #M, #K` counts every item), or M
+   is a number in the branch slug; a bare `#M` in a commit body does not count (#2556).
    When the latest escalation comment names
    a head, pass it as `--keep <branch>`; only without one does it fall back to keeping the
    newest attempt.
@@ -519,15 +522,23 @@ show a completed review is an orphan, not a stalled branch: re-run the full chai
    Unrecorded leftover branches are out of its scope — their cleanup is human-authorized.
    That authorization is #2286: `readopt reap-orphans` (always `--dry-run` first) also covers
    unrecorded local branches and remote `worker-*` heads, by PR, issue and content state, after
-   a 7-day grace; it never deletes an open-PR head or a local branch with unlanded work on an
-   open issue. A local branch or remote head can be deleted in three cases:
+   a 7-day grace; it never deletes an open-PR head or the last local branch holding unlanded
+   work on an open issue. A local branch or remote head can be deleted in these cases:
    - its PR is merged or closed. A closed PR's commits stay reachable at `refs/pull/<N>/head`.
      A local branch whose PR is closed but whose issue is still open is kept.
    - its content has landed on `origin/main`.
-   - under rule D2, its issue and every issue its commits reference are closed.
+   - under rule D2, its issue and every other issue it batches (the same test as
+     `prune-attempts` above) are closed.
+   - it is a local `worker-<N>-*` attempt at the same tip, with the same issue numbers in
+     its branch slug, as another local attempt of the same issue that this rule spares
+     (`duplicate-tip`, #2556). Attempts whose slugs name different issues are never
+     duplicates of each other. It is archived before it is deleted (an archive failure
+     keeps it), so its tip survives even if the survivor moves or is reaped. An escalation
+     that named the reaped attempt resumes from the survivor (same tip): pass that to
+     `--keep`.
    An unlanded branch whose diff touches audit records is never deleted. Before deleting a
    branch whose tip is neither on `origin/main` nor in a PR head (rule D2 `issue-closed`),
-   `reap-orphans` writes the recovery ref
+   or a `duplicate-tip` attempt, `reap-orphans` writes the recovery ref
    `refs/archive/reap/<branch>@<tip12>`, locally and pushed to origin for a remote head. If
    that write fails, the branch is kept (`reason=archive-failed`). Restore with
    `git branch <branch> refs/archive/reap/<branch>@<tip12>`, after
