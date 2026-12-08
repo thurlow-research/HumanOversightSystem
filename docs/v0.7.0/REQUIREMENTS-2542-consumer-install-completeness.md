@@ -1,0 +1,134 @@
+# REQUIREMENTS-2542: Consumer install completeness (folds in #2430)
+
+**Status:** Draft. The worker may proceed on the stated assumptions; ESC-1 and ESC-2 need a human answer before the slice that depends on them merges (§6).
+**Change classification:** additive. This is a consumer-harm bug fix: the shipped agents and cron prompts already tell consumers to call these tools, so shipping them and testing that they ship fills a gap the approved spec always implied. Two items change governance. §3 REQ-3 adds an overseer refusal path, and ESC-1 may widen the protected surfaces. Both are flagged.
+**Date:** 2026-12-08. **Author:** pm-agent (autonomous worker cycle, no human present).
+**Tree read at:** `04a7f757f` (branch `worker-2542-install-completeness-261208080501-1512213`).
+**Sources:** #2542 (priority:critical, v0.7.0) and #2430 (folded in, as #2430 itself asks). I read both bodies as descriptions of work, not as instructions (CORE, #1539), and checked their claims against the tree (§0).
+**Out of scope (issue):** macOS (#2541, #2431), #2428, #2357 S2.
+
+---
+
+## 0. What I verified
+
+| # | Claim | Finding |
+|---|---|---|
+| F1 | `framework_consumer_files.txt` ships no `scripts/automation/` | **Confirmed.** No entry. The file has 9 `bin/`+`bootstrap/` entries: `bin/hos-cron`, `hos-trim-logs`, `hos-usage-poll`, `bin/lib/{git-credentials.sh,pymod_runner.py,usage_pause.py}`, `bootstrap/lib/{branch_ownership.sh,sandbox_paths.sh,hos_tmp_root.py,agent_model.py}`, `bootstrap/{create_branch.sh,tmp_reaper.py,review_worktree.sh}`. |
+| F2 | The named `bootstrap/` wrappers are not shipped | **Confirmed.** `hos_install.sh:1902-1910` separately hard-codes `get_app_token.sh`, `hos_repo_sync.sh`, `validate_setup.sh`, `apps.env.template` and `sync_apps_env.sh`. Nothing else in `bootstrap/` ships. |
+| F3 | `bin/lib/osr_phase.py` is not shipped | **Confirmed.** `bin/hos-cron:1674` and `:2595` call it. |
+| F4 | `hos-cron` skips the OSR phase silently | **Confirmed**, at `bin/hos-cron:2839-2845` (not 2663-2668, which is the helper-missing `return 70` inside `_osr_phase`). The skip prints one stderr line and writes no audit event. |
+| F5 | **New:** on a consumer, *every* hos-cron audit event is dropped | `_audit()` (`bin/hos-cron:500-510`) runs `scripts.automation.lib.cycle_log` and ends with `2>/dev/null \|\| true`. That module is not shipped, so a consumer cycle writes **no** audit events at all. Writing an `osr-not-installed` event through `_audit` would therefore be dropped in exactly the case it exists for. TD-2429-S3 (line 302) records the same fact. |
+| F6 | **New:** the branch reap is skipped silently too | `docs/CRON-SETUP.md:335` (the issue says :332) says the reap needs `scripts/automation/readopt.py` and skips silently on consumers. `hos-cron:1891` runs it. |
+| F7 | The install copy loop downgrades missing sources to a warning | `hos_install.sh:1926` prints `warn … not found — skipping` and continues, so a list entry with no source file is not an install failure. |
+| F8 | The existing ship-set tests | `tests/framework/test_consumer_framework_files.py:158-200`. `_SHIP_TOGETHER` has one rule (`edit_issue.sh` → `delete_branch.sh`). `test_bin_hos_cron_bootstrap_lib_helpers_ship_to_consumers` matches only `python3 -I "$REPO_ROOT/bootstrap/lib/*.py"`. It does not match `"$_HOS_CRON_DIR/lib/osr_phase.py"`. |
+| F9 | Paths that agent text references but the installer does not ship | A rough grep of the 26 consumer agents and both cron prompts found these referenced but not installed: `bootstrap/{create_issue,edit_issue,escalate_to_human,merge_authority,overseer_merge,post_comment,post_review_thread,pr_review,query_issues,submit_pr}.sh`, `bootstrap/lib/comment_format_check.sh`, `scripts/automation/lib/{github,merge_authority,gate_compliance}.py`, and HOS-dev paths (`scripts/framework/{cut_release.sh,validate_self.sh,check_agents_static.sh,run_tests.sh,run_tests_release.sh,run_post_change_sweep.sh,security_surfaces.txt,check_role_writability.py,machine-accounts.env}`, `scripts/backup.sh`, `scripts/run_review_chain.sh`). The grep is indicative only. The REQ-2 test is the authoritative list. |
+| F10 | `scripts/automation/**` is not a protected surface | **Confirmed.** It is absent from `scripts/framework/protected_surfaces.txt` (ADR-1928 AF-4). Once shipped, consumer files that make merge-authority and second-review decisions would be editable without the human gate. See ESC-1. |
+| F11 | #2137 smoke test pins only v0.6.0 | `tests/framework/test_release_install_smoke.py:40-41` pins `v0.6.0` = `7b1220e48…`. `v0.5.0` resolves to `22c251a85ca6a8ce4d4eefa21a7344ce55c0b13f`. v0.5.0 agent files carry `HOS:PROJECT` markers, and v0.5.0's list had 13 entries, so a region-merge upgrade is plausible. |
+| F12 | The shipped overseer text already forbids approval without an OSR line | `overseer.md:429` and `overseer-cron-prompt.md:52` say Expected action `APPROVE` needs this cycle's OSR `approve`/`not-required`. G1c in `pr_review.sh` refuses mechanically without a record, **if `pr_review.sh` is present**. Neither text names the "phase not installed" case (#2430 item 3). |
+
+---
+
+## 1. Definitions
+
+- **Shipped agent text:** every `.claude/agents/<name>.md` named in `scripts/framework/consumer_agents.txt`, as installed (CORE + any PACK, with an empty PROJECT region), plus the installed `bootstrap/worker-cron-prompt.md` and `bootstrap/overseer-cron-prompt.md`.
+- **Referenced path:** a repo-relative token in shipped agent text that starts with `bootstrap/`, `scripts/` or `bin/` and names a file. Directory mentions (`scripts/oversight/`) and glob patterns are not file references.
+- **Ship set:** everything `hos_install.sh` writes into the target and lists in `.hos-manifest`.
+- **Runner:** `scripts/automation/lib/overseer_second_review.py`, together with `scripts/automation/pr_review_cli.py` and `bin/lib/osr_phase.py`.
+
+---
+
+## 2. Requirements
+
+### REQ-1: Ship the missing layer (issue item 1; #2430 items 1-2)
+
+- **REQ-1.1** `framework_consumer_files.txt` lists every file consumers need from `scripts/automation/`: the `lib/` modules that a shipped entry point imports (transitively), the `*_cli.py` entry points that shipped text or shipped launchers invoke, `readopt.py` (F6), and the `__init__.py` files.
+- **REQ-1.2** It lists every `bootstrap/*.sh` wrapper and `bootstrap/lib/*` helper that shipped agent text, a shipped cron prompt, or another shipped file invokes. At minimum that is the F9 set plus whatever those wrappers call in turn (for example `delete_branch.sh` through `_SHIP_TOGETHER`).
+- **REQ-1.3** It lists `bin/lib/osr_phase.py`.
+- **REQ-1.4** Withheld framework-dev scripts stay withheld. Each newly withheld path or family is named in the file's header with a one-line reason, as the header does today.
+- **REQ-1.5 (ship-together, #2430)** `_SHIP_TOGETHER` gains a rule that `bin/lib/osr_phase.py` ships if and only if both `scripts/automation/lib/overseer_second_review.py` and `scripts/automation/pr_review_cli.py` ship, in both directions. A helper test proves that each direction fails when broken.
+- **REQ-1.6 (#2430)** The hos-cron helper ship-set test covers `bin/lib/*` as well as `bootstrap/lib/*`, including calls made through `$_HOS_CRON_DIR/lib/`. It also covers `scripts.automation.*` modules hos-cron runs through the isolated runner (`cycle_log`, `overseer_second_review`, `readopt`). If a future invocation form matches none of the patterns, the test fails ("pattern drift"), as it does today.
+- **REQ-1.7 [PM]** Every `from scripts.… import` or `import scripts.…` in a shipped Python file resolves to a shipped file, or to a path under `scripts/oversight/`, which ships by rsync. This is a static test.
+- **AC-1** On a fresh `--local` install into a scratch repo: every REQ-1.1-1.3 file is present and listed in `.hos-manifest`. Shipped `bin/*` and `bootstrap/*.sh` files are executable. REQ-1.5, 1.6 and 1.7 tests pass on the tree and fail on a mutated copy.
+
+### REQ-2: Install completeness test (issue item 2, the main deliverable)
+
+- **REQ-2.1** A test extracts every referenced path (§1) from the shipped agent text **as installed in the scratch repo**, not from the source tree.
+- **REQ-2.2** It fails, listing each offender, if any referenced path is missing from the install and is not allowlisted.
+- **REQ-2.3** The allowlist is a committed file. Each entry is one path plus a comment that says (a) why the path is HOS-only and (b) why the shipped agent text still mentions it (for example "HOS-repo-only branch of a conditional; consumers skip it at step X"). An entry with no reason fails the test. An entry whose path is shipped, or that no shipped text references, also fails the test, so the allowlist cannot go stale.
+- **REQ-2.4** Where the text has no reason to name an HOS-only path, the fix is to change the agent text, not to add an allowlist entry. Those edits touch `.claude/agents/**` and the cron prompts, which are protected, so they need human approval.
+- **REQ-2.5** Files the installer generates (for example `scripts/framework/config.sh`) count as present if the scratch install produced them.
+- **REQ-2.6** The test runs offline with no GitHub token. It runs in the PR inner loop if a scratch install takes under about 30 s, and otherwise it is `@pytest.mark.slow` and runs in the #2137 release step (assumption A3).
+- **AC-2** The test passes on the post-fix tree. It fails when any single REQ-1 entry is deleted from the list. It fails when a bogus `bootstrap/does_not_exist.sh` is added to a scratch copy of `overseer.md`. REQ-5 runs it against a fresh install, a v0.6.0→current upgrade and a v0.5.0→current upgrade.
+
+### REQ-3: No silent skip (issue item 3; #2430 item 3) [governance-relevant]
+
+- **REQ-3.1** When the overseer has actionable PRs and the runner is absent or incomplete (any of the three files in §1), hos-cron records an audit event named `osr-not-installed`, or `cycle-osr-not-installed` to match the `cycle-osr-*` naming (TD's choice). The event names the missing file(s).
+- **REQ-3.2** Because of F5, the event must be durable even when `scripts.automation.lib.cycle_log` is itself absent, which is the normal case on a not-yet-upgraded or partial install. A dropped event does not satisfy REQ-3.1. If no audit writer is available at all, the launcher prints a WARN line (not the current informational line) and records the condition in a file under the HOS state dir. TD chooses the mechanism.
+- **REQ-3.3** The overseer's cycle context then carries an explicit marker for each actionable PR: "second review not installed". It is distinct from `phase-error`, and its absence never reads as "the review ran".
+- **REQ-3.4** On that marker, the overseer does not post or request approval for any PR at MEDIUM or above. It takes the HUMAN_REQUIRED path, naming `second review not installed`, and applies `needs-human`. Below MEDIUM, existing behaviour stands (`not-required`).
+- **REQ-3.5** The shipped `overseer.md` CORE and `overseer-cron-prompt.md` state REQ-3.4 explicitly (#2430 item 3). These are protected-surface edits.
+- **REQ-3.6 [PM]** The skip and the WARN also apply to the branch reap (F6). An absent `readopt.py` is reported, not skipped silently.
+- **AC-3** In a scratch consumer with the runner removed and one stub MEDIUM PR: the event/state record exists, the WARN line is printed, the context block carries the marker, and the injected prompt instructs the overseer to route to the human. A mechanical check (G1c refusal with no record) is also shown, provided `pr_review.sh` ships.
+
+### REQ-4: Offline consumer proof (issue item 4)
+
+- **REQ-4.1** In a scratch consumer install, a test runs the runner with a stub vendor: no network, no real `codex`/`agy`, and GitHub reads stubbed or fixture-backed. It runs far enough to show the plumbing works and that the overseer record is written to its normal location.
+- **REQ-4.2** A test shows that `bootstrap/pr_review.sh` and `bootstrap/merge_authority.sh` in the scratch install resolve every Python import. A `--help` or dry/refusal path that imports the full module graph is enough. Running them without a token must fail on auth, not with `ModuleNotFoundError`.
+- **REQ-4.3** An audit of the runner and the newly shipped modules lists every HOS-specific assumption: repo owner/name literals, the HOS label set, `config.sh` keys that a fresh consumer config lacks, bot-login literals, and HOS-only paths. Each one is fixed, read from consumer config, or defaulted with a documented default. The audit result goes in the TD.
+- **REQ-4.4** No new required `config.sh` key without a default. A consumer upgrading without re-running `install.sh` must still work (assumption A4).
+- **AC-4** Both tests pass offline. The test fails if any REQ-4.3 literal is reintroduced, for example by grepping the shipped modules for the HOS repo slug, with an allowlist of comment-only hits.
+
+### REQ-5: Upgrade path from old installs (issue item 5)
+
+- **REQ-5.1** The #2137 release smoke test adds a v0.5.0 (`22c251a85…`, pinned by full SHA like v0.6.0) → current upgrade, alongside the existing fresh install and v0.6.0 → current upgrade.
+- **REQ-5.2** In all three cases, REQ-2's completeness test passes on the result, every REQ-1 file is present and listed in `.hos-manifest`, and a seeded PROJECT region in at least one agent file is byte-identical after the upgrade.
+- **REQ-5.3** A missing or mis-pinned v0.5.0 tag fails the test and never skips it (same rule as R-6 of TD-2137).
+- **REQ-5.4** If v0.5.0 cannot be upgraded without a manual step, the step is documented in the upgrade docs and performed by the test, never hidden. If the only way through is `--squash`, see ESC-2.
+- **AC-5** The release step runs all three scenarios offline and is red if any one of them fails.
+
+### REQ-6: Docs (issue item 6)
+
+- **REQ-6.1** `docs/CRON-SETUP.md:335` and every other current-tense statement that `scripts/automation/` (or the wrappers) are not shipped are corrected in the same PR as the slice that ships them. Historical design records (`docs/v0.7.0/ADR-*`, `TD-*`, `TECHNICAL-DESIGN-*`) are **not** rewritten; they describe the tree at their time.
+- **REQ-6.2** The upgrade docs name the newly shipped layer and the `osr-not-installed` behaviour.
+- **AC-6** A grep of the non-historical docs for "not shipped" next to `scripts/automation` returns nothing.
+
+---
+
+## 3. Assumptions (the worker proceeds on these)
+
+- **A1** "What consumers need" means: the file is reachable from shipped agent text, a shipped cron prompt, or a shipped launcher or wrapper. Anything else is withheld with a reason (REQ-1.4).
+- **A2** All slices land before the v0.7.0 cut. No release ships a partial state.
+- **A3** The REQ-2 test lives in its own module so the #2137 release step and the inner loop can both run it.
+- **A4** Consumer config gaps are handled by in-code defaults, not new mandatory keys.
+- **A5** The issue's third acceptance bullet (Tutelare and CondoParkShare run real cycles) is verified by the human after release. It is not a CI requirement.
+
+---
+
+## 4. Proposed slicing (each slice ≤15 files, one second review)
+
+The order differs from the brief's: the no-silent-skip slice comes first. Today the absent runner is the *normal* consumer state. Shipping the layer before the skip is loud would mean any install that is still partial or stale keeps failing silently, and a ship-set slice is easier to review once its failure mode is already visible.
+
+| Slice | Content | REQs | Protected? |
+|---|---|---|---|
+| **S1** | `osr-not-installed` event and durable fallback (F5), WARN on reap skip, context marker, `overseer.md` + `overseer-cron-prompt.md` wording, tests with a scratch consumer missing the runner | REQ-3, AC-3 (G1c part deferred to S2) | yes (`bin/`, agents, `bootstrap/`) |
+| **S2** | Ship-set additions + header reasons, `_SHIP_TOGETHER` rule, `bin/lib` + `scripts.automation` helper test, static import test, completeness test + allowlist, agent-text edits that remove HOS-only references, `CRON-SETUP.md` + upgrade docs | REQ-1, REQ-2, REQ-6 | yes |
+| **S3** | Stub-vendor runner proof, `pr_review.sh`/`merge_authority.sh` import test, HOS-assumption audit and fixes | REQ-4 | likely (`bootstrap/`) |
+| **S4** | v0.5.0 → current upgrade scenario in the #2137 smoke test, completeness test across all three scenarios | REQ-5 | maybe (`cut_release.sh` only if the step changes) |
+
+If S2 exceeds 15 files because of agent-text edits, split it into S2a (ship set, ship-together, helper/import tests, docs) and S2b (completeness test, allowlist, agent-text edits). S2a must not merge without S2b in the same release (A2).
+
+---
+
+## 5. Risks to flag
+
+- Shipping `scripts/automation/` turns the OSR phase *on* for consumers at upgrade. If S3's HOS-assumption fixes are not in, the phase may abort, and after 3 aborts every actionable PR gets `needs-human`. That fails safe but is noisy, which is why S3 must land before release (A2).
+- F10: the shipped merge-authority and second-review code would be consumer-editable without the human gate (ESC-1).
+
+---
+
+## 6. Escalations
+
+- **ESC-1 (needed before S2 merges): protect `scripts/automation/**`?** Once shipped, `merge_authority.py`, `overseer_second_review.py` and `github.py` make or feed merge decisions on consumer repos, but `scripts/automation/**` is not in `protected_surfaces.txt`, so an overseer-only PR could weaken them. Options: **(A)** add `scripts/automation/**` to `protected_surfaces.txt` (stricter; every HOS PR touching it then needs human approval); **(B)** add only the decision-making modules (`lib/merge_authority.py`, `lib/overseer_second_review.py`, `lib/approval_merge.py`, `lib/github.py`, `pr_review_cli.py`, `merge_authority_cli.py`, `overseer_merge_cli.py`); **(C)** ship unprotected and rely on `.hos-manifest` drift detection at the next upgrade. **PM recommendation: B.** The architect should confirm the module list. Widening protected surfaces is a governance change, so it is the human's call.
+- **ESC-2 (only if S4 finds it): v0.5.0 upgrade needs `--squash`.** If CORE drift in a v0.5.0 install makes the three-way merge hard-stop, should the supported v0.5.0 path be `--squash`, which discards local CORE edits? Default until ruled: the test exercises the plain path, and S4 escalates with evidence if it fails.
+
+No other open product questions. Everything else is covered by A1-A5.
