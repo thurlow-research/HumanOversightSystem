@@ -123,3 +123,21 @@ Change:
 
 Finding `6100fa4ed67f-F2` (codex, CWE-863, the branch-controlled verifier) is disputed on
 PR #2584. It is the recorded deferral #2452 and is not changed here.
+
+### Round 2 (same cycle): worker second review, agy, `.claudetmp/second-review/step2393-20261208T064220.md`
+
+- Exit 1 (`STATUS=absent`): predicate 2 can match a commented-out line or prose.
+  - The verification step now gives exit 1 its own branch: not suspended, and Condition 12
+    places no requirement on the role.
+  - The sign-off requirement now applies only to exits 3, 4, 5 and 6, and to any exit code
+    not listed.
+- CRITICAL guard: the verification step no longer refers to it.
+  - The step now says it runs on HIGH-tier steps only.
+  - It also says the CRITICAL guard applies to every CRITICAL step, independently of this
+    step.
+- Mixed roles (from the risk-assessor brief): each role is classified on its own, so one
+  role's outcome never ends or excuses the other's check.
+- Exit 1 counts as `absent` only when the command printed a `STATUS=absent` line. A bare
+  exit 1, such as an uncaught Python exception, is treated like exits 3–6 (round-2
+  code-review suggestion). The "prose" example was also dropped (round-2 security note):
+  a prose line that starts with `SUSPENDED:` still counts as a directive.

@@ -318,10 +318,18 @@ single-fetch retry as that check. If the result is `unknown` and its `DETAIL=` l
 local `origin/<default>` is stale, run `git fetch origin` once and re-run the command. Any
 other `unknown` is final as it stands.
 
+Classify each role independently. One role's outcome never ends or excuses the other role's
+check.
+
 - **Exit 0 (`STATUS=active`, verified on the default branch):** the role is suspended for
-  Condition 12. Carry it into the CRITICAL guard and the authorization branches below.
-- **Any other exit** (`expired`, `malformed`, `unknown` after the one retry, or `unverified`
-  exit 6 for a line that this branch added or edited): the line waives nothing. Condition 12
+  Condition 12. Carry it into the Step A/B authorization branches below.
+- **Exit 1 with a printed `STATUS=absent` line:** the command found no live directive for
+  the role. For example, predicate 2 matched text inside an HTML comment. The role is not
+  suspended, and Condition 12 places no requirement on it. Its sign-off is required only if
+  the role is in `required_signoffs`, as usual. (An exit 1 **without** a printed
+  `STATUS=absent` line is a crash, not an answer. Treat it like exit 3–6 below.)
+- **Exit 3, 4, 5 or 6** (`expired`; `malformed`; `unknown` after the one retry; or
+  `unverified`, meaning this branch added or edited the line): the line waives nothing. Condition 12
   then requires that role's own sign-off. This applies **even when the role is not in
   `required_signoffs`**, because a security-relevant HIGH-tier step that carries an
   unhonoured suspension of that role must not pass without that review. Report the role's
@@ -335,8 +343,11 @@ other `unknown` is final as it stands.
   If that sign-off is present, the role passes Condition 12 without per-step authorization,
   because it was actually reviewed.
 
-Only roles that exited 0 continue to the CRITICAL guard and the Step A/B branches. If neither
-`security` nor `privacy` exited 0, Condition 12 ends after this step.
+Only roles that exited 0 continue to the Step A/B branches. If neither `security` nor
+`privacy` exited 0, Condition 12 ends after this step, once any COMPLIANCE FAIL above has
+been recorded. Any other exit code (2, or one not listed) is treated like exit 3–6. This step
+runs only on HIGH-tier steps (predicate 1). The CRITICAL guard below is independent of it:
+it applies whenever the validated tier is CRITICAL, whatever the verification outcome.
 
 **CRITICAL guard (R2.6 — evaluated FIRST, before the scope/override branches).** If
 validated tier == CRITICAL AND (`security` or `privacy` is suspended), no per-step
