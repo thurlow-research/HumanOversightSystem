@@ -82,3 +82,26 @@ Round 2 of the second review, at `2b1200d04`, raised three further findings
   glob discard. Recorded as the second §10 bullet.
 - `technical-design`, TD §3.3: the prior `first_seen`/`count` are kept only as a
   pair. Recorded as delta 3a.
+
+Round 3 came from the overseer's bounce of PR #2588 at `80b64c11e`. It raised
+three findings, which the worker verified. They were fixed on a fresh
+re-entry branch cut from main, with the three earlier commits cherry-picked:
+
+- `architect`, AD-3/AD-4 (agy, MEDIUM): the closure roots were limited to
+  `framework_consumer_files.txt`. The declared ship set is now defined once in
+  §4 (list, `scripts/oversight/` rsync, hard-coded installer copies, agents
+  with PROJECT stripped, generated files), and AD-3 and AD-4 both use it.
+- `architect`, AD-4 stage 3 (agy, LOW): `classify` is now one ordered function.
+  Extensionless tokens are kept only under `bin/`, otherwise they are pattern
+  drift. Stage 2(b) runs the whole function on the candidate. 11 cases are
+  pinned.
+- `architect`, AD-5/ESC-1 (codex, HIGH, CWE-284): option B left
+  `lib/github.py` and the rest of the executed closure unprotected. The
+  finding was accepted. The recommendation is now A', with the measured
+  PR-volume cost, and S2 gains a closure-protection test. ESC-1 stays a
+  human decision.
+- `technical-design`, TD §4.2 Edit 2 (agy, MEDIUM): the cron-prompt text now
+  checks `verdict=skipped-held` first, matching §4.1 and AD-2a. Recorded as
+  delta 4 with new NI-10 needles.
+- The missing reliability-reviewer sign-off (REVIEW_CHAIN) was run in the same
+  cycle.
