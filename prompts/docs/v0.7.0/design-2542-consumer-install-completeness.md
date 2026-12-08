@@ -154,3 +154,12 @@ the code scan default-deny: every code-dir segment or expansion-before-`/`
 occurrence must be consumed by a positive rule (literal path, root plus fully
 literal suffix incl. the `cd && pwd` wrapper, Python edge, protected
 allowlist entry), or it is pattern drift.
+
+Round 8 came from codex (HIGH, CWE-284: the closure extractor and test were
+unprotected), agy (P2b no-node gaps) and the code-reviewer (quote-closed
+expansion, heredoc comments, scale) at `a9c255578`. The `architect` stated a
+normative default-deny invariant (any doubt is drift), tightened P2b, and moved
+the tokenizer grammar, fixture catalogue and drift-count measurement into the
+S2 TD. It protected `tests/framework/install_refs/**` behind a protected
+isolated runner, folded into ESC-1. This was the architect's fifth round;
+a further AD-3..AD-5 defect escalates to the human.

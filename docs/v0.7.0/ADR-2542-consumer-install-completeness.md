@@ -57,32 +57,67 @@ Three layers, each independent of the layer before it:
   - **Ancestor-package nodes.** Every module edge to `scripts.a.b.c` also yields the path `<pkg>/__init__.py` for each ancestor package (`scripts/__init__.py`, `scripts/a/__init__.py`, `scripts/a/b/__init__.py`), **whether or not that file exists**. Python executes a parent package's `__init__.py` on import, and creating one turns a namespace package such as `scripts/oversight` into a regular package whose code runs. By-path loads do not import parent packages, so they yield no ancestor nodes.
   - **Path edges in Python:** `importlib.util.spec_from_file_location` and `runpy.run_path` path literals, and repo-relative `bootstrap/…`, `scripts/…` and `bin/…` string literals used as a script path, either joined to a root (`tools_root / "scripts/run_second_review.sh"`, `overseer_second_review.py:1502`) or passed to `subprocess`. A path built by joining literal segments to `Path(__file__)` (with `.parent` or `.parents[N]`), directly or through a module-level constant, resolves against the file's own location (round 5: `pr_readiness.py:161` loads `scripts/oversight/suspension_manager.py` this way). A by-path load or subprocess script argument that resolves to none of these forms is pattern drift.
   - **Path edges in shell:** a literal repo path, or a classified root followed by a fully literal suffix, as consumed by the default-deny scan below (P1, P2).
-  - **Default-deny occurrence scan (round 7; replaces round 6's variable-prefixed scan).** In every code root, a second scan finds every **occurrence** of a possible path reference. It has **no lookbehind**. Each occurrence must be consumed by a positive rule (P1-P5 below, tried in order, first match wins). **Anything left over is pattern drift.** So a form that no rule lists fails the test instead of dropping silently. The positive rules are the forms listed above and below, and they are now the only way to clear an occurrence.
+  - **Default-deny occurrence scan (round 7; restated as an invariant in round 8).** In every code root, a second scan finds every **occurrence** of a possible path reference, with **no lookbehind**.
+    - **Invariant (normative, round 8).** This is what binds. The rules below are its current instances, and the S2 TD's grammar must satisfy it.
+      1. Every occurrence is either consumed by a positive rule (P1-P4, tried in order, first match wins) or is **pattern drift**. Nothing else happens to an occurrence.
+      2. **Any doubt about consumption resolves to drift, never to "no node".** The following are always drift unless P4 clears them:
+         - an expansion inside a path segment (`boot$REST`);
+         - a `..` anywhere after a non-literal part;
+         - a glob or brace anywhere in the word;
+         - a result that leaves the repo;
+         - a word, or a region of text, that the tokenizer cannot parse, if it contains a trigger;
+         - a word that is not wholly the path.
+
+         A quote-closed expansion is not doubt. Quote removal is part of the word's value (see "Words"), so `"$SCRIPT_DIR"/x.sh` is handled exactly as `$SCRIPT_DIR/x.sh`. A tokenizer that cannot remove a word's quotes makes that word drift.
+      3. **"No node" is a narrow outcome.** It is reached in exactly four ways:
+         - a tracked directory (P1 or P2);
+         - a result equal to the repo root (P2);
+         - a fully literal result whose first segment is outside the code prefixes (P2);
+         - **P2b**, which applies only when **all** of these hold: the literal prefix after the root ends with a complete first segment followed by `/`; joined to the root, it stays inside the repo; its first segment is outside `bootstrap/`, `scripts/` and `bin/`; and no `..` appears anywhere after it.
+
+         Every other unconsumed case is drift.
     - **What counts as code.**
-      - **Shell roots** (`*.sh` and the extensionless `bin/` files): every line except a full-line comment (first non-blank character `#`). Heredoc bodies and trailing `# …` text on a code line are code, because no reliable split exists.
+      - **Shell roots** (`*.sh` and the extensionless `bin/` files): everything except full-line comments, meaning lines whose first non-blank character is `#` **and which are not inside a heredoc body or a multi-line quoted string** (round 8). Heredoc bodies, multi-line quoted bodies and trailing `# …` text on a code line are code. If the tokenizer cannot tell whether a line is inside a heredoc or a quoted string, the line is code.
       - **Python roots:** everything except comments (`tokenize` `COMMENT`) and docstrings (`ast` docstrings).
-      - Full-line shell comments, Python comments and docstrings are skipped: they yield no edge and no drift. Nothing in them runs, so they cannot hold an edge.
-      - The round-6 count included comment lines; the round-7 count below excludes them.
+      - Skipped text yields no edge and no drift. Nothing in it runs, so it cannot hold an edge.
     - **Code-directory names.** `D` is `bootstrap`, `scripts` and `bin`, plus the name of every tracked directory below them (`lib`, `gates`, `validators`, `automation`, `oversight`, `framework`, …). `D` is computed from the tracked-path set passed in, so a new directory joins it automatically.
     - **Occurrence triggers.**
       - **T1:** the text `<d>/` for any `d` in `D`, anywhere in a code token, including mid-token (`../bin/`, `tests/framework/scripts/`, or after an expansion).
-      - **T2 (shell):** every expansion directly followed by `/`. That covers `$NAME/`, `${…}/` with any parameter operator inside the braces, `$(…)/` and `` `…`/ ``. Command-substitution and backtick bodies are scanned recursively.
-      - **T3 (Python):** every `__file__` reference. Also every path join (`/` with a string operand, `joinpath`, `os.path.join`) that has a literal segment equal to a name in `D` or containing `<d>/`.
-    - **Tokens.** A shell occurrence belongs to its shell word, split as bash splits words, with `$(…)`, `${…}`, backtick and quoted parts kept inside the word. A Python occurrence in a string literal belongs to the whitespace-delimited word containing it. A word the tokenizer cannot parse is pattern drift. All occurrences in one word are consumed together by the rule that consumes the word.
+      - **T2 (shell):** every expansion followed by `/`, either directly or after closing quotes (`$NAME/`, `"$NAME"/`, `${…}/` with any operator, `"${…}"/`, `$(…)/`, `"$(…)"/`, `` `…`/ ``). Command-substitution and backtick bodies are scanned recursively.
+      - **T3 (Python):** every `__file__` reference, and every path join (`/` with a string operand, `joinpath`, `os.path.join`) that has a literal segment equal to a name in `D` or containing `<d>/`.
+    - **Words.**
+      - A shell occurrence belongs to its shell word, split as bash splits words. The word's **value** is the concatenation of its parts after quote removal, with expansions kept as expansions.
+      - A Python occurrence in a string literal belongs to the whitespace-delimited word that contains it.
+      - All occurrences in one word are consumed together by the rule that consumes the word.
+      - **Whole-word rule (round 8).** P1 and P2 consume a word only if the entire value is the path, optionally after `./`, or the word is `NAME=<path>` or `--opt=<path>` and its value part is the entire path. A word in which the path is only part of the value (`x/bin/y`, `pre-scripts/x.sh`, `$A$B/x`) is drift.
+      - The exact grammar (word splitting, quote removal, heredoc and multi-line string tracking, assignment forms) is an **S2 TD requirement**. The ADR binds the invariant and the outcomes.
     - **Positive rules.**
-      - **P1, literal repo path.** The word is fully literal: no expansion, backtick, glob character (`*`, `?`, `[`), brace or placeholder (`<`). It starts at `bootstrap/`, `scripts/` or `bin/` (optionally `./`) after a word boundary, not after `/`, `.` or a word character. After stage-2 normalisation, a word that `classify` keeps becomes a node. A word that is a tracked directory is consumed with no node. **A glob or brace word in code is not consumed** (round 7). AD-4's glob and template discard applies to prose only.
+      - **P1, literal repo path.** The value is fully literal: no expansion, backtick, glob character (`*`, `?`, `[`), brace or placeholder (`<`). It is wholly a path starting with `bootstrap/`, `scripts/` or `bin/`. After stage-2 normalisation, a value that `classify` keeps becomes a node, and a tracked directory is consumed with no node. A glob or brace word is drift in code. AD-4's glob and template discard applies to prose only.
       - **P2, classified root plus a fully literal suffix.**
-        - **Root forms:** a classified root (see "Classified roots" below), written `$NAME` or `${NAME}` with no parameter operator, an inline `$(dirname "${BASH_SOURCE[0]}")`, or `$(dirname "$0")` outside a sourced library. Also accepted is the wrapper `$(cd "<root><literal suffix>" && pwd)`, with optional `-P` or `-L` and optional `2>/dev/null`. The wrapper normalises to `<root><literal suffix>` (`bin/hos-cron:408`: `"$(cd "$_HOS_CRON_DIR" && pwd -P)/lib/pymod_runner.py"` yields `bin/lib/pymod_runner.py`).
-        - **Fully literal suffix:** the rest of the word after the root, with no expansion, backtick, glob, brace or placeholder anywhere in it. Join the root's repo-relative directory to the whole suffix, then normalise `.` and `..` lexically with `posixpath.normpath`, without following symlinks. Never truncate the suffix before normalising.
+        - **Root forms:** a classified root (see "Classified roots" below), written `$NAME` or `${NAME}` with no parameter operator, quoted or not; an inline `$(dirname "${BASH_SOURCE[0]}")`; or `$(dirname "$0")` outside a sourced library. Also accepted is the wrapper `$(cd "<root><literal suffix>" && pwd)`, with optional `-P` or `-L` and optional `2>/dev/null`. The wrapper normalises to `<root><literal suffix>` (`bin/hos-cron:408`: `"$(cd "$_HOS_CRON_DIR" && pwd -P)/lib/pymod_runner.py"` yields `bin/lib/pymod_runner.py`).
+        - **Fully literal suffix:** the rest of the value after the root, with no expansion, backtick, glob, brace or placeholder anywhere in it. Join the root's repo-relative directory to the whole suffix, then normalise `.` and `..` lexically with `posixpath.normpath`, without following symlinks. Never truncate the suffix before normalising.
         - **Outcome:**
           - A result that leaves the repo is drift.
           - A result equal to the repo root is consumed with no node.
           - A result under `bootstrap/`, `scripts/` or `bin/` becomes a node if `classify` keeps it, is consumed with no node if it is a tracked directory, and is drift otherwise.
           - A result whose first segment is a literal outside those three prefixes (`.claude/agents/…`, `.claudetmp/…`, `contract/…`) is consumed with no node.
-        - **Non-literal suffix (P2b).** The word is consumed with no node only if two conditions hold. First, the literal part of the suffix before its first expansion normalises (joined to the root) to a path whose first segment is a literal outside the three code prefixes. Second, no `..` segment appears anywhere after that point. Otherwise it is drift.
-          - `$REPO_ROOT/.claudetmp/$ID/x` is consumed.
-          - These are drift: `$_HOS_CRON_DIR/../$SCRIPT` (its literal part normalises to the repo root, not outside it), `$_HOS_CRON_DIR/hos-cron$SUFFIX` (its literal part is inside `bin/`), `$REPO_ROOT/.claudetmp/$ID/../../bin/x` (a `..` follows) and `$REPO_ROOT/bootstrap/${ROLE}-cron-prompt.md`.
-          - A runtime value that itself contains `..` is outside what a static check can see.
+        - **Non-literal suffix (P2b, tightened round 8).** The word is consumed with no node only if **all** of the following hold. Otherwise it is drift.
+          - The suffix's literal prefix, the text before its first expansion, glob or brace, ends with `/`. So it contains at least one complete segment.
+          - The first segment of that prefix is literal and not `.` or `..`.
+          - Joined to the root and normalised, the prefix stays inside the repo, and its first segment is outside `bootstrap/`, `scripts/` and `bin/`.
+          - No `..` segment appears anywhere after the prefix.
+          - There is no glob or brace anywhere in the word.
+
+          `$REPO_ROOT/.claudetmp/$ID/x` is consumed. These are drift:
+          - `$_HOS_CRON_DIR/../$SCRIPT` (normalises to the repo root, not outside it);
+          - `$_HOS_CRON_DIR/../../$SCRIPT` (leaves the repo);
+          - `$_HOS_CRON_DIR/hos-cron$SUFFIX` (inside `bin/`);
+          - `$REPO_ROOT/boot$REST/x.sh` (no complete first segment);
+          - `$REPO_ROOT/{scripts,bin}/x.sh` (brace);
+          - `$REPO_ROOT/.claudetmp/$ID/../../bin/x` (a `..` follows);
+          - `$REPO_ROOT/bootstrap/${ROLE}-cron-prompt.md`.
+
+          A runtime value that itself contains `..` is outside what a static check can see.
       - **P3, resolved Python edge.** A Python occurrence is consumed if it is part of an edge resolved by the module or Python path-edge rules above. That includes a join of literal segments to a `Path(__file__)`-anchored expression or to a module-level constant assigned from one. A bare use of such a constant, not in a join (as in `sys.path.insert(0, str(ROOT))`), is consumed with no node. Every other `__file__` reference or T3 join is drift.
       - **P4, protected allowlist entry.** An occurrence entry or a variable entry (below) clears it.
     - **Classified roots** (shell; amended round 7):
@@ -99,7 +134,14 @@ Three layers, each independent of the layer before it:
 
     The test fails any entry whose text, or whose name, no longer appears in the file. Because the allowlist is protected, silencing drift needs human approval, as it does for a missing node.
 
-    **Measured scale (round 7, at `6cf8c12a0`).** Shipped shell roots contain **214** distinct file-and-variable pairs whose name is not `SCRIPT_DIR`, `_HOS_CRON_DIR` or `REPO_ROOT`. This is an estimate: it approximates shipped shell roots as `bin/`, `bootstrap/`, `scripts/oversight/` and `scripts/*.sh`, counts only `$NAME/` and `${NAME…}/` occurrences, and excludes full-line comments. `$(…)/`, backtick and Python triggers are not counted. Derived roots will resolve some of these pairs, and the rest need a variable entry. The S2 test's drift report is authoritative, and the S2 TD records its count. The estimate can be reproduced from the repo root with:
+    **Measured scale (round 7, at `6cf8c12a0`).** Shipped shell roots contain **214** distinct file-and-variable pairs whose name is not `SCRIPT_DIR`, `_HOS_CRON_DIR` or `REPO_ROOT`. This is an estimate: it approximates shipped shell roots as `bin/`, `bootstrap/`, `scripts/oversight/` and `scripts/*.sh`, counts only `$NAME/` and `${NAME…}/` occurrences, and excludes full-line comments. `$(…)/`, backtick and Python triggers are not counted. Derived roots will resolve some of these pairs, and the rest need a variable entry. T1 and T3 occurrences are not measured here. The code-reviewer's rough count at `a9c255578` is about 487 candidate lines.
+
+**S2 TD requirements (round 8).** The S2 TD must specify three things:
+- the exact tokenizer grammar;
+- the fixture catalogue, which must include every fixture this ADR lists as a minimum;
+- a measurement of drift occurrences from T1, T2 and T3 across the real declared ship set, and the resulting count of allowlist entries, split into occurrence entries and variable entries.
+
+The S2 PR must report that measured count **before the human approves S2**, because it is the size of the protected allowlist the human is asked to accept. The estimate above can be reproduced from the repo root with:
 
     ```
     git ls-files bin bootstrap scripts/oversight 'scripts/*.sh' | grep -E '(\.sh$|^bin/[^.]+$)' | xargs grep -HvE '^\s*#' | grep -oE '^[^:]+:|\$\{[A-Za-z_][^}]*\}/|\$[A-Za-z_][A-Za-z0-9_]*/' | awk '/:$/{f=$0;next}{print f $0}' | sed -E 's/\$\{?([A-Za-z_][A-Za-z0-9_]*).*/\1/' | grep -vE ':(SCRIPT_DIR|_HOS_CRON_DIR|REPO_ROOT)$' | sort -u | wc -l
@@ -158,6 +200,18 @@ Round 7 (default-deny). Every round-5 and round-6 shell fixture assigns the root
   - A trailing comment on a code line, `cmd # $FOO/bin/x` (code, not prose).
   - In Python: `f"{root}/scripts/x.py"`, and `base / "lib" / "x.py"` where `base` is a function parameter.
   - A shell word the tokenizer cannot parse.
+
+Round 8 adds the following fixtures. Every fixture listed in this section is the **minimum** set. The full catalogue is an S2 TD requirement.
+- **Edges:**
+  - `"$SCRIPT_DIR"/x.sh` and `"${SCRIPT_DIR}"/x.sh` (quote-closed; edge, the same as unquoted).
+  - `CMD=scripts/x.sh` and `--file=bin/x` (whole-word value; edges).
+- **Consumed with no node:** text with no trigger in a region the tokenizer cannot parse (ignored).
+- **Pattern drift:**
+  - `"$REPO_ROOT"/requirements*.txt` (glob; the form at `scripts/oversight/ensure_venv.sh:124`).
+  - `$_HOS_CRON_DIR/../../$SCRIPT`, `$REPO_ROOT/boot$REST/x.sh` and `$REPO_ROOT/{scripts,bin}/x.sh`.
+  - `x/bin/y` and `pre-scripts/x.sh` (not a whole-word path).
+  - A line `# $FOO/bin/x` inside a heredoc body, and the same line inside a multi-line quoted string (code, not a comment).
+  - A trigger inside a region the tokenizer cannot parse.
 - **Two tiers, both in one module (A3):**
   - **Fast (inner loop, not `slow`).** Reads the source agent text with the PROJECT region stripped (using `regions.py`), plus the cron prompts. Resolves each reference against the declared ship set (§4, AD-3). It does not run an install and takes under 2 s.
   - **Authoritative (`@pytest.mark.slow`).** Satisfies REQ-2.1 exactly. It runs a scratch `--local` install from a module-scoped fixture, then extracts from the files as installed. It runs in the release step, and S4 runs it inside the #2137 smoke for all three scenarios. Install-driven tests are `slow` by convention (`test_pack_install.py`, `test_install_registry_data.py`). One scratch install takes about 5 s, but the inner loop must stay fast.
@@ -200,6 +254,15 @@ Adding `github.py` costs no extra human-gated merges in this window, because eve
 - **C** stays rejected. Manifest drift detection runs only at the next upgrade and does not block a merge.
 
 **Closure test (required under A' or B').** It sits in S2 and reuses the AD-3 edge extractor in `_install_refs.py`. Roots are the privileged entry points: `scripts/automation/{pr_review_cli,merge_authority_cli,overseer_merge_cli}.py`, `scripts/automation/lib/{overseer_second_review,merge_authority,approval_merge,merge_config}.py`, `bin/lib/osr_phase.py`, and the `bootstrap/` wrappers that call them. Under A' the roots also include every `scripts/automation/**/*.py`. Edges are the AD-3 edge set, unchanged and with no additions (round 4: the path edges this paragraph used to add are now part of that set). Every node must match `protected_surfaces.txt`, using the matcher in `require_human_approval.py`. That includes every ancestor-package `__init__.py` path, **whether or not the file exists**: the matcher is applied to the path string, which is what a PR creating the file would change. That applies equally to a package-target `__init__.py` path (round 5). The test fails and names the importing file and the unprotected node. A load it cannot resolve is pattern drift. The closure test honours the allowlist's `dynamic:` entries: their `expands-to:` paths become nodes that must be protected. It never honours the allowlist's hos-only node entries, which exempt a node from shipping and not from protection. Mutation pins: removing the `github.py` coverage from a copy of `protected_surfaces.txt` fails the test; removing the `scripts/oversight/__init__.py` entry from a copy fails it; and adding `import scripts.automation.lib.triage` to a copy of a root fails it under B'. The S2 TD records the closure the test computes. This ADR's list is a measurement and does not bind the TD. Third-party and stdlib modules are outside the boundary.
+
+**The closure check's own integrity (round 8, codex HIGH, CWE-284).** The closure test is only as strong as the extractor and the test code. If both were editable by an overseer-approved PR, one PR could weaken the extractor and add an unprotected privileged dependency together, and pass. **Ruling: protect them. Running from a trusted base revision alone is rejected.** A base-revision run stops the one-PR attack. It does not stop the two-PR attack: PR 1 weakens only the extractor and passes, because the base copy is honest; once PR 1 merges, the weakened copy *is* the base, and PR 2 adds the dependency. Only a human gate on the check's own code closes both. That is the same rule this section applies to the privileged modules.
+- **One protected directory.** S2 places the shared extractor, the AD-3 and AD-5 closure tests and all their fixtures under one directory, `tests/framework/install_refs/`. Every reference in this ADR to `tests/framework/_install_refs.py` means the extractor module in that directory. S2 adds `tests/framework/install_refs/**` to `protected_surfaces.txt` and regenerates CODEOWNERS. A glob, not a file list, so a new file created there is protected too. The directory is not shipped. Under F16 the entry also reaches consumers, where it matches nothing.
+- **Isolated from test configuration.** A PR could still deselect a protected test through unprotected configuration: `pyproject.toml`'s `[tool.pytest.ini_options]` `addopts`, `tests/conftest.py`, or a new `pytest.ini`, which pytest prefers over `pyproject.toml`. So the closure check runs through a protected runner under `scripts/framework/`. The runner invokes pytest with an explicit config file inside the protected directory (`-c`), with `--noconftest`, on the protected test paths. It fails if the run collects fewer tests than the protected directory declares. The PR-required path must invoke this runner: `scripts/framework/run_tests_inner_loop.sh` or a required workflow job. Both are already protected.
+- **Mutation tests (S2).**
+  - (a) Remove the T2 rule from a copy of the extractor, and add `import scripts.automation.lib.triage` to a copy of a root. Assert that the weakened extractor no longer reports the dependency, **and** that `require_human_approval.py`'s matcher flags the changed extractor path. So the PR that hides the dependency still needs human approval.
+  - (b) Add a hostile `pytest.ini` and a hostile `tests/conftest.py` that deselect or skip the closure tests. Assert that the protected runner still runs them and still fails on a seeded unprotected dependency.
+  - (c) Assert that a new file created under `tests/framework/install_refs/` matches `protected_surfaces.txt`.
+- **Cost:** PRs that touch the extractor or the closure tests need human approval. That is intended, and it matches the allowlist. These files change rarely once S2 lands. The `protected_surfaces.txt` change is part of ESC-1's decision, so it is presented to the human with A' or B'. Whichever option the human picks, this protection comes with it, because neither option's closure test means anything without it.
 
 **Residual under either option.** The overseer also runs other unprotected repo code while it holds its token, for example the validators under `scripts/oversight/validators/` (only `schema.py` is protected). That is wider than ESC-1. A credential-scoped fix (the runner and the validators run without the merge credential unless they are protected) is the right shape for it. Condition: the worker files a follow-up issue for it before S2 merges and links it from the S2 PR.
 
@@ -306,3 +369,34 @@ The S1 TD record is `docs/v0.7.0/TD-2542-S1-osr-not-installed.md`, not `TD-2542-
     - Removing the name-based default for unassigned roots turns resolutions into drift and removes no node.
     - No approval or authorization semantics change, and the only clearance path is still the protected allowlist.
   - **Startup-gap / affected sign-offs:** as in rounds 3 to 6. Nothing is built against AD-3, AD-4 or AD-5. TD-2542-S1 (including delta 5) and the local S1 code do not use them, so their sign-offs stand. ESC-1 is unaffected. The round-6 architecture approval of §4 and §5 is superseded by this round's approval.
+- **2026-12-08 (round 8, review at `a9c255578`; codex HIGH CWE-284, agy MEDIUM, code-reviewer MUST_FIX, SHOULD_FIX and NITs): AD-3 invariant, P2b tightened, closure-check integrity.** The architect verified each finding against the ADR and the tree.
+  - **Defects:**
+    - **Unprotected check (codex).** The AD-5 closure check's own code, meaning the extractor, the tests and their fixtures, was unprotected. So was the pytest configuration that can deselect it: `pyproject.toml` `addopts`, `tests/conftest.py`, and a possible new `pytest.ini`.
+    - **P2b too loose (agy).** P2b consumed `$_HOS_CRON_DIR/../../$SCRIPT` (its first segment normalised to `..`, which counted as "outside"), `$REPO_ROOT/boot$REST/x.sh` (a partial segment) and `$REPO_ROOT/{scripts,bin}/x.sh` (a brace) with no node.
+    - **Whole-word matching (agy).** P1 and P2 did not require the path to be the whole word.
+    - **Quote-closed expansions (code-reviewer).** T2 missed them (`scripts/oversight/ensure_venv.sh:124`).
+    - **Comment skip (code-reviewer).** The full-line-comment skip contradicted "heredoc bodies are code".
+    - **Unmeasured scale (code-reviewer).** T1 and T3 drift was not measured.
+    - **NITs (code-reviewer).** "P1-P5" should read P1-P4, and the unparseable-word rule was not scoped to words that contain a trigger.
+  - **Root cause:** rounds 5 to 7 put a shell-tokenizer grammar in the ADR, and each review found the next case it missed.
+  - **Change:**
+    - **Normative invariant.** §4 now states the invariant that binds: default-deny, and any doubt resolves to drift, never to "no node". "No node" has four enumerated routes, and P2b requires a complete literal first segment that stays inside the repo, lies outside the code prefixes, has no `..` after it, and has no glob or brace anywhere in the word.
+    - **Concrete fixes.** Quote removal is part of the word value, and T2 covers quote-closed expansions. P1 and P2 require a whole-word path. The comment skip does not apply inside heredoc or multi-line quoted bodies, and an undecidable line is code. The parse-failure rule is scoped to text that contains a trigger.
+    - **Moved to the S2 TD as requirements:** the exact grammar, the fixture catalogue (the listed fixtures are the minimum) and the T1/T2/T3 allowlist measurement. The S2 PR must report the measured count before the human approves S2.
+    - **Closure-check integrity (§6).** The extractor, the closure tests and the fixtures are moved under a protected `tests/framework/install_refs/**`. They run through a protected runner that ignores unprotected pytest configuration and checks a minimum test count. Three mutation tests are added.
+  - **Rejected:**
+    - Running the check from a trusted base revision alone. It fails the two-PR attack, where the first PR weakens the extractor and the second exploits it.
+    - Protecting `pyproject.toml` and `tests/conftest.py`. That would gate every dependency bump on a human, and isolating the runner from them gives the same result.
+    - Treating quote-closed expansions as drift. Quote removal is exact, and drift would turn about 16 resolvable edges into allowlist entries, losing their nodes.
+    - Specifying more grammar in the ADR.
+  - **Effect:**
+    - Tightening P2b turns no-node consumptions into drift.
+    - T2's wider reach and the quote-removal rule add occurrences and nodes.
+    - The heredoc rule moves lines from skipped to scanned.
+    - The whole-word rule turns partial matches into drift.
+    - §6 adds protection and a runner whose only effect is to make the check harder to disable.
+
+    Nothing is removed. No approval or authorization semantics loosen: one protected glob is added, and it raises the human gate.
+  - **Product-boundary checkpoint:** the new protected glob adds a human-approval burden in both the HOS repo and consumers (F16). It is therefore part of ESC-1's decision, which the human is already asked. The human sees it alongside A' and B'.
+  - **Startup-gap / affected sign-offs:** as in rounds 3 to 7. Nothing is built against AD-3, AD-4 or AD-5. TD-2542-S1 (including delta 5) and the local S1 code do not use them, so their sign-offs stand. ESC-1 has not been answered, so no human decision is superseded. Its scope now includes the protected glob. The round-7 architecture approval of §4 to §6 is superseded by this round's approval.
+  - **Loop cap:** this is the architect's fifth round on this branch, the cap. If a further review finds a defect in AD-3, AD-4 or AD-5, the architect will not open a sixth round. It escalates to the human with the round history instead. The invariant is the intended exit, because new tokenizer cases now belong to the S2 TD's grammar under that invariant, not to the ADR.
