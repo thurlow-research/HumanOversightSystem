@@ -105,3 +105,15 @@ re-entry branch cut from main, with the three earlier commits cherry-picked:
   delta 4 with new NI-10 needles.
 - The missing reliability-reviewer sign-off (REVIEW_CHAIN) was run in the same
   cycle.
+
+Round 4 came from the full-range second review at `97e4867d7`. agy returned
+three new findings and codex approved. The worker verified all three, and the
+architect fixed them:
+
+- AD-5 (HIGH): the closure now includes each parent package's `__init__.py`
+  path, whether or not the file exists (`scripts/oversight/__init__.py` and
+  `scripts/oversight/lib/__init__.py` do not), so a PR cannot inject one.
+- AD-3 (MEDIUM): the exhaustive partition has a fourth bucket for
+  installer-generated templates (the two cron prompts).
+- AD-3/AD-5 (LOW): one shared edge set, which now includes Python
+  subprocess and by-path script edges.
