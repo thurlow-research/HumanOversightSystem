@@ -5082,3 +5082,56 @@ def test_d2_closing_chain_with_ampersand_keeps_branch_naming_open_issue(repo, ca
     # the pin is #81 alone: once it is closed the branch is reaped
     out = _d2_lines(repo, capsys, {80: "closed", 79: "closed", 81: "closed"})
     assert any(ln.startswith("WOULD-REAP branch=worker-80-x reason=issue-closed") for ln in out)
+
+
+# --- #2556 round 6 unit-test mutants: the repo slug reaches the closing matcher ---
+
+
+def test_d2_same_repo_qualified_closing_ref_keeps_branch_other_repo_does_not(repo, capsys):
+    _msg_branch(repo, "worker-80-x", "S1 work\n\nCloses o/r#81")
+    out = _d2_lines(repo, capsys, {80: "closed", 81: "open"})
+    assert any("KEEP branch=worker-80-x reason=issue-closed-batch-open" in ln for ln in out)
+    _msg_branch(repo, "worker-82-x", "S1 work\n\nCloses other/repo#81")
+    out = _d2_lines(repo, capsys, {82: "closed", 81: "open"})
+    assert any(ln.startswith("WOULD-REAP branch=worker-82-x reason=issue-closed") for ln in out)
+
+
+def _prune_qualified(repo, **kw):
+    _msg_branch(repo, "worker-80-x", "S1 work\n\nCloses o/r#81")
+    return readopt.prune_attempts(
+        repo,
+        80,
+        issue_closed=True,
+        issue_state=closed,
+        issue_states=lambda needed: {81: "open"},
+        **kw,
+    )
+
+
+def test_prune_closed_passes_repo_slug_to_closing_matcher(repo):
+    assert _prune_qualified(repo, slug=("o", "r")) == []
+    assert "worker-80-x" in branches(repo)
+
+
+def test_prune_closed_resolves_missing_slug_from_origin(repo, monkeypatch):
+    monkeypatch.setattr(readopt, "_slug_from_origin", lambda git: ("o", "r"))
+    assert _prune_qualified(repo) == []
+
+
+def test_prune_closed_explicit_slug_wins_over_origin(repo, monkeypatch):
+    monkeypatch.setattr(readopt, "_slug_from_origin", lambda git: ("x", "y"))
+    assert _prune_qualified(repo, slug=("o", "r")) == []
+
+
+def test_prune_closed_default_lookup_gets_resolved_slug(repo, monkeypatch):
+    seen = []
+    monkeypatch.setattr(readopt, "_slug_from_origin", lambda git: ("o", "r"))
+
+    def spy(slug):
+        seen.append(slug)
+        return lambda needed: {81: "open"}
+
+    monkeypatch.setattr(readopt, "_github_issue_states", spy)
+    _msg_branch(repo, "worker-80-x", "S1 work\n\nCloses #81")
+    assert readopt.prune_attempts(repo, 80, issue_closed=True, issue_state=closed) == []
+    assert seen == [("o", "r")]
