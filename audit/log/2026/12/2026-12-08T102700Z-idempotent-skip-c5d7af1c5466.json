@@ -1,0 +1,1 @@
+{"decision":"HUMAN_REQUIRED","event":"idempotent-skip","head_sha":"21b4a1b3521ee834c8596e346a6d9758e1ee3368","pr":2587,"reason":"head unchanged since verdict review 6238311794; human-proxy bounced to worker (needs-ai, design docs must ship in a separate PR per #2119 ruling); awaiting worker rebuild, no new information for overseer","timestamp":"2026-12-08T10:27:00Z"}
