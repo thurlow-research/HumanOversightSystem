@@ -91,7 +91,7 @@ Also append a `{"event":"step-head","step":N,"head_sha":"{HEAD_SHA}","timestamp"
 Check the sign-off register against the step manifest's `required_signoffs` list.
 
 **Before checking sign-offs, check for gate suspension:**
-Read `contract/gate-suspension.md` if it exists. For each required role in `required_signoffs`, check if the role name appears as `SUSPENDED: {role}` in that file, then confirm it with `python3 scripts/oversight/suspension_manager.py --suspension-status {role}`: the role counts as suspended **only if that command exits 0** (`STATUS=active`). A line can be present yet `expired` (its `expires:` date has passed, or its `until-closed:` issue landed), `malformed`, or `unknown` (the issue state could not be read) — all of these mean **not suspended** (fail closed). If suspended:
+Read `contract/gate-suspension.md` if it exists. For each required role in `required_signoffs`, check if the role name appears as `SUSPENDED: {role}` in that file, then confirm it with `python3 scripts/oversight/suspension_manager.py --verified-suspension-status {role}`: the role counts as suspended **only if that command exits 0** (`STATUS=active`). The command honours a `SUSPENDED:` line only when the same line is on origin's default branch, verified with `git ls-remote` against the local `origin/<default>` ref (#2393). A line can be present yet `expired` (its `expires:` date has passed, or its `until-closed:` issue landed), `malformed`, `unknown` (the issue state or the default branch could not be read), or `unverified` (exit 6: the line was added or edited on this branch, so a branch cannot waive its own sign-off). All of these mean **not suspended** (fail closed). Report an `unverified` role in your evaluation output with its `DETAIL=` line, so the human sees that the branch tried to suspend it. For `unknown` caused by a stale local `origin/<default>`, the `DETAIL=` line says to run `git fetch origin` and re-run: do that once, then treat a second `unknown` as not suspended. Any other `unknown` (origin unreachable, file unreadable) is not suspended as is. Do not use plain `--suspension-status` here: it reads only the working tree. If suspended:
 - Record the role as **WAIVED (suspended)** — not a compliance fail
 - Note it in your evaluation output: "Role {role} suspended per contract/gate-suspension.md — authorized by {name}"
 - Do NOT count suspended roles against compliance
@@ -287,7 +287,14 @@ step's `id:` field) and reuse the register-header `BASE_SHA`/`HEAD_SHA`.
 
 1. Validated tier is **exactly HIGH** (not CRITICAL — see the CRITICAL guard below, which
    wins) — and not LOW/MEDIUM (those are unchanged, AC6).
-2. `security` OR `privacy` appears as `SUSPENDED: {role}` in `contract/gate-suspension.md`.
+2. `security` OR `privacy` appears as `SUSPENDED: {role}` in `contract/gate-suspension.md`
+   **and** `python3 scripts/oversight/suspension_manager.py --verified-suspension-status {role}`
+   exits 0 for that role. Run this command here for `security` and `privacy` yourself: do not
+   rely on the gate-suspension check above, which runs only for roles in `required_signoffs`.
+   Any other exit (including `unverified`, exit 6, or a second `unknown`) means that role is not
+   suspended, and its sign-off is required as normal. Evaluate each role separately: this
+   predicate holds if **either** role exits 0. Only when neither `security` nor `privacy`
+   exits 0 does Condition 12 not apply.
 3. The step touches a **security-relevant surface**. Determine this from the tier-floor
    classifier evidence:
    ```bash
