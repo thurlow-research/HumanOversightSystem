@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | **Generated file** | `docs/v0.7.0/REQUIREMENTS-2542-consumer-install-completeness.md`, `docs/v0.7.0/ADR-2542-consumer-install-completeness.md`, `docs/v0.7.0/TD-2542-S1-osr-not-installed.md` |
-| **Description** | Design records for #2542 (consumer install completeness), split verbatim out of PR #2587 into their own docs PR under the standing v0.7.0 ruling on #2119 (design docs go in their own PR ahead of the code) |
+| **Description** | Design records for #2542 (consumer install completeness), split out of PR #2587 (then amended for second-review findings) into their own docs PR under the standing v0.7.0 ruling on #2119 (design docs go in their own PR ahead of the code) |
 | **Date** | 2026-12-08 |
 | **Model** | claude-opus-5-5 |
-| **Risk level** | HIGH (diff_size tier floor: 424 changed lines > 400; no code changes) |
+| **Risk level** | HIGH (diff_size tier floor: over 400 changed lines; no code changes) |
 | **Human review status** | ⬜ Pending; ADR ESC-1 (whether to protect `scripts/automation/**` on consumers) needs a human ruling before S2 merges |
 
 ---
@@ -45,3 +45,29 @@ git checkout worker-2542-install-completeness-261208080501-1512213 -- \
 The S1 code (`bin/hos-cron`, `overseer.md`, `overseer-cron-prompt.md`,
 `cycle_log.py`, `docs/CRON-SETUP.md`, the tests and `prompts/bin/hos-cron.v2542.md`)
 will be rebuilt in a separate PR after this one merges.
+
+## Second-review amendments (same PR, second commit)
+
+The HIGH-tier cross-vendor second review of the copied docs (codex approved; agy
+request_changes) found five spec defects. The worker verified each against the
+text. The three docs are therefore no longer identical to `21b4a1b35`. Two agents
+amended them, each editing only its own file:
+
+- `architect`, ADR-2542 §5 AD-4: the extractor regex ended on `[A-Za-z0-9_]`,
+  so its discard rule for directory, glob and template tokens could never fire.
+  Brief (summarised): amend AD-4 so the discard is reachable; pick one approach
+  and state it precisely; record it as a dated amendment. Outcome: capture the
+  whole token, normalise it, then classify it (discard, keep or pattern drift).
+  The new §10 "Amendments" records this and the rejected lookahead option.
+- `technical-design`, TD-2542-S1: four findings.
+  - §4.1/§4.2 were not synced with §10 delta 2 (the `head=-` carve-outs).
+  - §2 `<GEN>` did not reject a bare `event` token.
+  - §2 step 3 did not chain `cd` with `&&`.
+  - §3.3's `count` regex admitted octal leading zeros.
+
+  Brief (summarised): fix each in the normative sections and tests, recorded as
+  §10 "Post-approval delta 3". A follow-up brief corrected delta 3's
+  affected-sign-offs sentence. The S1 code at `21b4a1b35` predates delta 3, so
+  the re-adopted S1 code PR must bring the code into line with it.
+
+The architect then re-reviewed the amended TD.
