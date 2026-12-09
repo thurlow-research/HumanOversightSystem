@@ -243,7 +243,7 @@ def ov(cron):
 def _warn(missing: str, n: int = 1) -> str:
     return (
         f"WARN: osr phase NOT INSTALLED {EM} missing {missing}; "
-        f"{n} actionable PR(s) will be routed to a human"
+        f"{n} actionable PR(s) have no second review this cycle"
     )
 
 
@@ -259,6 +259,7 @@ class TestNotInstalled:
         r = ov.cycle()
         assert r.returncode == 0, r.stdout + r.stderr
         assert _warn(missing) in r.stderr
+        assert "routed to a human" not in r.stderr
         assert "osr phase skipped" not in r.stderr
         assert ov.block() == [
             "[hos-cron overseer second review (#2357)]",

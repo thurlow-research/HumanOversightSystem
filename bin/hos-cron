@@ -2717,7 +2717,7 @@ _osr_not_installed() {
     _prs="${_prs:+$_prs,}$_tok"
     _n=$(( _n + 1 ))
   done
-  echo "$LOG_PREFIX WARN: osr phase NOT INSTALLED — missing ${_missing}; ${_n} actionable PR(s) will be routed to a human" >&2
+  echo "$LOG_PREFIX WARN: osr phase NOT INSTALLED — missing ${_missing}; ${_n} actionable PR(s) have no second review this cycle" >&2
   _audit cycle-osr-not-installed "role=$ROLE" "project=$PROJECT" "cycle_id=$HOS_CYCLE_ID" "missing=$_missing" "prs=$_prs"
   _dir="$_HOS_DIR/osr-not-installed"
   _file="$_dir/$_project_safe"

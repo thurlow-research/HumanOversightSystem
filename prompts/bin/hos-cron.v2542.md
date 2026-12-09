@@ -57,8 +57,8 @@ Did not edit `.claude/agents/**` (the worker session authored overseer.md step 4
   `cycle-branch-reap-not-installed` carries `project` and `cycle_id`; `site` stays singular because
   the TD fixes the name, and its comma-list value is documented in cycle_log.py and hos-cron;
   CRON-SETUP troubleshooting rows for the reap and audit WARNs, plus the fallback WARN.
-- Kept per TD: the not-installed WARN text still ends "will be routed to a human" (TD §3.2 step 2
-  names the exact text); this conflicts with the carried ops item and is reported for the TD owner.
+- After overseer bounce ad86f71eb6d0-F1, TD delta 8 changed the not-installed WARN to end "have no
+  second review this cycle" (the launcher routes nothing); the code, test and CRON-SETUP row follow it.
 - Tests: NI-07 pair rule (08/09/007/unknown), NI-10/10b static and captured-stdin needles with
   absence checks and ordering, NI-11 `head=-`, NI-13/14/15, AF-03 both rejection forms against both
   writers, AF-07/08 timeout, and the cleared-event, fallback-signal and reap-field assertions.
