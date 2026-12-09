@@ -14,6 +14,8 @@ Enforced by `scripts/oversight/gates/bash_check.sh` and the `shellcheck` CI work
 | Linux (CI / prod) | Bash | 5.x (Ubuntu 22.04+) |
 | GitHub Actions | Bash | 5.x |
 
+The macOS rows are a portability target for scripts, not a supported platform for running HOS. HOS is supported on Linux only ([#2431](https://github.com/thurlow-research/HumanOversightSystem/issues/2431)).
+
 **Rule:** every framework `.sh` file must run correctly on Bash 3.2 and later.
 
 ---

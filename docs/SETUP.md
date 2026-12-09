@@ -12,6 +12,7 @@ For the agent roles and pipeline structure, see `docs/AGENTS.md`.
 ## Prerequisites
 
 ### Required
+- **Supported platform: Linux.** HOS is supported on Linux only. macOS is not currently supported: known blockers are tracked in [#2431](https://github.com/thurlow-research/HumanOversightSystem/issues/2431) (BSD `RE_DUP_MAX` regex bound, symlinked `/var` record path). Windows is not supported.
 - **Claude Code** CLI or desktop app (authenticated)
 - A project **git repository** — the framework is applied to a repo root
 - **Python 3.10+**, **git**, **gh** (GitHub CLI) — installed by the machine bootstrap below

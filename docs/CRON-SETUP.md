@@ -1,8 +1,9 @@
 # Autonomous Cron Setup — Worker & Overseer
 
 How to run the HOS worker and overseer as unattended cron agents on the user's
-Claude subscription. Works on **macOS** (development) and **Ubuntu/Linux** (unattended
-ops). Platform differences are called out inline.
+Claude subscription.
+
+**Supported platform: Linux.** HOS is supported on Linux only. macOS is not currently supported: known blockers are tracked in [#2431](https://github.com/thurlow-research/HumanOversightSystem/issues/2431) (BSD `RE_DUP_MAX` regex bound, symlinked `/var` record path). Windows is not supported.
 
 The launcher is `bin/hos-cron`. One wrapper drives every role and project; it
 pins its own environment, so the crontab lines stay minimal.
@@ -27,7 +28,7 @@ command -v claude    # e.g. ~/.local/bin/claude
 **`timeout` binary (per-fire wall-clock cap):**
 
 - **Ubuntu/Linux:** `timeout` ships with coreutils in the base system — nothing to do.
-- **macOS:** needs `gtimeout` from coreutils. The bootstrap installs it; or manually:
+- **macOS (unsupported, for future reference):** needs `gtimeout` from coreutils. The bootstrap installs it; or manually:
   ```bash
   brew install coreutils
   ```
@@ -485,7 +486,7 @@ Expand `$HOME` to the absolute path in the actual crontab.
 
 **Platform notes:**
 
-- **macOS:** `crontab -e`. On first run, Terminal/cron may need Full Disk Access
+- **macOS (unsupported, for future reference):** `crontab -e`. On first run, Terminal/cron may need Full Disk Access
   (System Settings → Privacy & Security) to read repo files. The machine must be
   awake — cron does not wake a sleeping Mac.
 - **Ubuntu (unattended):** `crontab -e` works, but for a server prefer a systemd
@@ -595,7 +596,7 @@ This section supersedes the original "reap at cron-cycle wrap-up" idea, by human
 ```
 
 - **Roots are explicit.** `--root /tmp` plus one `--hos-tmp-root` per HOS disk temp root (it sweeps only the `Worker`, `Overseer`, `Human` and `Local` children). There is no discovery.
-- **Inner budget below the outer bound.** `--max-seconds 540` is below `timeout 600`, and `--kill-after=10` guarantees termination. On macOS use `gtimeout` (coreutils).
+- **Inner budget below the outer bound.** `--max-seconds 540` is below `timeout 600`, and `--kill-after=10` guarantees termination. On macOS (unsupported, for future reference) use `gtimeout` (coreutils).
 - **The log is not under `/tmp`.** It lives in `~/.hos/logs`, so it survives a full quota, which is exactly when it is needed. Rotate it with `logrotate` if you wish (`bin/hos-trim-logs` only trims `/tmp/hos-*.log`).
 - **Class S (stale scratch trees) is on by default.** Opt out per machine with `--no-scratch` on this line. A user crontab runs unsandboxed, so class S has the host view of processes and locks that it requires; run inside a sandbox it reports `SKIP scratch-disabled no-host-view` and does nothing.
 - **Daily is enough**: in-run cleanup removes green runs immediately, and the low-space trigger covers a squeeze between runs. Concurrent reapers are harmless.
