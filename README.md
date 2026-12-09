@@ -222,6 +222,8 @@ Several patterns have emerged across the empirical work:
 
 ## Applying to a Project
 
+**Supported platform: Linux.** HOS is supported on Linux only. macOS is not currently supported: known blockers are tracked in [#2431](https://github.com/thurlow-research/HumanOversightSystem/issues/2431) (BSD `RE_DUP_MAX` regex bound, symlinked `/var` record path). Windows is not supported.
+
 **[CondoParkShare](https://github.com/ScottThurlow/CondoParkShare)** is the reference implementation — a real parking management app for condo communities, built to exercise HOS against genuine complexity (multi-tenant auth, booking logic, admin portals) while delivering something useful to an actual user community. It is the canonical example of what a HOS-governed project looks like end-to-end.
 
 HOS installs into any project repository **from a validated release** — never from an arbitrary working copy. **Fast path: [docs/QUICKSTART.md](docs/QUICKSTART.md)** (three commands). Full walkthrough, customization, and project-start sequence: **[docs/SETUP.md](docs/SETUP.md)**.
