@@ -38,12 +38,14 @@ v0.7 is split into themed point releases rather than one release.
 
 > **Renumbered 2026-08-03.** `v0.7.4 — Testability` was inserted, cascading the themes after it up by two. Issues and comments written before that date cite the **old** numbers:
 >
-> | Cited as (pre-2026-08-03) | Now |
+> | Cited as (pre-2026-08-03) | Became (2026-08-03) |
 > |---|---|
 > | v0.7.4 — Design-Chain Panel | **v0.7.6** |
 > | v0.7.6 — Governance Enforceability | **v0.7.8** |
 > | v0.7.8 — Tooling, Identity & Validators | **v0.7.10** |
 > | v0.7.10 — Docs, Drift & Observability | **v0.7.12** |
+>
+> These are the numbers as of 2026-08-03. For the current numbers, see the next table.
 >
 > **Renumbered again later.** `v0.7.2 — Deterministic Orchestration` was added, and the themes after it shifted up by two again. Older text may cite the numbers below:
 >
@@ -68,7 +70,9 @@ When a new issue is filed, triage it to the appropriate release.
    problem is a bug in a shipped release, to that release's odd bug-fix
    successor (for example v0.6.1 for v0.6.0). It is never deferred to a later
    theme release and never parked. See [Priority levels](#priority-levels) for
-   what qualifies. Non-bug work never routes into an odd release.
+   what qualifies. Non-bug work never routes into an odd release. The release
+   being built now is the worker's active milestone, set in `projects.conf` (see
+   [Active milestone config](#active-milestone-config)).
 2. **`field-report` issues are biased toward the active patch/stabilization
    milestone** (v0.6.1 today; its future odd successors, such as v0.7.1, per the
    [Release numbering rule](#release-numbering-rule)) when the fix is **isolated and
@@ -82,7 +86,7 @@ theme table:
 | Release | Take if... |
 |---------|-----------|
 | **v0.6.1** | Bug/patch fix to already-shipped v0.6.0 code — node/astro packs, JS/TS validator or gate parity, pack `requires` resolution (epic #1029). The role v0.6.0 played while active (absorbing this class of fix) now belongs to v0.6.1; v0.6.0 itself is closed to new triage. Also takes an isolated/minor `field-report` fix per the precedence rule above. |
-| **v0.7.0** | Frozen. Takes only a follow-up that blocks an issue already kept in v0.7.0 (#2119). Everything else goes to the theme release below. |
+| **v0.7.0** | Frozen. Takes only (a) a critical bug or security finding in v0.7.0's own code (see rule 1 and [Priority levels](#priority-levels)), or (b) a follow-up that blocks an issue already kept in v0.7.0 (#2119). Everything else goes to the even release whose theme fits it. |
 | **v0.7.4** | Sandboxing and isolation — sandboxed HOS processes, worker/overseer isolation, egress control, Human clone sync. |
 | **v0.7.6** | Test-regime work — coverage/mutation scope, test-exemption accounting, shell→Python migration of decision logic, or a CI gate that enforces any of it. See [v0.7.4.md](v0.7.4.md) (the file keeps its old name). |
 | **v0.8.0** | Agility improvement — reduces friction, improves throughput, pull-system flow, developer experience. Not blocking anything today. |

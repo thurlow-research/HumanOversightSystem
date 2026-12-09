@@ -66,3 +66,26 @@ Then:
   (The trailers must form one contiguous block with no blank lines inside it.) Include prompts/docs/planning/README.v2537.md in the commit. Never use a closing keyword (closes/fixes/resolves #N) anywhere.
 Report: files changed, test files run and results, gate result, commit SHA.
 ```
+
+## Round 2 prompt (review fixes)
+
+Code-review round 1 (head `3ef5144fc`) raised 2 SHOULD_FIX and 2 NIT, with no MUST_FIX. Prompt-fidelity returned minor DRIFT. Dispatched to the `coder` subagent (exact text below).
+
+```
+Apply round-2 review fixes for HOS issue #2537 on the checked-out branch worker-2537-planning-priority-levels-261209065001-1695850 in the current working directory. Do not create or switch branches, and do not git stash, checkout, reset or amend. Make a NEW commit on top of 3ef5144fc.
+
+1. SHOULD_FIX, docs/planning/README.md, the v0.7.0 row of the "Take if..." triage table (currently "Frozen. Takes only a follow-up that blocks an issue already kept in v0.7.0 (#2119). ..."). It conflicts with precedence rule 1 and with docs/planning/v0.7.0.md principle 7. Rewrite it to say that v0.7.0 is frozen and takes only (a) a critical bug or security finding in v0.7.0's own code (v0.7.0.md principle 7, consistent with rule 1 and Priority levels) or (b) a follow-up that blocks an issue already kept in v0.7.0 (#2119). Everything else goes to the even release whose theme fits it.
+2. SHOULD_FIX, docs/planning/README.md, the 2026-08-03 renumbering table (its "Now" column is stale after the second shift). Relabel that column so it is clearly the numbering as of 2026-08-03 (e.g. "Became (2026-08-03)"), and add one short sentence pointing to the next table for the current numbers. Do not change the mappings themselves.
+3. NIT, docs/planning/README.md precedence rule 1: add a short pointer saying the release being built now is the worker's active milestone, set in projects.conf (see the "Active milestone config" section below, linked by anchor).
+4. NIT, bootstrap/worker-cron-prompt.md Step 0 item 2: name the queue-jump test explicitly, e.g. 'critical only if it passes the queue-jump test ("if this waited for normal priority order in its release, would that cause severe harm?")'. Keep it on one line and change nothing else in that file.
+
+Plain English, short sentences, minimal edits. Then run: scripts/oversight/.venv/bin/python -m pytest tests/framework/test_cron_prompt_validator_scope.py tests/automation/test_hos_cron.py -q, and bash scripts/oversight/run_gates.sh --diff origin/main (must be GATE PASS). Commit as ONE new commit:
+  docs(#2537): review round 2 (critical admission to frozen v0.7.0, renumber-note labels, queue-jump pointer)
+
+  Prompt-Artifact: prompts/docs/planning/README.v2537.md
+  AI-Model: claude-opus-5-5
+  AI-Risk: MEDIUM
+  Supervised-by: ScottThurlow
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(The trailers form one contiguous block.) Include the modified prompts/docs/planning/README.v2537.md in the commit. No closing keywords. Report the files changed, test and gate results, and the commit SHA.
+```
