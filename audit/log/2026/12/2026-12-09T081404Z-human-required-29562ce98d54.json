@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","decision":"HUMAN_REQUIRED","event":"human-required","head_sha":"fbb0c2774fa74655f8d66793618d80a121b1fae6","pr":2599,"reason_category":"GATE_UNSATISFIED","review_id":6256419835,"summary":"protected-surface/CODEOWNERS path bootstrap/worker-cron-prompt.md requires human approval on head fbb0c277","thread_id":"PRRT_kwDOS4BZNs7Bos3l","tier":"MEDIUM"}
