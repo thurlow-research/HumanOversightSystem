@@ -23,6 +23,12 @@ Levers:
   --suspension-status GATE
                  Print STATUS=/GATE=/EXPIRES=/UNTIL_CLOSED=/DETAIL= and exit
                  0 active, 1 absent, 3 expired, 4 malformed, 5 unknown (2 = usage).
+  --verified-suspension-status GATE
+                 As --suspension-status plus VERIFIED_SHA=, but a SUSPENDED line
+                 counts only if identical on origin's default branch (#2393).
+                 Adds exit 6 unverified (added/edited on this branch); 5 unknown
+                 when the default branch cannot be verified. Ignores
+                 --suspension-file; no clock/issue/path override.
   --validate-dep-trace STEP --range BASE..HEAD
                  Structurally validate the dep-mapper manual trace (#2214).
   --check-suspended-resolutions STEP --range BASE..HEAD --tier T
@@ -211,6 +217,7 @@ STATUS_ABSENT = "absent"
 STATUS_EXPIRED = "expired"
 STATUS_MALFORMED = "malformed"
 STATUS_UNKNOWN = "unknown"
+STATUS_UNVERIFIED = "unverified"
 
 _STATUS_EXIT = {
     STATUS_ACTIVE: 0,
@@ -218,6 +225,7 @@ _STATUS_EXIT = {
     STATUS_EXPIRED: 3,
     STATUS_MALFORMED: 4,
     STATUS_UNKNOWN: 5,
+    STATUS_UNVERIFIED: 6,
 }
 
 IssueState = Callable[[int], "tuple[str, str | None, list[str | None]]"]
@@ -328,6 +336,70 @@ def suspension_status(
             return result(STATUS_UNKNOWN, f"#{n} in unexpected state {current!r}", sus)
 
     return result(STATUS_ACTIVE, "active", sus)
+
+
+def _gate_lines(text: str, gate: str) -> list[str]:
+    """Stripped SUSPENDED lines naming `gate` outside HTML comments, in file order."""
+    out: list[str] = []
+    for line in _candidate_lines(text):
+        stripped = line.strip()
+        lm = _SUSPENDED_LOOSE_RE.match(stripped)
+        if lm and lm.group("gate") == gate:
+            out.append(stripped)
+    return out
+
+
+def verified_suspension_status(
+    gate: str,
+    worktree_text: str,
+    read_main: Callable[[], dict],
+    today: str | None = None,
+    issue_state: IssueState | None = None,
+    repo_root=None,
+) -> dict:
+    """`suspension_status` for a suspension the default branch already carries (#2393).
+
+    A working-tree SUSPENDED line only counts when it is identical to the line(s) on
+    origin's default branch; a line added or edited on the branch is `unverified`, so
+    a branch cannot waive its own review. The verdict is computed from the
+    default-branch text. No lookup happens when the working tree claims nothing. Any
+    reader failure is `unknown` (fail closed).
+    """
+
+    def result(status: str, detail: str, sha=None) -> dict:
+        return {
+            "status": status,
+            "gate": gate,
+            "expires": None,
+            "until_closed": None,
+            "detail": detail,
+            "sha": sha,
+        }
+
+    wt = _gate_lines(worktree_text or "", gate)
+    if not wt:
+        return result(STATUS_ABSENT, "no SUSPENDED line for gate")
+    try:
+        main_res = read_main()
+    except Exception as exc:  # fail closed on any reader error
+        return result(STATUS_UNKNOWN, f"default-branch read failed: {type(exc).__name__}")
+    if not isinstance(main_res, dict):
+        return result(STATUS_UNKNOWN, "default-branch read returned an unexpected shape")
+    if main_res.get("error") is not None:
+        return result(STATUS_UNKNOWN, str(main_res["error"]))
+    main_text = main_res.get("text")
+    sha = main_res.get("sha")
+    branch = main_res.get("branch") or "default branch"
+    main = _gate_lines(main_text or "", gate)
+    if main != wt:
+        if not main:
+            detail = f"added on this branch (not on origin/{branch})"
+        else:
+            detail = f"edited on this branch (differs from origin/{branch})"
+        return result(STATUS_UNVERIFIED, detail, sha=sha)
+    st = suspension_status(main_text or "", gate, today, issue_state, repo_root)
+    st["sha"] = sha
+    return st
 
 
 def acknowledged_security(text: str) -> bool:
@@ -2279,6 +2351,19 @@ def cmd_suspension_status(gate: str) -> int:
     return _STATUS_EXIT[st["status"]]
 
 
+def cmd_verified_suspension_status(gate: str) -> int:
+    """Print GATE's status, honouring only a suspension already on the default branch."""
+    text = read_exact_text(Path(SUSPENSION_FILE)) or ""
+    st = verified_suspension_status(gate, text, lambda: read_default_branch_suspension())
+    print(f"STATUS={st['status']}")
+    print(f"GATE={st['gate']}")
+    print(f"EXPIRES={st['expires'] or ''}")
+    print(f"UNTIL_CLOSED={'' if st['until_closed'] is None else st['until_closed']}")
+    print(f"VERIFIED_SHA={st['sha'] or ''}")
+    print(f"DETAIL={st['detail']}")
+    return _STATUS_EXIT[st["status"]]
+
+
 def cmd_validate_dep_trace(step: str, range_spec: str | None) -> int:
     m = _RANGE_RE.match(range_spec or "")
     if not m:
@@ -2402,6 +2487,13 @@ def main() -> int:
         help="Print GATE's time-boxed status; exit 0 active, 1 absent, 3 expired, "
         "4 malformed, 5 unknown. Reads contract/gate-suspension.md only.",
     )
+    parser.add_argument(
+        "--verified-suspension-status",
+        metavar="GATE",
+        help="Like --suspension-status, but a SUSPENDED line counts only if it is identical "
+        "on origin's default branch (ls-remote + local ref check); exit 6 unverified "
+        "(added/edited on this branch), 5 unknown if the default branch cannot be read.",
+    )
     parser.add_argument("--validate-dep-trace", metavar="STEP")
     parser.add_argument("--check-suspended-resolutions", metavar="STEP")
     parser.add_argument("--range", metavar="BASE..HEAD", default=None)
@@ -2412,6 +2504,8 @@ def main() -> int:
 
     if args.suspension_status:
         return cmd_suspension_status(args.suspension_status)
+    if args.verified_suspension_status:
+        return cmd_verified_suspension_status(args.verified_suspension_status)
     if args.validate_dep_trace:
         return cmd_validate_dep_trace(args.validate_dep_trace, args.range)
     if args.check_suspended_resolutions:

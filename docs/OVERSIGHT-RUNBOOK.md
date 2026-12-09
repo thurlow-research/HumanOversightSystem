@@ -205,6 +205,16 @@ git commit -m "chore: re-enable lint gate — all existing lint errors resolved"
 > not reproducible on demand — are removed only by a human. Suspension of any role is additionally **ignored**
 > on a step behind the effective human gate (validated tier == CRITICAL or
 > `human_gate_required`).
+>
+> A role suspension takes effect only **after it merges**. The evaluator checks
+> each role with `suspension_manager.py --verified-suspension-status <role>`,
+> which honours a `SUSPENDED:` line only if the same line is on origin's default
+> branch. A PR that adds or edits a suspension line gets `unverified` (exit 6), so
+> it still needs that role's sign-off, and so does the PR that first adds the
+> suspension. To land a suspension, merge it in its own PR first; the work it
+> covers follows in a later PR. If the default branch cannot be verified (no network, stale
+> `origin/<default>`), the result is `unknown` and the role is not waived. Run
+> `git fetch origin` and re-run (#2393).
 
 **5. Delete the suspension file when done:**
 ```bash
