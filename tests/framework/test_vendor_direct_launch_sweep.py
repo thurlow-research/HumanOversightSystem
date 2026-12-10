@@ -355,6 +355,10 @@ def test_the_sweep_fires_on_direct_launch_shapes():
         # ANSI-C quoting: `\'` does not close $'...'
         "echo $'\\''; agy -p x; echo $'\\''",
         "echo $'\\'' && codex exec < f && echo '$'",
+        # an unterminated $'...' stays scanned (multi-line string, conservative)
+        "echo $'abc; agy -p x",
+        # an escaped `\$` is not a `$'` opener: `'\'` is a plain single-quoted string
+        "echo \\$'\\'; agy -p x; echo 'x'",
         # case-arm command position, elif and coproc
         "x) agy --sandbox < f ;;",
         "*) codex exec < f ;;",
