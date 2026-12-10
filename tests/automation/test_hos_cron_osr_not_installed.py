@@ -1076,6 +1076,26 @@ class TestNotInstalledMutationGaps:
             assert needle in step1, needle
             assert needle in prompt, needle
 
+    def test_mg_pr_token_filter_keeps_only_well_formed_pr_numbers(self, tmp_path):
+        # Mutation gaps: the filter in _osr_not_installed admits 1-7 digit PR numbers with no
+        # leading zero; a leading-zero or over-long token must neither be listed nor counted.
+        script = "\n".join(
+            [
+                "set -uo pipefail",
+                f"LOG_PREFIX=t ROLE=overseer PROJECT=hos HOS_CYCLE_ID=c _HOS_DIR={tmp_path}",
+                "_project_safe=hos",
+                "_HOS_ACTIONABLE_PRS='#101 #0101 #1234567 #12345678 #abc 101 # #1x #7'",
+                '_audit() { echo "AUDIT $*"; }',
+                "_osr_phase_error_block() { :; }",
+                _lift("_osr_not_installed"),
+                "_osr_not_installed gone",
+            ]
+        )
+        out = _bash(script)
+        assert out.returncode == 0, out.stderr
+        assert "prs=#101,#1234567,#7" in out.stdout
+        assert "3 actionable PR(s)" in out.stderr
+
     def test_mg_record_prs_missing_record_prs_field_lists_every_actionable_pr(self, ov):
         ov.remove(CLI)
         assert ov.cycle(prs="101 102").returncode == 0
