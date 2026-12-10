@@ -447,7 +447,7 @@ Inputs: `CmdResult` from `run_second_review.sh`, the run directory, and the expe
        | `prompt_too_large` | `failed diff-too-large` |
        | `timeout` | `failed vendor-timeout:<v>` |
        | `prompt_not_consumed` | `failed prompt-not-consumed:<v>` |
-       | `binary_not_found`, `not_executable`, `exec_failed` | `failed vendor-unavailable:<v>` |
+       | `binary_not_found`, `not_executable`, `exec_failed`, `env_scrub_failed` | `failed vendor-unavailable:<v>` |
        | anything else | `failed vendor-error:<v>` |
      - Otherwise, if any `obj` has the key `extraction_error`, the status is `unparseable`.
      - Otherwise, if `objs` is empty, the section is **prose**. Take `second_review_logic.classify_prose(second_review_logic._fenced_body(section_body))`. If that is `request_changes`, the status is `request_changes` with zero items and `verdict_only=True`. Anything else, including a prose `approve`, is `unparseable`. A prose approve is never an authority approval.

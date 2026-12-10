@@ -223,29 +223,26 @@ _TIMEOUT_BIN_ASSIGNMENT_PATTERN = re.compile(r"_TIMEOUT_BIN\s*=")
 # from the private-copy ledger below by construction.
 _SHARED_HELPER = "scripts/oversight/run_with_retry.sh"
 
-# The three PRIVATE bash timeout-capping copies after W4 (all still use
-# `_TIMEOUT_BIN`; only validate_agents.sh's and validate_scripts.sh's wrap it
-# in a function literally named `run_capped` — bin/hos-cron's never used
-# that name, so this checks the marker all three actually share). Two
-# INDEPENDENT reasons put validate_scripts.sh in this set specifically — see
-# its comment below; do not conflate them.
+# The two PRIVATE bash timeout-capping copies remaining (both use `_TIMEOUT_BIN`;
+# validate_scripts.sh wraps it in a function literally named `run_capped` —
+# bin/hos-cron's never used that name, so this checks the marker both actually
+# share). validate_agents.sh's copy was deleted under ADR-1643 AD-16.8 (#2564), when its agy/codex
+# launches moved to vendor_invoke() (which uses the shared with_timeout).
 _T4_2_EXPECTED_TIMEOUT_BIN_COPIES = {
-    # EXEMPT (#1671): moved to a follow-up issue, not W4 — no claude consumer to migrate.
-    "scripts/framework/validate_agents.sh",
     # EXEMPT (#1757, AD-16.6): the attacker-influenceable-hang finding above — a
     # DIFFERENT reason than this same file's T4.1 exemption (#1756, the
     # unmigrated claude -p seat). validate_scripts.sh is tracked in BOTH
-    # ledgers, independently.
+    # ledgers, independently. Its `claude` lane is the only caller left on it.
     "scripts/framework/validate_scripts.sh",
     # EXEMPT: out of scope of W4 and every follow-up — bounds a whole cron cycle, not an AI review.
     "bin/hos-cron",
 }
 
 
-def test_T4_2_private_timeout_bin_copy_ledger_is_exactly_three():
+def test_T4_2_private_timeout_bin_copy_ledger_is_exactly_two():
     """One shared bash helper (with_timeout, excluded here) and exactly the
-    three remaining private copies named above. If a fourth copy appears, or
-    one of these three is unexpectedly migrated/deleted without updating
+    two remaining private copies named above. If a third copy appears, or
+    one of these two is unexpectedly migrated/deleted without updating
     this ledger, this test catches the drift."""
     hits = set()
     for path in _iter_files("scripts", "bootstrap", "bin"):
@@ -259,21 +256,22 @@ def test_T4_2_private_timeout_bin_copy_ledger_is_exactly_three():
     assert hits == _T4_2_EXPECTED_TIMEOUT_BIN_COPIES, (
         f"private _TIMEOUT_BIN copies found: {sorted(hits)} — expected exactly "
         f"{sorted(_T4_2_EXPECTED_TIMEOUT_BIN_COPIES)} (one shared helper in "
-        "run_with_retry.sh, three remaining private copies, AD-16.6)."
+        "run_with_retry.sh, two remaining private copies, AD-16.6, ADR-1643 AD-16.8)."
     )
 
 
 def test_T4_2_validate_scripts_run_capped_is_unchanged_by_w4():
-    """Net effect of AD-16.6: validate_scripts.sh's timeout behaviour is
-    untouched by W4. All three run_reviewer branches still call the private
-    run_capped, and no CODE line (comments may explain the rejected
+    """Net effect of AD-16.6: validate_scripts.sh's `claude` lane still calls
+    the private run_capped (ADR-1643 AD-16.8 / #2564 moved only its agy/codex lanes to
+    vendor_invoke(), which is why those two assertions now name it), and no CODE
+    line (comments may explain the rejected
     alternative by name, per AD-16.6's own restored comment) depends on
     with_timeout/run_with_retry.sh."""
     path = ROOT / "scripts" / "framework" / "validate_scripts.sh"
     text = path.read_text(encoding="utf-8")
     assert 'run_capped "$AI_REVIEW_TIMEOUT" "$out" claude -p --model "$MODEL"' in text
-    assert 'run_capped "$AI_REVIEW_TIMEOUT" "$out" agy --sandbox -p "$prompt"' in text
-    assert 'run_capped "$AI_REVIEW_TIMEOUT" "$out" codex exec' in text
+    assert 'vendor_invoke agy "$AI_REVIEW_TIMEOUT" "$pfile" "$out" --sandbox' in text
+    assert 'vendor_invoke codex "$AI_REVIEW_TIMEOUT" "$pfile" "$out"' in text
     for lineno, line in _code_lines(path):
         assert (
             "with_timeout" not in line

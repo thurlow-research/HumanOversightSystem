@@ -877,7 +877,7 @@ def _detail_token(detail: Any, vendor: str) -> str:
         return f"vendor-timeout:{vendor}"
     if detail == "prompt_not_consumed":
         return f"prompt-not-consumed:{vendor}"
-    if detail in ("binary_not_found", "not_executable", "exec_failed"):
+    if detail in ("binary_not_found", "not_executable", "exec_failed", "env_scrub_failed"):
         return f"vendor-unavailable:{vendor}"
     return f"vendor-error:{vendor}"
 

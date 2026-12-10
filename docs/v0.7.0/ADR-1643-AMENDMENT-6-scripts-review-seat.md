@@ -2,8 +2,8 @@
 
 This document has grown beyond its original title's subject (AD-16.1–16.3, which shipped agent fills
 `validate_scripts.sh`'s Opus seat) to record every ruling made against W4 in flight: AD-16.4/AD-16.6 on
-`validate_scripts.sh`'s private timeout copy, and AD-16.7 on `validate_self.sh`'s env-auth routing. It is
-retitled to match — the ruling text of every section (AD-16.1 through AD-16.7) is unchanged; only this
+`validate_scripts.sh`'s private timeout copy, AD-16.7 on `validate_self.sh`'s env-auth routing, and AD-16.8 on the vendor-lane supersession. It is
+retitled to match — the ruling text of every section (AD-16.1 through AD-16.8) is unchanged; only this
 title and the summary metadata below have been updated to describe the full contents accurately. The
 filename is kept as-is so existing references (issues, the TD, `tests/framework/test_agent_invocation_migration.py`) still resolve.
 
@@ -11,7 +11,7 @@ filename is kept as-is so existing references (issues, the TD, `tests/framework/
 **Date:** 2026-09-19
 **Author:** architect
 **Amends:** **AD-16** — its enumeration of which `claude -p` sites migrate in W4. `scripts/framework/validate_scripts.sh` is **removed from W4** and becomes **W4c** (#1756), a third recorded exemption until W4c lands. AD-16's escape clause ("if promoting the lens to an agent is too large for W4, say so and split it — **not** add a bare-model escape hatch") is the mechanism being exercised, exactly as TD-F4 exercised it for `run_panel.sh`/W4b.
-Also amends **AD-5.3** — its deletion of `validate_scripts.sh`'s private `run_capped` is **SEQUENCED behind #1757**, not cancelled (AD-16.4, AD-16.6).
+Also amends **AD-5.3** — its deletion of `validate_scripts.sh`'s private `run_capped` is **SEQUENCED behind #1757**, not cancelled (AD-16.4, AD-16.6) — narrowed by AD-16.8: the sequencing now binds only validate_scripts.sh's claude lane.
 Also amends **Amendment 1 §9.3** — its default-off framing of `--require-env-auth` is **SUPERSEDED** for `validate_self.sh` and every future HOS-shipped primitive caller: the default is now on, with an explicit opt-out (AD-16.7).
 **Confirms without change:** **AD-3** (no bare-model path), and W4 §6.1, §6.4, §6.5, §6.6.
 **Inputs:** `scripts/framework/validate_scripts.sh` (the `LENS` variable and `run_reviewer`); `scripts/framework/validate_self.sh` (`REQUIRE_ENV_AUTH_FLAG` and its argument parser); `.claude/agents/self-reviewer.md`; `.claude/agents/code-reviewer.md`; `.claude/agents/security-reviewer.md`; `TECHNICAL-DESIGN-1643-invocation-primitive.md` §6.1–§6.6; ADR-1643 Amendment 1 §9.3; `tests/framework/test_agent_invocation_migration.py`.
@@ -77,6 +77,8 @@ approval of the new agent file.
 
 ## AD-16.4 — What W4 ships now
 
+**SUPERSEDED IN PART by AD-16.8 (2026-12-10)** for the agy/codex lanes of validate_scripts.sh and all of validate_agents.sh.
+
 - **§6.2 is reverted out of W4.** `validate_scripts.sh`'s `opus` branch keeps its raw `claude -p` for now.
 - **§6.3 does NOT land for `validate_scripts.sh` in W4 — its `run_capped` and `_TIMEOUT_BIN` stay,
   verbatim, and all three of its reviewer sites keep using them.** This **reverses this document's own
@@ -115,6 +117,8 @@ already reviewed needs re-review — only the W4 diff currently in flight must b
 ---
 
 ## AD-16.6 — Reversal of the accepted `with_timeout` risk, on cross-vendor challenge (2026-09-19)
+
+**SUPERSEDED IN PART by AD-16.8 (2026-12-10)** for the agy/codex lanes of validate_scripts.sh and all of validate_agents.sh.
 
 **Ruling: option (b) — `validate_scripts.sh` keeps its private `run_capped` until #1757 lands.**
 
@@ -227,3 +231,28 @@ with §6.2 (AD-16.4). **W4c (#1756) must adopt this same contract** when it migr
 get to reinvent the routing. **#1758** (the primitive does not record which auth branch it took) remains
 complementary and is not satisfied by this ruling: this decides which branch is taken, #1758 makes the
 branch observable after the fact.
+
+---
+
+## AD-16.8 — agy/codex lanes move to vendor_invoke(); AD-16.4/AD-16.6 narrowed to the claude lane (2026-12-10)
+
+**Ruling: the agy and codex launches in `scripts/framework/validate_scripts.sh` and `scripts/framework/validate_agents.sh` route through `vendor_invoke()` (`scripts/oversight/lib/vendor_invoke.sh`) and are bounded by the shared `with_timeout`. `validate_agents.sh` deletes its private `_TIMEOUT_BIN`/`run_capped`. `validate_scripts.sh` keeps its private copy for the `claude` (opus-self) lane only, until W4c (#1756) migrates that lane and #1757 lands.**
+
+**Why AD-16.6's premise no longer holds for these lanes.** AD-16.6 kept `run_capped` because `with_timeout` runs unbounded on a host with neither `timeout` nor `gtimeout`, and named the exposed host class as consumer macOS without coreutils. Two facts have changed since:
+1. HOS is supported on Linux only (#2541; docs/SETUP.md, README.md). On supported hosts `timeout` ships with the base system, and where a timeout binary exists `with_timeout` and `run_capped` behave identically (both call `timeout <secs>` without `-k`). The ratchet in AD-16.6 — an existing control is not removed before its replacement provides equivalent enforcement — is therefore satisfied on every supported host class.
+2. On a host whose `env` lacks `-0` (macOS/BSD), `vendor_invoke()` refuses with `env_scrub_failed` before reaching `with_timeout`, so the vendor is never started (pinned by `tests/oversight/test_vendor_invoke_env_scrub.py`). This is a consequence, not the justification; see binding (b).
+
+Retaining `run_capped` around a direct launch would either keep leaking role credentials (GH_TOKEN, App PEM paths) to agentic vendor CLIs (#2564 item 1) or duplicate the credential scrub outside the one launch primitive. Both are worse than the residual risk.
+
+**Bindings that remain in force:**
+- (a) #1757 stays open and is still required. `validate_scripts.sh`'s claude lane keeps `run_capped` until W4c (#1756) and #1757 have both landed.
+- (b) **No change that lets `vendor_invoke()` launch on a host without `env -0` — including #2564 item 5's portable listing — may land before #1757**, and neither may any change restoring macOS support (#2431 and successors). Either would re-open the AD-16.6 exposure on exactly the host class it named.
+- (c) AD-16.4's "#1671 must not precede #1757" is superseded. #1671 is resolved by this ruling, choosing its "replace with with_timeout" option, and closes with #2564 S1.
+
+**Related rulings in this slice:**
+- (i) **`bootstrap/setup_clis.sh`'s direct vendor launches stay outside `vendor_invoke()`; ACCEPTED.** This covers the `codex exec` and `agy -p` "Reply with exactly: OK" smoke tests, `codex login`, and the interactive `agy` device-code auth. They are allowlisted in `tests/framework/test_vendor_direct_launch_sweep.py`. *Rationale:* the operator runs these interactively during machine bootstrap. The smoke-test prompt is a fixed literal that nobody outside can influence, and the auth flows must reach the vendor's own credential store. They run before `vendor_invoke()`'s preconditions are guaranteed. *Residual risk:* the vendor inherits the operator's terminal environment, so a `GH_TOKEN` exported there is visible to it. The allowlist must not claim that no credential is in scope. This exemption is distinct from the §6.5 / AD-16 `invoke_agent.sh` exemption for `setup_clis.sh`'s `claude -p` and must not cite it. Each allowlist entry is pinned by substring, and the stale-entry test fails if an entry stops matching.
+- (ii) **`validate_agents.sh`'s agy lane keeps the `--add-dir` file route; ACCEPTED, not as a fix for #1718.** The prompt reaches `vendor_invoke()` on stdin as a short instruction. The ~2 MB review package sits in a private per-invocation directory that agy is told to read. *Rationale:* this keeps the delivery path main already used, and it is the only route that fits a release-scale package. Moving the instruction from argv to stdin, and scrubbing credentials, are strict improvements. *Residual risk:* the package bypasses `vendor_invoke()`'s 180,000-byte agy ceiling check. That ceiling exists because agy silently truncates large input (#1718), which may be a model-side limit that applies to file reads too. So whether agy reads a release-scale package in full is **unverified**. The code comment must say this, not present the file route as a clean workaround. A follow-up issue owns verifying it (search for an existing one before filing). It is not a regression introduced by this slice.
+- (iii) **`vendor_invoke()` treats exit 0 with empty stdout as a failure (`empty_output`); ACCEPTED.** The old direct launches accepted it. *Effect in `validate_scripts.sh`:* no change in outcome. `run_reviewer` already classed an empty or whitespace-only body as a non-blocking agy/codex error (#669). Only the recorded reason text changes. *Effect in `validate_agents.sh`:* a real behaviour change. Before, rc 0 with empty output made `run_agy`/`run_codex` emit an empty JSON block. That lane then contributed zero findings without any error, so a silent vendor could leave the other lane to carry an approve. Now it records the explicit `"verdict":"error"` object the timeout path already produced, and `validation_logic.py --strict-empty` handles it with existing semantics. *Rationale:* the change fails closed toward "error, continuing" and makes a silent lane visible. It does not create a new blocking path. *Residual risk:* none beyond a lane reported as error where it was formerly invisible.
+
+**Startup-gap:** no — the premise changed after the review (#2541, #2429 S2).
+**Affected sign-offs:** W4 sign-offs on `validate_scripts.sh`'s claude lane stand (unchanged). W4 sign-offs on its agy/codex branches, and the #1671 deferral, are superseded by #2564 S1's own review chain, which must review those lanes against this section. No other sign-off is affected.
