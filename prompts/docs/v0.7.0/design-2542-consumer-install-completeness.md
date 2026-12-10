@@ -192,3 +192,18 @@ The worker then dispatched:
 - `technical-design` (brief summarised): fold the four SHOULD_FIX items into TD-2542-S1 as post-approval delta 6, with narrowing and hardening only, and add §8 needles and cases. It also found and closed a GNU `mv`-into-directory silent success, using a `-d` guard.
 - `architect`: ratified delta 6 (APPROVED; consistent with AD-1 layer 2 and AD-2b).
 - `security-reviewer` and `reliability-reviewer`: delta re-check APPROVED.
+
+Round 10 (#2601 split, human ruling C on #2601, 2026-12-10).
+PR #2606 (#2542 S1 code) was bounced twice. The worker fixed the second
+bounce (overseer codex finding `25bf3453f64e-F1`, CWE-367) on local branch
+`worker-2601-s1-osr-expected-head-261209215001-3867460` at `ef547197c`. That
+fix carried TD-2542-S1 post-approval deltas 7, 8 and 10-10e (9 is reserved
+for #2602) and ADR-2542 AD-2d plus two §10 amendments, all reviewed there
+(technical-design authored, architect ratified; code-reviewer, security,
+reliability, ops, unit-test and architecture APPROVED at `ef547197c`). The
+worker escalated A/B/C on #2601 and ScottThurlow chose C: "split into docs
+PR and code PR". This docs PR takes the two design files verbatim from
+`ef547197c` (`git checkout ef547197c -- <ADR> <TD>`, no edits). The S1 code
+and its tests, the overseer text, the cron prompt and CRON-SETUP follow in a
+separate code PR after this one. Follow-ups #2607 (G1d), #2608 and #2609 are
+cited by the deltas and stay open.
