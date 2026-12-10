@@ -158,35 +158,11 @@ AI_REVIEW_TIMEOUT="${AI_REVIEW_TIMEOUT:-300}"
 # fail with a specific, diagnosable message rather than let codex's generic
 # nonzero exit get flattened into "codex invocation failed" downstream.
 CODEX_MAX_INPUT_CHARS="${CODEX_MAX_INPUT_CHARS:-1048576}"
-_TIMEOUT_BIN=""
-if command -v timeout &>/dev/null; then _TIMEOUT_BIN="timeout"
-elif command -v gtimeout &>/dev/null; then _TIMEOUT_BIN="gtimeout"; fi
-
-# run_capped <secs> <outfile> <cmd...> → 0 ok | 124 timeout | other = cmd's rc.
-# stdout of the command is written to <outfile> (stderr discarded, as before).
-run_capped() {
-    local secs="$1" out="$2"; shift 2
-    if [[ -n "$_TIMEOUT_BIN" ]]; then
-        "$_TIMEOUT_BIN" "$secs" "$@" > "$out" 2>/dev/null
-        return $?
-    fi
-    # Portable fallback: background the call, poll, escalate TERM→KILL at the cap.
-    "$@" > "$out" 2>/dev/null &
-    local pid=$! waited=0
-    while kill -0 "$pid" 2>/dev/null; do
-        if (( waited >= secs )); then
-            kill -TERM "$pid" 2>/dev/null
-            sleep 2
-            kill -KILL "$pid" 2>/dev/null
-            wait "$pid" 2>/dev/null
-            return 124
-        fi
-        sleep 3
-        waited=$(( waited + 3 ))
-    done
-    wait "$pid"
-    return $?
-}
+# vendor_invoke (#2429 S2) is the one launch primitive for agy/codex: prompt on
+# stdin, per-vendor byte ceiling, hard timeout, and the vendor's environment
+# stripped of credential names (GH_TOKEN etc.) so it never inherits them (#2564).
+# shellcheck source=scripts/oversight/lib/vendor_invoke.sh
+source "$ROOT/scripts/oversight/lib/vendor_invoke.sh"
 
 mkdir -p "$OUT_DIR"
 TIMESTAMP=$(date +%Y%m%dT%H%M%S)
@@ -293,34 +269,36 @@ Return JSON only — no prose outside the JSON block:
   \"summary\": \"one paragraph overall assessment\"
 }"
 
-    # Pass the prompt via a file agy reads itself, not a CLI argument (#1384,
-    # same class as #1368): at release scale the review package alone can run
-    # to ~2MB, well past the combined argv+environment ARG_MAX ceiling on this
-    # host (2,097,152 bytes, shared with GH_TOKEN and other env vars — see
-    # #1368's evidence). agy's `-p` flag has no stdin-reading form (confirmed:
-    # `-p` with no value errors `flag needs an argument`), so the fix is a
-    # private, per-invocation directory granted via --add-dir containing only
-    # the prompt file, with a short instruction (well under ARG_MAX) telling
-    # agy to read it. Verified empirically against a 1.5MB payload.
-    local tmpdir tmpfile outfile
+    # The full prompt goes in a file agy reads itself (#1384, same class as
+    # #1368), with only a short instruction on stdin. NOTE: this route BYPASSES
+    # vendor_invoke's #1718 180,000-byte agy ceiling check — the ~2MB review
+    # package never passes through it, and #1718 measured agy silently truncating
+    # oversized input while reporting success. Whether agy reads a release-scale
+    # package in full through --add-dir is UNVERIFIED here (it was only checked
+    # once, against a 1.5MB payload, before the ceiling existed). Treat agy output
+    # on a large package as possibly based on partial input. Accepted under
+    # ADR-1643 AD-16.8; the file sits in a private per-invocation directory
+    # granted via --add-dir.
+    local tmpdir tmpfile outfile instr_file
     tmpdir=$(mktemp -d "$_RUN_TMP/agy_XXXXXX")
     tmpfile="$tmpdir/review-prompt.txt"
-    outfile=$(mktemp "$_RUN_TMP/agy_out_XXXXXX")
+    outfile=$(vendor_invoke_tmpfile)
+    instr_file=$(vendor_invoke_tmpfile)
     echo "$prompt" > "$tmpfile"
+    printf '%s' "Read the file at $tmpfile in full — it contains your complete review instructions and the content to review. Follow it exactly and output only the JSON it specifies, no other text." > "$instr_file"
     local result rc=0
-    run_capped "$AI_REVIEW_TIMEOUT" "$outfile" agy --add-dir "$tmpdir" -p \
-        "Read the file at $tmpfile in full — it contains your complete review instructions and the content to review. Follow it exactly and output only the JSON it specifies, no other text." \
-        || rc=$?
+    vendor_invoke agy "$AI_REVIEW_TIMEOUT" "$instr_file" "$outfile" --add-dir "$tmpdir" || rc=1
     if [[ $rc -eq 0 ]]; then
         result=$(cat "$outfile")
-    elif [[ $rc -eq 124 ]]; then
+    elif [[ "$VENDOR_INVOKE_DETAIL" == "timeout" ]]; then
         echo "  WARN: agy timed out after ${AI_REVIEW_TIMEOUT}s — recorded as error, continuing" >&2
         result='{"reviewer":"agy","error":"agy timed out after '"$AI_REVIEW_TIMEOUT"'s","findings":[],"verdict":"error","summary":"agy exceeded the '"$AI_REVIEW_TIMEOUT"'s timeout (hang guard)"}'
     else
+        echo "  WARN: agy invocation failed (${VENDOR_INVOKE_CLASS}/${VENDOR_INVOKE_DETAIL})" >&2
         result='{"reviewer":"agy","error":"agy invocation failed","findings":[],"verdict":"error","summary":"agy failed"}'
     fi
     rm -rf "$tmpdir"
-    rm -f "$outfile"
+    rm -f "$outfile" "$instr_file"
     echo "$result"
 }
 
@@ -363,8 +341,8 @@ Return JSON only:
 }"
 
     local tmpfile outfile
-    tmpfile=$(mktemp "$_RUN_TMP/codex_XXXXXX")
-    outfile=$(mktemp "$_RUN_TMP/codex_out_XXXXXX")
+    tmpfile=$(vendor_invoke_tmpfile)
+    outfile=$(vendor_invoke_tmpfile)
     echo "$prompt" > "$tmpfile"
     local result rc=0
 
@@ -375,8 +353,7 @@ Return JSON only:
     # package can exceed this cap on its own. Check locally before invoking so
     # the failure carries an exact, diagnosable reason instead of the generic
     # "codex invocation failed" a downstream nonzero exit would otherwise
-    # produce (stderr is discarded by run_capped, so that message would
-    # otherwise be lost).
+    # produce.
     local prompt_chars
     prompt_chars=$(wc -c < "$tmpfile")
     if (( prompt_chars > CODEX_MAX_INPUT_CHARS )); then
@@ -387,14 +364,15 @@ Return JSON only:
         return
     fi
 
-    # codex reads the prompt on stdin; run_capped runs codex with stdin redirected.
-    run_capped "$AI_REVIEW_TIMEOUT" "$outfile" sh -c 'exec codex exec < "$1"' _ "$tmpfile" || rc=$?
+    # vendor_invoke feeds the prompt file to codex on stdin.
+    vendor_invoke codex "$AI_REVIEW_TIMEOUT" "$tmpfile" "$outfile" || rc=1
     if [[ $rc -eq 0 ]]; then
         result=$(cat "$outfile")
-    elif [[ $rc -eq 124 ]]; then
+    elif [[ "$VENDOR_INVOKE_DETAIL" == "timeout" ]]; then
         echo "  WARN: codex timed out after ${AI_REVIEW_TIMEOUT}s — recorded as error, continuing" >&2
         result='{"reviewer":"codex","error":"codex timed out after '"$AI_REVIEW_TIMEOUT"'s","attacks":[],"verdict":"error","summary":"codex exceeded the '"$AI_REVIEW_TIMEOUT"'s timeout (hang guard)"}'
     else
+        echo "  WARN: codex invocation failed (${VENDOR_INVOKE_CLASS}/${VENDOR_INVOKE_DETAIL})" >&2
         result='{"reviewer":"codex","error":"codex invocation failed","attacks":[],"verdict":"error","summary":"codex failed"}'
     fi
     rm -f "$tmpfile" "$outfile"
