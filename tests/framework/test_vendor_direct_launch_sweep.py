@@ -109,25 +109,57 @@ def _skip_single(s: str, i: int) -> int:
     return len(s) if j < 0 else j + 1
 
 
+def _skip_backtick(s: str, k: int, limit: int = -1) -> int:
+    """Index of the backtick closing the substitution opened at s[k]; -1 when
+    unterminated (before `limit`, default end of s). Backslash escapes the next char,
+    and quotes inside the body nest as in a fresh shell context."""
+    limit = len(s) if limit < 0 else limit
+    k += 1
+    while k < limit:
+        c = s[k]
+        if c == "\\":
+            k += 2
+        elif c == "'":
+            k = _skip_single(s, k)
+        elif c == '"':
+            k = _skip_double(s, k)
+            if k < 0:
+                return -1
+        elif c == "`":
+            return k
+        else:
+            k += 1
+    return -1
+
+
 def _skip_double(s: str, i: int) -> int:
-    """Index just past the double-quoted string opening at s[i]; honours backslash
-    and steps over nested `$( ... )` so a `"` inside one does not end the string."""
+    """Index just past the double-quoted string opening at s[i]; -1 when unterminated.
+    Honours backslash and steps over nested `$( ... )` and backtick substitutions so a
+    `"` inside one does not end the string."""
     k = i + 1
     while k < len(s):
         if s[k] == "\\":
             k += 2
         elif s.startswith("$(", k):
-            k = _skip_paren(s, k + 2) + 1
+            end = _skip_paren(s, k + 2)
+            if end >= len(s):
+                return -1
+            k = end + 1
+        elif s[k] == "`":
+            end = _skip_backtick(s, k)
+            if end < 0:
+                return -1
+            k = end + 1
         elif s[k] == '"':
             return k + 1
         else:
             k += 1
-    return len(s)
+    return -1
 
 
 def _skip_paren(s: str, k: int) -> int:
-    """Index of the `)` closing a `$(` whose body starts at s[k] (balanced, quote-aware);
-    len(s) when unterminated."""
+    """Index of the `)` closing a `$(` whose body starts at s[k] (balanced, quote- and
+    backtick-aware); len(s) when unterminated."""
     depth = 1
     while k < len(s):
         c = s[k]
@@ -136,6 +168,14 @@ def _skip_paren(s: str, k: int) -> int:
             continue
         if c == '"':
             k = _skip_double(s, k)
+            if k < 0:
+                return len(s)
+            continue
+        if c == "`":
+            k = _skip_backtick(s, k)
+            if k < 0:
+                return len(s)
+            k += 1
             continue
         if c == "\\":
             k += 2
@@ -171,7 +211,7 @@ def _blank_strings(s: str, payloads: list) -> str:
             i = _skip_single(s, i)
         elif c == '"':
             j = _skip_double(s, i)
-            if j - 1 <= i or s[j - 1] != '"':
+            if j < 0:
                 out.append(s[i:])
                 break
             k = i + 1
@@ -183,8 +223,7 @@ def _blank_strings(s: str, payloads: list) -> str:
                     payloads.append(s[k + 2 : end])
                     k = end + 1
                 elif s[k] == "`":
-                    end = s.find("`", k + 1)
-                    end = j - 1 if end < 0 else end
+                    end = _skip_backtick(s, k, j - 1)
                     payloads.append(s[k + 1 : end])
                     k = end + 1
                 else:
@@ -292,6 +331,10 @@ def test_the_sweep_fires_on_direct_launch_shapes():
         'out="$(agy --sandbox < file)"',
         'x="`codex exec < f`"',
         'echo "$(GH_TOKEN=y agy -p hi)"',
+        # second review: backtick bodies in double quotes nest their own quotes
+        "echo \"a `echo '\"'`\" && codex exec < f && echo 'done'",
+        'echo "start; agy -p hi\\"',
+        'echo "start; agy -p hi $(echo "',
     ]
     for line in must_fire:
         assert _is_launch(line, False), f"sweep no longer catches {line!r}"
@@ -320,6 +363,8 @@ def test_the_sweep_ignores_non_launches():
         "echo \"$(printf 'agy is down')\"",
         "echo 'it'\"'\"'s agy'",
         'echo "a `printf "agy is down"` b"',
+        'echo "a `printf "x"` b"',
+        "echo \"a `printf 'agy is down'` b\"",
     ]
     for line in must_not_fire:
         assert not _is_launch(line, False), f"sweep false-positives on {line!r}"
@@ -337,12 +382,32 @@ def test_scanner_helpers_pin_quote_and_paren_boundaries():
     assert _skip_double('"a\\"b" t', 0) == len('"a\\"b"')
     nested = '"$(echo "a")"'
     assert _skip_double(nested + " tail", 0) == len(nested)
+    # backtick bodies nest quotes; an escaped backtick is literal
+    bt = '"a `echo \'"\'` b"'
+    assert _skip_double(bt + " tail", 0) == len(bt)
+    assert _skip_double('"a \\`b" t', 0) == len('"a \\`b"')
+    # unterminated -> -1 (plain, escaped final quote, open $( , open backtick)
+    assert _skip_double('"open', 0) == -1
+    assert _skip_double('"open\\"', 0) == -1
+    assert _skip_double('"open $(echo "', 0) == -1
+    assert _skip_double('"open `echo', 0) == -1
+    # backtick body scanner: closing index, nested quotes, escapes, bound, unterminated
+    assert _skip_backtick("`ab` c", 0) == 3
+    assert _skip_backtick("`a'`'b` c", 0) == 6
+    assert _skip_backtick('`a" "b` c', 0) == 6
+    assert _skip_backtick("`a\\`b` c", 0) == 5
+    assert _skip_backtick("`ab` c", 0, 3) == -1
+    assert _skip_backtick("`ab", 0) == -1
+    assert _skip_backtick('`a"b', 0) == -1
     # $( ) body scanner: balanced, quote-aware, len(s) when unterminated
     assert _skip_paren("echo a) tail", 0) == 6
     assert _skip_paren("a (b) c) d", 0) == 7
     assert _skip_paren("echo ')' x) y", 0) == 10
     assert _skip_paren('echo ")" x) y', 0) == 10
     assert _skip_paren("echo a", 0) == len("echo a")
+    assert _skip_paren("echo `)` x) y", 0) == 10
+    assert _skip_paren('echo "', 0) == len('echo "')
+    assert _skip_paren("echo `a", 0) == len("echo `a")
 
 
 def test_blank_strings_extracts_payloads_and_blanks_text():
