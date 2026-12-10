@@ -399,6 +399,8 @@ def test_scanner_helpers_pin_quote_and_paren_boundaries():
     assert _skip_backtick("`ab` c", 0, 3) == -1
     assert _skip_backtick("`ab", 0) == -1
     assert _skip_backtick('`a"b', 0) == -1
+    # a backtick inside a nested double quote does not close the outer substitution
+    assert _skip_backtick('`a "`x`" b` c', 0) == 10
     # $( ) body scanner: balanced, quote-aware, len(s) when unterminated
     assert _skip_paren("echo a) tail", 0) == 6
     assert _skip_paren("a (b) c) d", 0) == 7
