@@ -33,16 +33,15 @@ _SCRIPT = _REPO_ROOT / "scripts" / "framework" / "validate_agents.sh"
 
 _AGY_STUB = """#!/usr/bin/env bash
 adddir=""
-prompt=""
 prev=""
 for a in "$@"; do
     case "$prev" in
         --add-dir) adddir="$a" ;;
-        -p) prompt="$a" ;;
     esac
     prev="$a"
 done
-printf '%s' "$prompt" > "$AGY_STUB_PROMPT_LOG"
+# vendor_invoke (#2564) delivers the instruction on stdin, never as argv or -p.
+cat > "$AGY_STUB_PROMPT_LOG"
 total=0
 if [[ -n "$adddir" ]]; then
     for f in "$adddir"/*; do
@@ -125,7 +124,7 @@ def test_agy_receives_review_package_via_add_dir_not_argv(tmp_path):
     )
     assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr}"
 
-    # The -p argument itself must stay short (well under ARG_MAX) — it is an
+    # The stdin instruction itself must stay short (well under ARG_MAX) — it is an
     # instruction pointing at a file, never the review package's raw content.
     prompt_value = prompt_log.read_text()
     assert len(prompt_value) < 1000, prompt_value

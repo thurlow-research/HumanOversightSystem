@@ -2714,6 +2714,7 @@ def test_serialize_findings_budget_is_inclusive_at_both_levels(monkeypatch):
         ("binary_not_found", "vendor-unavailable:agy"),
         ("not_executable", "vendor-unavailable:agy"),
         ("exec_failed", "vendor-unavailable:agy"),
+        ("env_scrub_failed", "vendor-unavailable:agy"),
         ("something-else", "vendor-error:agy"),
         (None, "vendor-error:agy"),
     ],

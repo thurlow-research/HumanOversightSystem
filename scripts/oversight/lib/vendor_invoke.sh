@@ -228,7 +228,12 @@ _vendor_invoke_init_tmpdir() {
 _vendor_invoke_install_trap() {
     [[ -n "$_VENDOR_INVOKE_TRAP_INSTALLED" ]] && return 0
     _VENDOR_INVOKE_TRAP_INSTALLED=1
-    local sig existing_raw existing cleanup="rm -rf \"$_VENDOR_INVOKE_TMPDIR\""
+    local sig existing_raw existing q cleanup
+    # %q-quote the path (CWE-78, #2564 bounce F2): it is baked into trap source
+    # text, and TMPDIR is caller-controlled, so a `$(cmd)` or backtick in it
+    # would otherwise execute when the trap fires. %q yields a shell-safe word.
+    printf -v q '%q' "$_VENDOR_INVOKE_TMPDIR"
+    cleanup="rm -rf -- ${q}"
     for sig in EXIT INT TERM; do
         existing_raw="$(trap -p "$sig")"
         if [[ -n "$existing_raw" ]]; then

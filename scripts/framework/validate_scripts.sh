@@ -110,25 +110,26 @@ done
 command -v claude >/dev/null 2>&1 || { echo "ERROR: claude CLI required for the Opus script self-review (--skip not supported; this is the deterministic lane)" >&2; exit 2; }
 
 # DELIBERATE, TEMPORARY private copy — do not "finish the job" by migrating
-# this to with_timeout()/run_with_retry.sh. AD-16.6 (architect ruling, reversing
-# an earlier acceptance) keeps this file's own portable-fallback behavior
-# because the shared with_timeout() has no equivalent to it: on a host with
-# neither `timeout` nor `gtimeout`, this function's background-poll-and-kill
-# branch still terminates the call, where with_timeout would let it run
-# unbounded. That matters here specifically because run_reviewer's prompt
-# embeds KNOWN_ISSUES built from live `gh issue list` titles — attacker-
-# influenceable content, not just a portability nicety — so a run that can be
-# made to hang forever is a security-relevant gate that never returns a
-# verdict, not merely a slow one. Porting the fallback into with_timeout()
-# itself was rejected as the right fix in the wrong place: that helper has
-# five other live callers, including the blocking gates/secret_scan.sh and
-# gates/security_scan.sh, where the timeout argument is currently inert on an
-# affected host — porting the fallback there would newly let those gates
-# return 124 where they previously ran to completion, a behavior change that
-# needs its own reviewed slice. The fix (porting the fallback into
-# with_timeout(), AD-5.3) is tracked as #1757 — that issue is where it
-# belongs, not here.
-# ── Portable hard timeout (agy/codex can hang) — same pattern as validate_agents ──
+# this to with_timeout()/run_with_retry.sh. It now bounds the `claude` (opus-self)
+# lane ONLY: agy/codex moved to vendor_invoke() under ADR-1643 AD-16.8 (#2564).
+# AD-16.6 (architect ruling, reversing an earlier acceptance) keeps this
+# function's own portable-fallback behavior for the claude lane because the shared
+# with_timeout() has no equivalent to it: on a host with neither `timeout` nor
+# `gtimeout`, this function's background-poll-and-kill branch still terminates
+# the call, where with_timeout would let it run unbounded. That matters here
+# specifically because run_reviewer's prompt embeds KNOWN_ISSUES built from live
+# `gh issue list` titles — attacker-influenceable content, not just a portability
+# nicety — so a run that can be made to hang forever is a security-relevant gate
+# that never returns a verdict, not merely a slow one. Porting the fallback into
+# with_timeout() itself was rejected as the right fix in the wrong place: that
+# helper has five other live callers, including the blocking gates/secret_scan.sh
+# and gates/security_scan.sh, where the timeout argument is currently inert on an
+# affected host — porting the fallback there would newly let those gates return
+# 124 where they previously ran to completion, a behavior change that needs its
+# own reviewed slice. The fix (porting the fallback into with_timeout(), AD-5.3)
+# is tracked as #1757. This copy stays until W4c (#1756) and #1757 have BOTH
+# landed — that is where it belongs, not here.
+# ── Portable hard timeout for the claude (opus-self) lane ──
 _TIMEOUT_BIN=""
 if command -v timeout &>/dev/null; then _TIMEOUT_BIN="timeout"
 elif command -v gtimeout &>/dev/null; then _TIMEOUT_BIN="gtimeout"; fi
@@ -143,6 +144,12 @@ run_capped() {
     done
     wait "$pid"; return $?
 }
+
+# agy/codex launch through vendor_invoke (#2564): prompt on stdin, credential
+# names scrubbed from the vendor's environment. The private run_capped above stays
+# for the `claude` lane only (a recorded #1756/W4c exemption).
+# shellcheck source=scripts/oversight/lib/vendor_invoke.sh
+source "$ROOT/scripts/oversight/lib/vendor_invoke.sh"
 
 # ── Collect scripts (changed-only via --base, or all) ─────────────────────────
 collect_scripts() {
@@ -205,7 +212,7 @@ JSON_SCHEMA='Return JSON only — no prose outside the JSON block:
 } > "$OUTFILE"
 
 run_reviewer() {  # name, cli-kind
-    local name="$1" kind="$2" prompt out rc=0 body reason
+    local name="$1" kind="$2" prompt out rc=0 body reason pfile detail=""
     prompt="${LENS}
 
 ${KNOWN}
@@ -217,8 +224,24 @@ ${JSON_SCHEMA/REVIEWER/$name}"
     _TMP_CLEANUP+=("$out")
     case "$kind" in
         opus)  printf '%s' "$prompt" | run_capped "$AI_REVIEW_TIMEOUT" "$out" claude -p --model "$MODEL" || rc=$? ;;
-        agy)   run_capped "$AI_REVIEW_TIMEOUT" "$out" agy --sandbox -p "$prompt" || rc=$? ;;
-        codex) printf '%s' "$prompt" | run_capped "$AI_REVIEW_TIMEOUT" "$out" codex exec || rc=$? ;;
+        agy|codex)
+            pfile=$(vendor_invoke_tmpfile)
+            printf '%s' "$prompt" > "$pfile"
+            # Lens flags are the caller's: agy keeps --sandbox. A refusal or failure
+            # maps to rc 1; a vendor timeout keeps rc 124 so the reason text is kept.
+            if [[ "$kind" == "agy" ]]; then
+                vendor_invoke agy "$AI_REVIEW_TIMEOUT" "$pfile" "$out" --sandbox || rc=1
+            else
+                vendor_invoke codex "$AI_REVIEW_TIMEOUT" "$pfile" "$out" || rc=1
+            fi
+            [[ $rc -ne 0 && "$VENDOR_INVOKE_DETAIL" == "timeout" ]] && rc=124
+            # Keep vendor_invoke's detail in the recorded reason. A full-tree run
+            # builds a package well over agy's 180,000-byte ceiling, so agy is now
+            # refused (prompt_too_large) and recorded as a non-blocking error; the
+            # pre-#2564 argv launch hit E2BIG instead. The detail makes that visible.
+            [[ $rc -ne 0 ]] && detail=" [${VENDOR_INVOKE_DETAIL}]"
+            rm -f "$pfile"
+            ;;
     esac
     body=$(cat "$out" 2>/dev/null)
     rm -f "$out"
@@ -232,7 +255,7 @@ ${JSON_SCHEMA/REVIEWER/$name}"
     # optional 3P: a failure there is recorded as a non-blocking error (matching
     # validate_agents.sh's hang-guard) and the review continues.
     if [[ $rc -ne 0 || -z "${body//[[:space:]]/}" ]]; then
-        reason=$([[ $rc -eq 124 ]] && echo "timed out after ${AI_REVIEW_TIMEOUT}s" || echo "failed (rc=$rc) or produced empty output")
+        reason=$([[ $rc -eq 124 ]] && echo "timed out after ${AI_REVIEW_TIMEOUT}s" || echo "failed (rc=$rc)${detail} or produced empty output")
         if [[ "$kind" == "opus" ]]; then
             echo "  ERROR: required ${name} reviewer ${reason} — recording as BLOCKING (fail-closed, #669)" >&2
             body='{"reviewer":"'"$name"'","lens":"scripts","findings":[{"severity":"blocking","category":"fail-open","files":["<reviewer:'"$name"'>"],"description":"Required Opus scripts reviewer '"$reason"'; treated as a blocking finding so a hung/erroring deterministic reviewer cannot silently converge to PASS (#669).","fix":"Re-run validate_scripts.sh; if the failure recurs, investigate the reviewer hang/timeout before trusting the gate."}],"verdict":"request_changes","summary":"Required reviewer '"$reason"' — fail-closed (#669)."}'
