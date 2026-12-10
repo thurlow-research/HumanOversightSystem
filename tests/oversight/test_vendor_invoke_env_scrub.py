@@ -682,3 +682,41 @@ def test_preexisting_exit_trap_still_runs_with_hostile_tmpdir(tmp_path, hostile)
     assert marker.exists(), "pre-existing EXIT trap was clobbered"
     assert _no_canary(tmp_path)
     assert not list(tmpdir.glob("hos_vendor_invoke.*"))
+
+
+@pytest.mark.parametrize("sig", ["INT", "TERM"])
+def test_cleanup_trap_runs_on_signal_not_only_on_exit(tmp_path, sig):
+    """The cleanup is chained onto INT and TERM as well as EXIT (D-6)."""
+    result, _, _ = _run_trap_snippet(
+        tmp_path,
+        "plain",
+        f'd="$_VENDOR_INVOKE_TMPDIR"; kill -{sig} $$; '
+        '[[ -d "$d" ]] && echo "STATE=STILL" || echo "STATE=GONE"; exit 0',
+    )
+    assert "STATE=GONE" in result.stdout, (result.stdout, result.stderr)
+
+
+def test_cleanup_trap_handles_option_looking_relative_tmpdir(tmp_path):
+    """`rm -rf --`: a temp-dir path beginning with `-` must not be parsed as an rm option."""
+    scratch = tmp_path / "scratch"
+    (scratch / "-opt").mkdir(parents=True)
+    env = child_env(dict(os.environ))
+    assert env is not None
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{_VENDOR_INVOKE_SH}"; '
+            'rm -rf -- "$_VENDOR_INVOKE_TMPDIR"; trap - EXIT INT TERM; '
+            "_VENDOR_INVOKE_TRAP_INSTALLED=; _VENDOR_INVOKE_TMPDIR=-opt; "
+            "_vendor_invoke_init_tmpdir; exit 0",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(scratch),
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "invalid option" not in result.stderr, result.stderr
+    assert not (scratch / "-opt").exists(), "cleanup did not remove the option-looking path"

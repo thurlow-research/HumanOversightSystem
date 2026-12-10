@@ -325,3 +325,50 @@ def test_the_sweep_ignores_non_launches():
         assert not _is_launch(line, False), f"sweep false-positives on {line!r}"
     assert not _is_launch('return ["agy"]', True)
     assert not _is_launch('VENDORSETS = ("none", "agy", "agy+codex")', True)
+
+
+def test_scanner_helpers_pin_quote_and_paren_boundaries():
+    """Unit pins for the string scanner itself (mutation-hardening, #2564 bounce delta)."""
+    # single quotes: no escapes, index lands just past the closing quote
+    assert _skip_single("'ab' c", 0) == 4
+    assert _skip_single("'a\\' b'", 0) == 4
+    assert _skip_single("'open", 0) == len("'open")
+    # double quotes: backslash escapes, and a nested $( ) hides its inner quotes
+    assert _skip_double('"a\\"b" t', 0) == len('"a\\"b"')
+    nested = '"$(echo "a")"'
+    assert _skip_double(nested + " tail", 0) == len(nested)
+    # $( ) body scanner: balanced, quote-aware, len(s) when unterminated
+    assert _skip_paren("echo a) tail", 0) == 6
+    assert _skip_paren("a (b) c) d", 0) == 7
+    assert _skip_paren("echo ')' x) y", 0) == 10
+    assert _skip_paren('echo ")" x) y', 0) == 10
+    assert _skip_paren("echo a", 0) == len("echo a")
+
+
+def test_blank_strings_extracts_payloads_and_blanks_text():
+    payloads: list = []
+    assert _blank_strings("echo 'agy -p x' \"codex exec\"", payloads) == 'echo "" ""'
+    assert payloads == []
+    payloads = []
+    assert _blank_strings('x="$(a (b) c)" y', payloads) == 'x="" y'
+    assert payloads == ["a (b) c"]
+    payloads = []
+    assert _blank_strings('x="`b c`" y', payloads) == 'x="" y'
+    assert payloads == ["b c"]
+    # an unterminated quote is left as-is (conservative for a security guard)
+    assert _blank_strings("echo 'x; agy -p y", []) == "echo 'x; agy -p y"
+    assert _blank_strings('echo "x; agy -p y', []) == 'echo "x; agy -p y'
+
+
+def test_sweep_scanner_edge_shapes():
+    # unterminated (multi-line) quotes still expose a launch on the line
+    assert _is_launch('echo "start; agy -p hi', False)
+    assert _is_launch("echo 'start; agy -p hi", False)
+    # an escaped quote outside a string does not open one
+    assert _is_launch("echo \\'; agy -p x; echo \\'", False)
+    # unterminated backtick inside a closed double string runs to the closing quote
+    assert _is_launch('x="`codex exec"', False)
+    # quoted text is inert, and a closed backtick does not leak its tail as a command
+    assert not _is_launch("echo 'x; agy -p y'", False)
+    assert not _is_launch('echo "x; agy -p y"', False)
+    assert not _is_launch('echo "`date` agy -p hi"', False)
