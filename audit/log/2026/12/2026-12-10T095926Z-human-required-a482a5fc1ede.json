@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","decision":"HUMAN_REQUIRED","event":"human-required","expected_action":"APPROVE","head_sha":"c0f7ad9399f63c34cdc4daa5f96752c5011f6283","pr":2620,"reason_category":"GATE_UNSATISFIED","review_id":6277552186,"summary":"Protected/CODEOWNERS-owned surfaces changed and evaluator CONDITIONAL_PROCEED; CODEOWNERS human approval required","tier":"HIGH"}
