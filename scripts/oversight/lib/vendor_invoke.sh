@@ -71,9 +71,12 @@
 # stays alive as the parent for the whole run, so every value would sit in its
 # world-readable /proc/<pid>/cmdline, CWE-214.) The caller's shell is unchanged.
 #
-# NAMES come from the FULL inherited environment, via `env -0` written to a file in
-# this helper's temp dir and parsed NUL by NUL, so entries bash passes to children
-# but `compgen -e` omits (e.g. `OTHER-TOKEN`) are classified too. The policy lives
+# NAMES come from the FULL inherited environment, via `env -0` piped through
+# `LC_ALL=C sed -z -e '/=/!Q 3' -e 's/=.*//'` into a file in this helper's temp
+# dir (#2564 S2, ADR-1683 D-9): the file holds NAMES ONLY, never a value byte, and
+# is parsed NUL by NUL, so entries bash passes to children but `compgen -e` omits
+# (e.g. `OTHER-TOKEN`) are classified too. LC_ALL=C is mandatory: under UTF-8 `.`
+# does not match an invalid byte and value bytes would survive. The policy lives
 # in ONE place, `_vendor_invoke_scrub_names` (evaluated at call time), which fills
 # _VENDOR_INVOKE_SCRUB_NAMES. Per name, in order:
 #   1. exact, case-sensitive vendor-auth allowlist -> KEEP: OPENAI_API_KEY,
@@ -83,23 +86,33 @@
 #   3. otherwise, matched case-insensitively (`nocasematch`, under LC_ALL=C so a
 #      tr_TR locale cannot mis-fold `i`), SCRUB when the name
 #        - contains TOKEN, SECRET, PASSWORD, PASSWD or PEM; or
-#        - starts with ANTHROPIC_, GITHUB_ or GH_; or
-#        - ends with _KEY (which covers _API_KEY) or _CREDENTIALS;
-#      everything else (PATH, HOME, TMPDIR, XDG_*, LANG/LC_*, vendor config, and
-#      non-matching odd names such as `weird.name`) is KEPT.
+#        - starts with ANTHROPIC_, GITHUB_, GH_, GIT_CONFIG_KEY_,
+#          GIT_CONFIG_VALUE_ or BASH_FUNC_; or
+#        - starts with NPM_CONFIG_ and contains _AUTH; or
+#        - ends with _KEY (which covers _API_KEY), _CREDENTIALS, _ACCESS_KEY_ID
+#          or _PAT; or
+#        - ends with DATABASE_URL;
+#      everything else (PATH, HOME, TMPDIR, XDG_*, LANG/LC_*, HTTPS_PROXY,
+#      NPM_CONFIG_CACHE, GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM, vendor config, and
+#      non-matching odd names such as `weird.name`) is KEPT. There is no blanket
+#      *_URL and no blanket NPM_CONFIG_* rule (#2564 S2, ADR-1683 D-10).
 # The core set (GH_TOKEN, GITHUB_TOKEN, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN,
 # CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, HOS_WORKER_PEM,
-# HOS_OVERSEER_PEM, HOS_HUMAN_PEM) is passed to `env -u` on EVERY launch, whatever
-# the listing returned (`env -u` of an unset name is harmless).
+# HOS_OVERSEER_PEM, HOS_HUMAN_PEM, GIT_CONFIG_COUNT, GIT_CONFIG_PARAMETERS,
+# GIT_ASKPASS, SSH_ASKPASS, SSH_AUTH_SOCK) is passed to `env -u` on EVERY launch,
+# whatever the listing returned (`env -u` of an unset name is harmless). The git
+# credential-helper triple and askpass/agent names are D-8.
 #
 # FAIL CLOSED: vendor_invoke refuses to launch (class `harness`, detail
 # `env_scrub_failed`, return 1, the vendor is never started) when the listing
-# cannot be trusted: no temp file; `env -0` fails or is unsupported (a platform
-# without `env -0` refuses rather than leaks); the listing is empty; or any entry
-# lacks `=` or has an empty name; or the output ends in an unterminated record
-# (`env -0` NUL-terminates every entry, so newline-framed or truncated output is
-# refused). The allowlist and core comparisons are case-sensitive even when the
-# caller has `nocasematch` enabled (the caller's state is restored).
+# cannot be trusted: no temp file; `env -0` or `sed` fails (PIPESTATUS, captured
+# on the very next statement; a platform without `env -0` refuses rather than
+# leaks; sed exits 3 on an entry lacking `=`); the listing is empty or missing;
+# any name is empty; or the output ends in an unterminated record (`env -0`
+# NUL-terminates every entry, and `sed -z` preserves a missing final NUL, so
+# newline-framed or truncated output is refused). The listing file is 0600 in the
+# 0700 helper dir and removed on every path. The allowlist and core comparisons are case-sensitive
+# even when the caller has `nocasematch` enabled (the caller's state is restored).
 #
 # shellcheck disable=SC2034
 # The six VENDOR_INVOKE_* globals are this library's public output contract,
@@ -298,6 +311,7 @@ if ! declare -p _VENDOR_INVOKE_CORE_SCRUB &>/dev/null; then
         GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
         CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
         HOS_WORKER_PEM HOS_OVERSEER_PEM HOS_HUMAN_PEM
+        GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS SSH_ASKPASS SSH_AUTH_SOCK
     )
 fi
 
@@ -325,6 +339,10 @@ _vendor_invoke_matches_pattern() {
     case "$1" in
         *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*PEM*|ANTHROPIC_*|GITHUB_*|GH_*|*_KEY|*_CREDENTIALS)
             rc=0 ;;
+        GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*|*_ACCESS_KEY_ID|*_PAT|*DATABASE_URL|BASH_FUNC_*)
+            rc=0 ;;
+        NPM_CONFIG_*_AUTH*)
+            rc=0 ;;
     esac
     if [[ "$had_nocase" -eq 1 ]]; then shopt -s nocasematch; else shopt -u nocasematch; fi
     return "$rc"
@@ -349,22 +367,24 @@ _vendor_invoke_scrub_names() {
 
 _vendor_invoke_scrub_names_impl() {
     _VENDOR_INVOKE_SCRUB_NAMES=()
-    local listing entry="" name rc=0
+    local listing name=""
+    local -a pst
     listing="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX")" || return 1
-    env -0 > "$listing" 2>/dev/null || rc=$?
-    if [[ "$rc" -ne 0 || ! -s "$listing" ]]; then
+    # Names only (#2564 S2, ADR-1683 D-9): sed strips every value before it reaches
+    # the file. LC_ALL=C is mandatory: under UTF-8 `.` skips invalid bytes and would
+    # leave value bytes behind. `/=/!Q 3` exits 3 on a record lacking `=`.
+    env -0 2>/dev/null | LC_ALL=C sed -z -e '/=/!Q 3' -e 's/=.*//' > "$listing"
+    pst=("${PIPESTATUS[@]}")
+    if [[ "${pst[0]:-1}" -ne 0 || "${pst[1]:-1}" -ne 0 || ! -s "$listing" ]]; then
         rm -f "$listing"
         return 1
     fi
     # `env -0` NUL-terminates EVERY entry, so every record read here is complete.
-    while IFS= read -r -d '' entry; do
-        # Strict shape: `NAME=...` with a non-empty NAME. Anything else is a
-        # malformed listing and must refuse, never be skipped.
-        if [[ "$entry" != *=* || -z "${entry%%=*}" ]]; then
+    while IFS= read -r -d '' name; do
+        if [[ -z "$name" ]]; then
             rm -f "$listing"
             return 1
         fi
-        name="${entry%%=*}"
         case "$name" in
             OPENAI_API_KEY|CODEX_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_APPLICATION_CREDENTIALS)
                 continue ;;
@@ -376,7 +396,7 @@ _vendor_invoke_scrub_names_impl() {
     rm -f "$listing"
     # A non-empty remainder is an unterminated trailing record (newline-framed or
     # truncated output): refuse.
-    [[ -z "$entry" ]] || return 1
+    [[ -z "$name" ]] || return 1
     return 0
 }
 
