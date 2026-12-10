@@ -358,6 +358,7 @@ def test_r12_at_or_below_ceiling_non_protected_never_triggers(surfaces_root):
 
 DEFAULT_OVERSEER_HANDLE = "hos-overseer-hos[bot]"
 DEFAULT_PR_AUTHOR = "some-pr-author"
+SUBMIT_HEAD = "a1" * 20
 
 
 def _make_submit_ctx(tmp_path, *, overseer_handle=DEFAULT_OVERSEER_HANDLE, ceiling="HIGH"):
@@ -384,6 +385,7 @@ def _make_submit_args(
     app="overseer",
     disposition="default",
     expected_action=None,
+    expected_head=None,
 ):
     if disposition == "default":
         disposition = "AUTO_MERGE" if event == "approve" else "PROPOSE_ONLY"
@@ -397,6 +399,7 @@ def _make_submit_args(
         body_file=str(body_file),
         disposition=disposition,
         expected_action=expected_action,
+        expected_head=expected_head,
     )
 
 
@@ -409,7 +412,7 @@ def submit_preamble_mocks(monkeypatch):
         gh,
         "get_pull",
         lambda o, r, n: {
-            "head": {"sha": "sha1"},
+            "head": {"sha": SUBMIT_HEAD},
             "user": {"login": DEFAULT_PR_AUTHOR},
             "requested_reviewers": [],
             "review_comments": 0,
@@ -556,6 +559,7 @@ class GateKit:
             body = f"a verdict body\n\nExpected action: **{kw['expected_action']}**\n"
         if body is not None:
             self.body_file.write_text(body)
+        kw.setdefault("expected_head", self.head)
         args = _make_submit_args(self.body_file, event=event, tier=tier, **kw)
         return cli._cmd_submit_verdict(args, self.ctx)
 
@@ -586,13 +590,13 @@ def test_s1_direct_l2_approve_refuses_on_bot_login_mismatch(
     body_file = tmp_path / "body.md"
     body_file.write_text("a verdict body\n")
     ctx = _make_submit_ctx(tmp_path)
-    outcome = cli._cmd_submit_verdict(_make_submit_args(body_file), ctx)
+    outcome = cli._cmd_submit_verdict(_make_submit_args(body_file, expected_head=SUBMIT_HEAD), ctx)
     assert outcome.exit_code == 3
     # D-1 (#2174) now catches the mismatch first: every overseer call carries a
     # disposition (D-0), and a disposition requires the matching identity.
     assert outcome.payload["refusal_reason"] == "disposition_requires_overseer_identity"
     assert outcome.payload["refused"] is True
-    assert outcome.payload["commit_id"] == "sha1"
+    assert outcome.payload["commit_id"] == SUBMIT_HEAD
     assert outcome.payload["refusal_reason"] != "approve_requires_overseer_identity"
 
 
@@ -1066,11 +1070,23 @@ def test_g1c_14_a_held_head_lock_makes_the_record_unverifiable(kit, monkeypatch)
 
 
 @pytest.mark.parametrize("which", ["head", "base"])
-def test_g1c_15_a_non_sha_head_or_base_is_missing(kit, which):
+def test_g1c_15_an_unresolvable_head_or_non_sha_base_is_missing(kit, which):
     kit.write("agy")
-    kit.pull[which] = {"sha": "not-a-sha"}
-    _refused(kit.submit(tier="MEDIUM"), "second_review_record_missing")
+    if which == "head":
+        # A well-formed head that is no commit in the kit's repo: H-0 passes
+        # (expected equals fetched), G1c's pinned_base gets a failing merge-base.
+        kit.pull["head"] = {"sha": "e" * 40}
+        expected_head = "e" * 40
+    else:
+        kit.pull["base"] = {"sha": "not-a-sha"}
+        expected_head = kit.head
+    _refused(kit.submit(tier="MEDIUM", expected_head=expected_head), "second_review_record_missing")
     assert kit.posted == []
+
+
+def test_g1c_15c_pinned_base_rejects_a_non_sha_head(kit):
+    assert osr.pinned_base(kit.root, kit.base, "not-a-sha") is None
+    assert osr.pinned_base(kit.root, kit.base, kit.head) == kit.base
 
 
 def test_g1c_15b_a_missing_base_is_missing(kit):
@@ -1392,7 +1408,12 @@ def test_mk_11_marker_record_ignores_a_tiered_record_when_the_base_cannot_be_pin
 @pytest.mark.parametrize("app", ["overseer", "worker"])
 def test_mk_10_d4_refuses_any_check_marker_mention_after_nfkc(kit, body, posts, app):
     ctx = kit.ctx
-    kwargs = {"event": "comment", "disposition": "PROPOSE_ONLY", "expected_action": "APPROVE"}
+    kwargs = {
+        "event": "comment",
+        "disposition": "PROPOSE_ONLY",
+        "expected_action": "APPROVE",
+        "expected_head": kit.head,
+    }
     if app == "worker":
         ctx = dataclasses.replace(ctx, app_role="worker")
         kwargs = {"event": "comment", "app": "worker", "disposition": None}
@@ -1412,7 +1433,12 @@ def test_mk_10_d4_refuses_any_check_marker_mention_after_nfkc(kit, body, posts, 
 def test_mk_10b_d4_still_refuses_an_interim_signoff_line_but_allows_a_mid_line_mention(kit):
     roa = cli._load_require_overseer_approval()
     kit.body_file.write_text(f"  {roa.MARKER_PREFIX} x\n")
-    kwargs = {"event": "comment", "disposition": "PROPOSE_ONLY", "expected_action": "APPROVE"}
+    kwargs = {
+        "event": "comment",
+        "disposition": "PROPOSE_ONLY",
+        "expected_action": "APPROVE",
+        "expected_head": kit.head,
+    }
     outcome = cli._cmd_submit_verdict(_make_submit_args(kit.body_file, **kwargs), kit.ctx)
     assert outcome.exit_code == 2 and kit.posted == []
     kit.body_file.write_text(

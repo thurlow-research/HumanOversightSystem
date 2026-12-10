@@ -339,12 +339,37 @@ class Harness:
         env_path.write_text(DEFAULT_ENV.replace(f'"{DEFAULT_BOT_LOGIN}"', f'"{handle}"', 1))
 
     @staticmethod
+    def _with_default_expected_head(args):
+        """D-0b (#2601): an approval names the head it proved. Existing tests
+        predate the flag, so supply the stub PR's head unless the test set its
+        own (an explicit --expected-head always wins)."""
+        if "--no-default-expected-head" in args:
+            return [a for a in args if a != "--no-default-expected-head"]
+        if not args or args[0] != "submit-verdict" or "--expected-head" in args:
+            return list(args)
+
+        def flag_value(flag):
+            if flag not in args:
+                return None
+            i = args.index(flag)
+            return args[i + 1] if i + 1 < len(args) else None
+
+        approves = (
+            flag_value("--event") == "approve" or flag_value("--expected-action") == "APPROVE"
+        )
+        if not approves:
+            return list(args)
+        return [*args, "--expected-head", DEFAULT_HEAD_SHA]
+
+    @staticmethod
     def _with_default_disposition(args):
         """D-0 (#2174): every overseer call carries --disposition. Existing
         tests predate the flag and exercise the guards, not the disposition,
         so supply the neutral one (AUTO_MERGE for an approve, PROPOSE_ONLY
         for a comment, HUMAN_REQUIRED for a reviewer request) unless the test
-        set its own or opted out with --no-default-disposition."""
+        set its own or opted out with --no-default-disposition. D-0b (#2601):
+        `_with_default_expected_head`, which runs next, supplies the PROPOSE_ONLY
+        default's --expected-head."""
         if "--no-default-disposition" in args:
             return [a for a in args if a != "--no-default-disposition"]
         if "--disposition" in args or "overseer" not in args:
@@ -353,7 +378,13 @@ class Harness:
             return [*args, "--disposition", "HUMAN_REQUIRED"]
         if "approve" in args:
             return [*args, "--disposition", "AUTO_MERGE"]
-        return [*args, "--disposition", "PROPOSE_ONLY", "--expected-action", "APPROVE"]
+        return [
+            *args,
+            "--disposition",
+            "PROPOSE_ONLY",
+            "--expected-action",
+            "APPROVE",
+        ]
 
     def osr_record(self, pr, vendorset, *, head=DEFAULT_HEAD_SHA, **over):
         """Write the overseer's own second-review record G1c reads (#2357 S1b), through the
@@ -407,6 +438,7 @@ class Harness:
     def run(self, args, env_overrides=None):
         args = self._with_default_osr_record(args)
         args = self._with_default_disposition(args)
+        args = self._with_default_expected_head(args)
         env = {
             "PATH": f"{self.stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
             "CAPTURE_FILE": str(self.capture_file),
@@ -732,6 +764,8 @@ def test_w6_token_revoked_exactly_once_on_sigterm(h):
         "PROPOSE_ONLY",
         "--expected-action",
         "APPROVE",
+        "--expected-head",
+        DEFAULT_HEAD_SHA,
     ]
     proc = subprocess.Popen(
         [BASH, str(h.repo_root / "bootstrap" / "pr_review.sh"), *full_args],
@@ -2626,3 +2660,263 @@ def test_wr_mk_01_the_posted_approve_body_carries_the_check_marker(h):
     record = _parse_stdout_json(result)
     assert record["check_marker"] == expected
     assert record["second_review"]["verdict"] == "approve"
+
+
+# --------------------------------------------------------------------------- #
+# EH-01..EH-08 — delta 10 (#2601): --expected-head binds a verdict to the head
+# the overseer proved. TD-2542-S1 §8.3.
+# --------------------------------------------------------------------------- #
+
+MISMATCH_HEAD = "d" * 40
+EH_ERROR = "--expected-head is required with --event approve or --expected-action APPROVE"
+
+
+def _eh_args(body_file, event, disposition, action=None, *, head=None, tier="LOW"):
+    args = [
+        "submit-verdict",
+        "--app",
+        "overseer",
+        "--pr",
+        "42",
+        "--event",
+        event,
+        "--tier",
+        tier,
+        "--body-file",
+        str(body_file),
+        "--disposition",
+        disposition,
+    ]
+    if action is not None:
+        args += ["--expected-action", action]
+    if head is not None:
+        args += ["--expected-head", head]
+    return args
+
+
+def _eh_run(h, event, disposition, action=None, *, head=None, env=None, no_default=False):
+    args = _eh_args(h.body_file, event, disposition, action, head=head)
+    if no_default:
+        args.append("--no-default-expected-head")
+    return h.run(args, env_overrides=env)
+
+
+def _eh_assert_refused_untouched(h, result):
+    assert result.returncode == 3, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["refused"] is True
+    assert record["refusal_reason"] == "expected_head_mismatch"
+    assert record["expected_head"] == MISMATCH_HEAD
+    assert record["commit_id"] == DEFAULT_HEAD_SHA
+    assert not record.get("skipped")
+    assert not record.get("posted")
+    assert "GH_STDIN_BODY:" not in h.capture()
+    assert _audit_records(h) == []
+    osr_dir = h.repo_root / ".claudetmp"
+    assert not osr_dir.exists() or not any(
+        p.name.endswith(("-raise.json", "-pending.json", ".lock")) for p in osr_dir.rglob("*")
+    )
+
+
+@pytest.mark.parametrize(
+    "event,disposition,action",
+    [
+        ("comment", "PROPOSE_ONLY", "APPROVE"),
+        ("approve", "AUTO_MERGE", None),
+        # Non-approving verdicts are bound too: H-0 must not be gated on approval
+        # (TD-2542-S1 §4.4 item 5).
+        ("comment", "HUMAN_REQUIRED", "DO_NOT_MERGE"),
+        ("comment", "HUMAN_REQUIRED", "OTHER"),
+    ],
+)
+def test_eh_01_mismatched_expected_head_is_refused_and_nothing_is_written(
+    h, event, disposition, action
+):
+    _body(h, "APPROVE")
+    result = _eh_run(h, event, disposition, action, head=MISMATCH_HEAD)
+    _eh_assert_refused_untouched(h, result)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["C" * 40, "c" * 39, "c" * 41, "c" * 12, "g" * 40, "", "c" * 40 + "\n"],
+    ids=["upper", "39", "41", "12", "non-hex", "empty", "trailing-newline"],
+)
+def test_eh_02_malformed_expected_head_is_a_usage_error_before_any_github_call(h, bad):
+    _body(h, "APPROVE")
+    result = _eh_run(h, "comment", "PROPOSE_ONLY", "APPROVE", head=bad)
+    assert result.returncode == 2, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert _ENVELOPE_KEYS <= record.keys()
+    assert "--expected-head" in (record.get("error") or "")
+    assert "GH_CALLED_WITH" not in h.capture()
+    assert "GH_STDIN_BODY:" not in h.capture()
+
+
+@pytest.mark.parametrize(
+    "event,disposition,action",
+    [
+        ("comment", "PROPOSE_ONLY", "APPROVE"),
+        ("comment", "HUMAN_REQUIRED", "APPROVE"),
+        ("approve", "HUMAN_REQUIRED", "APPROVE"),
+        ("approve", "AUTO_MERGE", None),
+        ("approve", "AUTO_MERGE", "NO_ACTION"),
+    ],
+)
+def test_eh_03_approval_without_expected_head_is_a_usage_error(h, event, disposition, action):
+    _body(h, "APPROVE")
+    # --no-default-expected-head stops the harness injecting the default head.
+    result = _eh_run(h, event, disposition, action, no_default=True)
+    assert result.returncode == 2, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert _ENVELOPE_KEYS <= record.keys()
+    assert EH_ERROR in (record.get("error") or "")
+    assert "GH_CALLED_WITH" not in h.capture()
+    assert "GH_STDIN_BODY:" not in h.capture()
+    assert "--expected-head" not in h.capture()
+
+
+def test_eh_03_control_the_default_head_helper_does_inject_when_not_bypassed(h):
+    """Guards EH-03 against a vacuous pass: without the opt-out the same argv succeeds."""
+    _body(h, "APPROVE")
+    result = _eh_run(h, "comment", "PROPOSE_ONLY", "APPROVE")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_eh_04_matching_expected_head_posts_on_that_head(h):
+    _body(h, "APPROVE")
+    result = _eh_run(h, "comment", "PROPOSE_ONLY", "APPROVE", head=DEFAULT_HEAD_SHA)
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["posted"] is True
+    lines = [x for x in h.capture().splitlines() if x.startswith("GH_STDIN_BODY:")]
+    assert len(lines) == 1
+    payload = json.loads(lines[0][len("GH_STDIN_BODY:") :])
+    assert payload["commit_id"] == DEFAULT_HEAD_SHA
+    assert f"commit `{DEFAULT_HEAD_SHA[:12]}`" in payload["body"]
+    assert f"head={DEFAULT_HEAD_SHA} -->" in payload["body"]
+
+
+@pytest.mark.parametrize(
+    "action,disposition", [("OTHER", "HUMAN_REQUIRED"), ("DO_NOT_MERGE", "HUMAN_REQUIRED")]
+)
+def test_eh_05_expected_head_stays_optional_for_non_approval_verdicts(h, action, disposition):
+    _body(h, action.replace("_", " "))
+    result = _eh_run(h, "comment", disposition, action, no_default=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _parse_stdout_json(result)["posted"] is True
+
+
+def test_eh_08_h0_refuses_even_when_g1c_would_pass(h):
+    _body(h, "APPROVE")
+    h.osr_record(42, "none")  # a valid record exists for the stub head
+    result = _eh_run(h, "approve", "AUTO_MERGE", head=MISMATCH_HEAD)
+    _eh_assert_refused_untouched(h, result)
+    # Control: with the matching head the same state posts, so the refusal is H-0 alone.
+    (h.tmp / "control").mkdir()
+    h2 = Harness(h.tmp / "control")
+    _body(h2, "APPROVE")
+    ok = _eh_run(h2, "approve", "AUTO_MERGE", head=DEFAULT_HEAD_SHA)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert _parse_stdout_json(ok)["posted"] is True
+
+
+def _eh_gate_args(h, app, event, tier, disposition, action):
+    args = [
+        "submit-verdict",
+        "--app",
+        app,
+        "--pr",
+        "42",
+        "--event",
+        event,
+        "--tier",
+        tier,
+        "--body-file",
+        str(h.body_file),
+        "--expected-head",
+        MISMATCH_HEAD,
+    ]
+    if disposition is not None:
+        args += ["--disposition", disposition]
+    if action is not None:
+        args += ["--expected-action", action]
+    return args
+
+
+@pytest.mark.parametrize(
+    "app,event,tier,disposition,action",
+    [
+        # D-1: a disposition from a non-overseer identity.
+        ("worker", "comment", "LOW", "HUMAN_REQUIRED", "APPROVE"),
+        # D-2: disposition inconsistent with the event.
+        ("overseer", "approve", "LOW", "PROPOSE_ONLY", "APPROVE"),
+        # D-3: expected action missing for the disposition (would be a usage error, exit 2).
+        ("overseer", "comment", "LOW", "PROPOSE_ONLY", None),
+        # G0: a non-overseer app asking to approve.
+        ("worker", "approve", "LOW", None, None),
+        # G1: approval above the overseer ceiling.
+        ("overseer", "approve", "CRITICAL", "AUTO_MERGE", None),
+    ],
+    ids=["d1", "d2", "d3", "g0", "g1"],
+)
+def test_eh_09_h0_precedes_every_disposition_and_approval_gate_after_it(
+    h, app, event, tier, disposition, action
+):
+    """H-0 is checked before D-1, D-2, D-3, G0 and G1, so a moved head is always the stated reason.
+
+    Each argv would be refused by its own gate (exit 3 or, for D-3, exit 2) if it reached it with
+    a matching head; with a mismatched head the head-mismatch refusal must win.
+    """
+    _body(h, "APPROVE")
+    args = _eh_gate_args(h, app, event, tier, disposition, action)
+    result = h.run(args)
+    assert result.returncode == 3, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["refusal_reason"] == "expected_head_mismatch"
+    assert record["commit_id"] == DEFAULT_HEAD_SHA
+    assert "GH_STDIN_BODY:" not in h.capture()
+
+
+def test_eh_06a_h0_precedes_the_already_approved_skip_g3(h):
+    _body(h, "APPROVE")
+    approved = {
+        "id": 7100,
+        "user": {"login": DEFAULT_BOT_LOGIN, "type": "Bot"},
+        "state": "APPROVED",
+        "commit_id": DEFAULT_HEAD_SHA,
+        "body": "earlier approval\n",
+        "submitted_at": "2026-01-01T00:00:01Z",
+        "html_url": "https://example.test/r/7100",
+    }
+    env = {"PR_REVIEWS_JSON": json.dumps([approved])}
+    # Control: with the matching head, G3 does skip.
+    ctl = _eh_run(h, "approve", "AUTO_MERGE", head=DEFAULT_HEAD_SHA, env=env)
+    assert ctl.returncode == 0, ctl.stdout + ctl.stderr
+    assert _parse_stdout_json(ctl)["skip_reason"] == "already_approved_on_head"
+    result = _eh_run(h, "approve", "AUTO_MERGE", head=MISMATCH_HEAD, env=env)
+    assert result.returncode == 3, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["refusal_reason"] == "expected_head_mismatch"
+    assert not record.get("skipped")
+
+
+def test_eh_06b_h0_precedes_the_interim_signoff_skip_g6(h):
+    _body(h, "APPROVE", extra="reworded\n")
+    env = {"PR_REVIEWS_JSON": json.dumps([_prior_signoff(h, "APPROVE")])}
+    ctl = _eh_run(h, "comment", "PROPOSE_ONLY", "APPROVE", head=DEFAULT_HEAD_SHA, env=env)
+    assert ctl.returncode == 0, ctl.stdout + ctl.stderr
+    assert _parse_stdout_json(ctl)["skip_reason"] == "interim_signoff_on_head"
+    result = _eh_run(h, "comment", "PROPOSE_ONLY", "APPROVE", head=MISMATCH_HEAD, env=env)
+    assert result.returncode == 3, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["refusal_reason"] == "expected_head_mismatch"
+    assert not record.get("skipped")
+
+
+def test_eh_07_the_wrapper_passes_expected_head_through_and_returns_the_cli_envelope(h):
+    _body(h, "APPROVE")
+    result = _eh_run(h, "comment", "PROPOSE_ONLY", "APPROVE", head=MISMATCH_HEAD)
+    _eh_assert_refused_untouched(h, result)
+    record = _parse_stdout_json(result)
+    assert _ENVELOPE_KEYS <= record.keys()
