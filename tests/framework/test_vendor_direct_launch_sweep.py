@@ -21,7 +21,8 @@ KNOWN STATIC LIMIT: a launch through variable indirection (`"$AGY_BIN" ...`,
 caught: `eval "agy ..."`-style indirection, an absolute-path launch (`/usr/bin/agy ...`),
 and a quoted or escaped command name (`"agy" ...`, `\\agy ...`, `a"g"y ...`). The scan is
 line-based, so a line that closes a string opened on a previous line can desync quote
-pairing (e.g. `world" ; agy -p x ; echo "foo`) and hide a launch.
+pairing (e.g. `world" ; agy -p x ; echo "foo`) and hide a launch. An assignment prefix
+whose value has a backslash-escaped space (`FOO=a\\ b agy ...`) is likewise not matched.
 """
 
 import re
@@ -41,10 +42,13 @@ _WRAP = r"\b(?:timeout|gtimeout|with_timeout|run_capped|env|nohup|exec|xargs|sud
 # The vendor word must be followed by something a command takes (end of line, a
 # flag, `exec`, a redirect/pipe/continuation, an expansion or a quote) — prose such
 # as "(agy at 0.30" is not a launch.
-# `VAR=value agy ...` — an assignment prefix does not change command position.
-_ASSIGN = r"(?:^|[|&;({]\s*)(?:[A-Za-z_]\w*=\S*\s+)+"
+# `VAR=value agy ...` — an assignment prefix does not change command position, so it
+# is allowed after ANY `_START` (indent, keyword, `!`, backtick, `$(`, case-arm `)`).
+# The value may not run into an unclosed `$(`/backtick (that is a command substitution
+# whose words are arguments, e.g. `OUT=$(helper codex x)`), only a closed `$(...)`.
+_ASSIGN = r"(?:[A-Za-z_]\w*=(?:[^\s(`]|\$\([^)]*\))*\s+)*"
 _SHELL_LAUNCH = re.compile(
-    rf"(?:{_START}|{_WRAP}|{_ASSIGN})(?:agy|codex)(?=\s*$|\s+(?:-|exec\b|login\b|[<>|&;$\"'\\]))"
+    rf"(?:{_START}{_ASSIGN}|{_WRAP})(?:agy|codex)(?=\s*$|\s+(?:-|exec\b|login\b|[<>|&;$\"'\\]))"
 )
 # String contents are message/JSON text, not commands — except the script handed
 # to `sh -c '...'` (the old codex launch hid there, see _DASH_C) and command
@@ -366,6 +370,35 @@ def test_the_sweep_fires_on_direct_launch_shapes():
         "*) codex exec < f ;;",
         "elif agy -p x; then",
         "coproc agy -p x",
+        # an assignment prefix after ANY command position (PR #2624 bounce F1)
+        '    GH_TOKEN=foo agy --sandbox < "$f"',
+        '\tFOO=1 codex exec < "$f"',
+        "    FOO=1 BAR=2 agy --sandbox < f",
+        "then FOO=1 agy --sandbox",
+        "do GH_TOKEN=x codex exec < f",
+        "elif FOO=1 agy -p x; then",
+        "else FOO=1 codex exec",
+        "while FOO=1 agy -p x; do",
+        "until FOO=1 codex exec; do",
+        "time FOO=1 agy -p x",
+        "coproc FOO=1 codex exec",
+        "if ! FOO=1 agy --sandbox; then",
+        "! FOO=1 agy -p x",
+        "x=`FOO=1 codex exec < f`",
+        "x=$( FOO=1 agy -p hi)",
+        "x) FOO=1 agy -p x ;;",
+        "FOO=$(date) agy -p x",
+        'FOO="a b" agy -p x',
+        "FOO='a b' codex exec",
+        # assignment-name / value / separator shapes (mutant pins, PR #2624 bounce F1)
+        "x=1 agy -p x",
+        "_FOO=1 agy -p x",
+        "A=1 codex exec",
+        "FOO= agy -p x",
+        "FOO=1\tagy -p x",
+        "FOO=a$(date)b agy -p x",
+        "FOO=a$()b agy -p x",
+        "FOO=${v:-)} agy -p x",
     ]
     for line in must_fire:
         assert _is_launch(line, False), f"sweep no longer catches {line!r}"
@@ -401,6 +434,15 @@ def test_the_sweep_ignores_non_launches():
         "(agy at 0.30)",
         'echo "(agy at 0.30)"',
         "echo $'it\\'s agy; agy -p x'",
+        # assignments that merely mention a vendor word are not launches
+        "    REVIEWER=agy",
+        "  x=1 echo agy is down",
+        "then FOO=agy",
+        "    VENDOR=codex; echo done",
+        'CODEX_OUT=$(sample_invoke_failure_json codex "${sha:0:8}")',
+        "OUT=`helper agy -p x`",
+        "FOO=1 echo agy -p x",
+        "foo:bar agy -p x",
     ]
     for line in must_not_fire:
         assert not _is_launch(line, False), f"sweep false-positives on {line!r}"

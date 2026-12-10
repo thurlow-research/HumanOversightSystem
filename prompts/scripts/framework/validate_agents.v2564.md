@@ -111,3 +111,28 @@ expansion is deliberately rejected) but is now `%q`-quoted: `cleanup="rm -rf -- 
 tests in `tests/oversight/test_vendor_invoke_env_scrub.py` use hostile TMPDIR directory names (command
 substitution and backtick forms), assert no canary is created, the temp dir is removed and exit is 0,
 and that a pre-existing EXIT trap still runs alongside the cleanup.
+
+## Bounce fix 2 (PR #2624, F1)
+
+Finding 7523a41d6e59-F1 (agy, high) — `tests/framework/test_vendor_direct_launch_sweep.py`. The
+`_ASSIGN` alternative in `_SHELL_LAUNCH` anchored `^` with no trailing `\s*` and omitted the keywords,
+`!`, backtick, `$(` and case-arm `)` that `_START` accepts, so an indented assignment-prefixed launch
+(`    GH_TOKEN=foo agy --sandbox < "$f"`) or one after a keyword (`then FOO=1 agy --sandbox`) bypassed
+the guard. Change: `_ASSIGN` is now only the optional prefix group `(?:[A-Za-z_]\w*=\S*\s+)*` and is
+applied after `_START` (`(?:{_START}{_ASSIGN}|{_WRAP})`), so an assignment prefix is accepted at every
+command position. KNOWN STATIC LIMIT updated: an assignment value with a backslash-escaped
+space (`FOO=a\ b agy`) is not matched (scope not expanded). Quoted values with spaces
+(`FOO="a b" agy`, `FOO='a b' codex exec`) ARE matched, because string contents are blanked first;
+an earlier draft of this note wrongly listed them as a limit and they are now pinned in must_fire.
+
+New must-fire cases: indented `GH_TOKEN=foo agy` and tab-indented `FOO=1 codex exec`, indented
+multi-assignment, `then`/`do`/`elif`/`else`/`while`/`until`/`time`/`coproc` followed by an assignment
+launch, `if ! FOO=1 agy`, `! FOO=1 agy`, backtick `x=`FOO=1 codex exec < f``, `x=$( FOO=1 agy -p hi)`,
+and case arm `x) FOO=1 agy -p x ;;`. New must-not-fire guards: `    REVIEWER=agy`,
+`  x=1 echo agy is down`, `then FOO=agy`, `    VENDOR=codex; echo done`.
+
+Refinement found by the real-repo sweep: a first cut with `\S*` as the assignment value made
+`CODEX_OUT=$(sample_invoke_failure_json codex ...)` (scripts/run_redteam_sample.sh) a false positive,
+because the value swallowed the opening `$(`. The value pattern is now `(?:[^\s(`]|\$\([^)]*\))*`
+(a closed `$(...)` is allowed, an unclosed one or a backtick is not). Extra pins: `FOO=$(date) agy -p x`
+must fire; `CODEX_OUT=$(helper codex "...")` and ``OUT=`helper agy -p x` `` must not. No allowlist entries added.
