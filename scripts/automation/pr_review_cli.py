@@ -13,7 +13,10 @@ must pass `--disposition` on both subcommands (D-0); `AUTO_MERGE` is accepted
 only by `submit-verdict`, so the merge path can never summon a human. On a
 `comment` verdict with a non-merge disposition this module appends the
 head-bound interim sign-off marker that require_overseer_approval.py reads
-(#2174), and writes an audit record per GitHub write.
+(#2174), and writes an audit record per GitHub write. `--expected-head` binds
+the verdict to the head the caller reviewed; it is required with `--event
+approve` or `--expected-action APPROVE`, and a mismatch is refused (exit 3,
+`expected_head_mismatch`) before anything is posted (#2601).
 
 This module decides the review event and the reviewer trigger itself (it is
 the sole author of both, per ADR-1357-AMENDMENT-1 FC-2 — slice 4 calls this
@@ -187,6 +190,14 @@ def _tier_type(value: str) -> str:
     return up
 
 
+def _head_sha_type(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise argparse.ArgumentTypeError(
+            f"--expected-head must be a full 40-character lowercase hex SHA, got: {value!r}"
+        )
+    return value
+
+
 def _event_type(value: str) -> str:
     if value == "request_changes":
         raise argparse.ArgumentTypeError(
@@ -283,6 +294,7 @@ def _build_parser() -> _EnvelopeArgumentParser:
     submit_p.add_argument("--body-file", required=True)
     submit_p.add_argument("--disposition", choices=_VERDICT_DISPOSITIONS, default=None)
     submit_p.add_argument("--expected-action", choices=_EXPECTED_ACTIONS, default=None)
+    submit_p.add_argument("--expected-head", type=_head_sha_type, default=None)
 
     request_p = subparsers.add_parser("request-reviewer", parents=[common], add_help=False)
     request_p.add_argument("--reviewer", default=None)
@@ -766,6 +778,16 @@ def _cmd_submit_verdict(args: argparse.Namespace, ctx: _Context) -> _Outcome:
     if usage_error is not None:
         return usage_error
 
+    # D-0b — an approval must name the head the caller proved (#2601).
+    if (args.expected_action == "APPROVE" or args.event == "approve") and (
+        args.expected_head is None
+    ):
+        return _Outcome(
+            payload={},
+            exit_code=2,
+            error="--expected-head is required with --event approve or --expected-action APPROVE",
+        )
+
     pre = _resolve_preamble(args, ctx)
     if isinstance(pre, _Outcome):
         return pre
@@ -774,6 +796,23 @@ def _cmd_submit_verdict(args: argparse.Namespace, ctx: _Context) -> _Outcome:
     base = _verdict_payload_base(
         args.event, args.tier, ceiling_name, pre.author_login, args.disposition
     )
+
+    # H-0 — the single fetched head must be the one the caller reviewed; checked
+    # before every other gate, skip and write so nothing attaches to another head.
+    if args.expected_head is not None and pre.head_sha != args.expected_head:
+        return _Outcome(
+            payload={
+                **base,
+                "refused": True,
+                "refusal_reason": "expected_head_mismatch",
+                "commit_id": pre.head_sha,
+                "expected_head": args.expected_head,
+            },
+            exit_code=3,
+            not_verified=pre.not_verified,
+            repo=pre.repo,
+            pr=args.pr,
+        )
     require_tier_ceiling = _load_require_tier_ceiling()
 
     # D-1 — a disposition is only valid from the overseer identity.

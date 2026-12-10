@@ -20,6 +20,11 @@ Events:
                        reaps or fails; rc=<N> probe=<line|-> summary=<line|->
   cycle-branch-counts  logged by bin/hos-cron (shell-level); role local local_recorded remote
                        threshold over [reason] (#2288 S4)
+  cycle-osr-not-installed  logged by bin/hos-cron (shell-level); role project cycle_id
+                       missing=<comma list> prs=<#N,...> (#2542)
+  cycle-osr-not-installed-cleared logged by bin/hos-cron (shell-level); role project cycle_id (#2542)
+  cycle-branch-reap-not-installed logged by bin/hos-cron (shell-level); role project cycle_id
+                       site=<comma list> (#2542)
   cycle-stop           logged here; reason=<enum>
   cycle-pick           logged here; issue=<N> title=<str>
   cycle-pr-opened      logged here; pr=<N> issue=<N>

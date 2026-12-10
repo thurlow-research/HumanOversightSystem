@@ -14,7 +14,8 @@
 #                                                 --event <approve|comment> --tier <SAFE|LOW|MEDIUM|HIGH|CRITICAL> \
 #                                                 --body-file <path> [--repo <owner/repo>] \
 #                                                 [--disposition <AUTO_MERGE|HUMAN_REQUIRED|PROPOSE_ONLY>] \
-#                                                 [--expected-action <APPROVE|REQUEST_CHANGES|DECIDE|DO_NOT_MERGE|NO_ACTION|OTHER>]
+#                                                 [--expected-action <APPROVE|REQUEST_CHANGES|DECIDE|DO_NOT_MERGE|NO_ACTION|OTHER>] \
+#                                                 [--expected-head <40-hex lowercase SHA>]
 #   bash bootstrap/pr_review.sh request-reviewer  --app <worker|overseer|human> --pr <N> \
 #                                                 --tier <SAFE|LOW|MEDIUM|HIGH|CRITICAL> \
 #                                                 [--reviewer <login>] [--repo <owner/repo>] \
@@ -22,8 +23,9 @@
 #
 # --disposition is REQUIRED for --app overseer on both subcommands and refused
 # for the other apps (#2174); --expected-action is required with a
-# HUMAN_REQUIRED or PROPOSE_ONLY disposition. This script passes argv through
-# and never parses either flag (pr_review_cli.py owns them).
+# HUMAN_REQUIRED or PROPOSE_ONLY disposition. --expected-head is required with
+# --event approve or --expected-action APPROVE (#2601). This script passes argv
+# through and never parses any of these flags (pr_review_cli.py owns them).
 #
 # --app accepts both `--app overseer` and `--app=overseer` forms.
 #
