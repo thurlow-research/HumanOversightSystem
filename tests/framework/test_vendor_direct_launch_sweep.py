@@ -247,7 +247,7 @@ def _blank_strings(s: str, payloads: list) -> str:
             out.append('""')
             i = j
         else:
-            bare_dollar = c == "$"
+            bare_dollar = c == "$" and not was_dollar  # `$$` is the PID
             out.append(c)
             i += 1
     return "".join(out)
@@ -359,6 +359,8 @@ def test_the_sweep_fires_on_direct_launch_shapes():
         "echo $'abc; agy -p x",
         # an escaped `\$` is not a `$'` opener: `'\'` is a plain single-quoted string
         "echo \\$'\\'; agy -p x; echo 'x'",
+        # `$$` is the PID: its second `$` is not an ANSI-C opener
+        "echo $$'\\'; agy -p x; echo '",
         # case-arm command position, elif and coproc
         "x) agy --sandbox < f ;;",
         "*) codex exec < f ;;",
