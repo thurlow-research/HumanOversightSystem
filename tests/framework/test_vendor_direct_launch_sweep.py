@@ -17,7 +17,11 @@ through `vendor_invoke` or appear in `_ALLOWLIST` with a reason. The allowlist i
 asserted for equality so a stale entry fails too.
 
 KNOWN STATIC LIMIT: a launch through variable indirection (`"$AGY_BIN" ...`,
-`$cmd ...`) is invisible to a line-based text scan and is not caught here.
+`$cmd ...`) is invisible to a line-based text scan and is not caught here. Also not
+caught: `eval "agy ..."`-style indirection, an absolute-path launch (`/usr/bin/agy ...`),
+and a quoted or escaped command name (`"agy" ...`, `\\agy ...`, `a"g"y ...`). The scan is
+line-based, so a line that closes a string opened on a previous line can desync quote
+pairing (e.g. `world" ; agy -p x ; echo "foo`) and hide a launch.
 """
 
 import re
@@ -29,8 +33,8 @@ _EXCLUDED_PARTS = {".git", ".venv", "__pycache__", "node_modules"}
 _PRIMITIVE = "scripts/oversight/lib/vendor_invoke.sh"
 
 # Command position: start of line, a command-substitution/grouping opener, a
-# separator, or a keyword that introduces a command.
-_START = r"(?:^|\$\(|[|&;`({!]|\b(?:if|while|until|then|do|else|time)\s)\s*"
+# separator, a case-arm `)`, or a keyword that introduces a command.
+_START = r"(?:^|\$\(|[|&;`({!)]|\b(?:if|elif|while|until|then|do|else|time|coproc)\s)\s*"
 # A wrapper that execs its argument list (the old validate_agents/validate_scripts
 # shapes: `run_capped ... agy`, `sh -c 'exec codex exec'`).
 _WRAP = r"\b(?:timeout|gtimeout|with_timeout|run_capped|env|nohup|exec|xargs|sudo|command|stdbuf)\b[^|&;#]*?\s"
@@ -198,11 +202,23 @@ def _blank_strings(s: str, payloads: list) -> str:
     it is still seen — the conservative direction for a security guard."""
     out = []
     i = 0
+    bare_dollar = False  # the previous char is an unescaped `$`
     while i < len(s):
         c = s[i]
+        was_dollar, bare_dollar = bare_dollar, False
         if c == "\\":
             out.append(s[i : i + 2])
             i += 2
+        elif c == "'" and was_dollar:
+            # ANSI-C `$'...'`: backslash escapes, so `\'` does not close it.
+            j = i + 1
+            while j < len(s) and s[j] != "'":
+                j += 2 if s[j] == "\\" else 1
+            if j >= len(s):
+                out.append(s[i:])
+                break
+            out.append('""')
+            i = j + 1
         elif c == "'":
             if s.find("'", i + 1) < 0:
                 out.append(s[i:])
@@ -231,6 +247,7 @@ def _blank_strings(s: str, payloads: list) -> str:
             out.append('""')
             i = j
         else:
+            bare_dollar = c == "$"
             out.append(c)
             i += 1
     return "".join(out)
@@ -335,6 +352,14 @@ def test_the_sweep_fires_on_direct_launch_shapes():
         "echo \"a `echo '\"'`\" && codex exec < f && echo 'done'",
         'echo "start; agy -p hi\\"',
         'echo "start; agy -p hi $(echo "',
+        # ANSI-C quoting: `\'` does not close $'...'
+        "echo $'\\''; agy -p x; echo $'\\''",
+        "echo $'\\'' && codex exec < f && echo '$'",
+        # case-arm command position, elif and coproc
+        "x) agy --sandbox < f ;;",
+        "*) codex exec < f ;;",
+        "elif agy -p x; then",
+        "coproc agy -p x",
     ]
     for line in must_fire:
         assert _is_launch(line, False), f"sweep no longer catches {line!r}"
@@ -365,6 +390,11 @@ def test_the_sweep_ignores_non_launches():
         'echo "a `printf "agy is down"` b"',
         'echo "a `printf "x"` b"',
         "echo \"a `printf 'agy is down'` b\"",
+        # case arms and prose stay inert
+        "x) echo agy is down ;;",
+        "(agy at 0.30)",
+        'echo "(agy at 0.30)"',
+        "echo $'it\\'s agy; agy -p x'",
     ]
     for line in must_not_fire:
         assert not _is_launch(line, False), f"sweep false-positives on {line!r}"
