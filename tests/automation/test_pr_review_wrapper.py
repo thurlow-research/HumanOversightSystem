@@ -2920,3 +2920,35 @@ def test_eh_07_the_wrapper_passes_expected_head_through_and_returns_the_cli_enve
     _eh_assert_refused_untouched(h, result)
     record = _parse_stdout_json(result)
     assert _ENVELOPE_KEYS <= record.keys()
+
+
+def test_eh_10_mismatch_refusal_keeps_the_standard_verdict_payload_fields(h):
+    """The H-0 refusal payload extends the verdict base, so consumers see who/what was refused."""
+    _body(h, "APPROVE")
+    result = _eh_run(h, "comment", "PROPOSE_ONLY", "APPROVE", head=MISMATCH_HEAD)
+    _eh_assert_refused_untouched(h, result)
+    record = _parse_stdout_json(result)
+    assert record["disposition"] == "PROPOSE_ONLY"
+    assert record["event_requested"] == "comment"
+    assert record["tier"] == "LOW"
+    assert record["pr_author"] == "hos-worker-hos[bot]"
+    assert record["overseer_ceiling"]
+    assert record["marker_appended"] is False
+    assert record["review_id"] is None
+
+
+def test_eh_11_mismatch_refusal_carries_the_preamble_not_verified_notes(h):
+    """H-0 forwards pre.not_verified, so a suspect read made earlier is not lost on refusal."""
+    _body(h, "APPROVE")
+    result = _eh_run(
+        h,
+        "comment",
+        "PROPOSE_ONLY",
+        "APPROVE",
+        head=MISMATCH_HEAD,
+        env={"PR_REVIEW_COMMENTS": "3", "PR_REVIEWS_JSON": "[]"},
+    )
+    assert result.returncode == 3, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["refusal_reason"] == "expected_head_mismatch"
+    assert any("possible inconsistent read" in nv for nv in record["not_verified"])
