@@ -628,3 +628,57 @@ def test_no_listing_file_remains_after_a_successful_scrub(tmp_path):
     )
     r = _run_snippet(tmp_path, fake_bin, body)
     assert "LEFT=0" in r.stderr, r.stderr
+
+
+_HOSTILE_DIRNAMES = ["x$(touch CANARY)y", "x`touch CANARY`y"]
+
+
+def _run_trap_snippet(tmp_path: Path, hostile: str, body: str, pre: str = ""):
+    """Run `source vendor_invoke.sh` + body with TMPDIR pointing at a hostile-named dir."""
+    parent = tmp_path / "parent"
+    tmpdir = parent / hostile
+    tmpdir.mkdir(parents=True)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    env = child_env({**os.environ, "TMPDIR": str(tmpdir)})
+    assert env is not None
+    result = subprocess.run(
+        ["bash", "-c", f'{pre}source "{_VENDOR_INVOKE_SH}"; {body}'],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(scratch),
+        env=env,
+    )
+    return result, tmpdir, scratch
+
+
+def _no_canary(tmp_path: Path) -> bool:
+    return not any(p.name == "CANARY" for p in tmp_path.rglob("*"))
+
+
+@pytest.mark.parametrize("hostile", _HOSTILE_DIRNAMES)
+def test_cleanup_trap_does_not_execute_tmpdir_text(tmp_path, hostile):
+    """CWE-78 (#2564 bounce F2): a TMPDIR holding `$(cmd)`/backticks must not run cmd."""
+    result, tmpdir, _ = _run_trap_snippet(
+        tmp_path, hostile, "vendor_invoke_tmpfile >/dev/null; exit 0"
+    )
+    assert result.returncode == 0, result.stderr
+    assert _no_canary(tmp_path), "trap executed command text from TMPDIR"
+    assert not list(tmpdir.glob("hos_vendor_invoke.*")), "cleanup did not remove the temp dir"
+
+
+@pytest.mark.parametrize("hostile", _HOSTILE_DIRNAMES)
+def test_preexisting_exit_trap_still_runs_with_hostile_tmpdir(tmp_path, hostile):
+    marker = tmp_path / "prior-trap-ran"
+    result, tmpdir, _ = _run_trap_snippet(
+        tmp_path,
+        hostile,
+        "vendor_invoke_tmpfile >/dev/null; exit 0",
+        # sourcing installs the cleanup trap eagerly, so the prior trap must precede it
+        pre=f"trap 'touch \"{marker}\"' EXIT; ",
+    )
+    assert result.returncode == 0, result.stderr
+    assert marker.exists(), "pre-existing EXIT trap was clobbered"
+    assert _no_canary(tmp_path)
+    assert not list(tmpdir.glob("hos_vendor_invoke.*"))

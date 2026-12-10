@@ -88,3 +88,26 @@ CONSTRAINTS.
   * Self-flag per AGENTS.md (RISK / CONFIDENCE / BLAST RADIUS) in your final report, and list
     every file changed.
 ```
+
+## Bounce fix (PR #2623, F1/F2)
+
+Two overseer second-review findings bounced PR #2623; both fixed in one follow-up commit.
+
+F1 (agy, high) — `tests/framework/test_vendor_direct_launch_sweep.py`. The sweep blanked every
+quoted string before matching, so a launch inside a double-quoted command substitution
+(`result="$(codex exec < "$f")"`, backticks inside double quotes) was a false negative, and the
+quote regex wrongly treated backslash as an escape inside single quotes. Replaced the regex blanking
+with a small quote-aware scanner (`_blank_strings`, `_skip_single`, `_skip_double`, `_skip_paren`):
+single quotes have no escapes, double quotes honour backslash, and `$( ... )` / backtick
+substitutions found inside double quotes are extracted and scanned recursively as commands. Single-quoted
+text stays inert apart from the existing `sh -c '...'` handling. Unterminated quotes are left unblanked
+(conservative). New must-fire and must-not-fire cases pin both directions; the real-repo sweep found no
+new direct launch.
+
+F2 (codex, high, CWE-78) — `scripts/oversight/lib/vendor_invoke.sh`. `_vendor_invoke_install_trap`
+interpolated the TMPDIR-derived path inside double quotes into trap source text, so a TMPDIR containing
+`$(cmd)` or backticks ran `cmd` when the trap fired. The path stays baked at install time (deferring
+expansion is deliberately rejected) but is now `%q`-quoted: `cleanup="rm -rf -- ${q}"`. Regression
+tests in `tests/oversight/test_vendor_invoke_env_scrub.py` use hostile TMPDIR directory names (command
+substitution and backtick forms), assert no canary is created, the temp dir is removed and exit is 0,
+and that a pre-existing EXIT trap still runs alongside the cleanup.

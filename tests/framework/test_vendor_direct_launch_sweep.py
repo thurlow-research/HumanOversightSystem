@@ -10,7 +10,9 @@ being found later.
 
 Allowed without an entry: comments, `--version` probes, `command -v`/`which`
 availability checks, message text inside quotes, JSON keys and string comparisons
-(none of these is a command-position launch). Everything else must be routed
+(none of these is a command-position launch). Double-quoted command substitutions
+(`"$(codex exec < "$f")"`, backticks inside double quotes) ARE command position and are
+scanned; single-quoted text is inert apart from a `sh -c '...'` script. Everything else must be routed
 through `vendor_invoke` or appear in `_ALLOWLIST` with a reason. The allowlist is
 asserted for equality so a stale entry fails too.
 
@@ -41,10 +43,11 @@ _SHELL_LAUNCH = re.compile(
     rf"(?:{_START}|{_WRAP}|{_ASSIGN})(?:agy|codex)(?=\s*$|\s+(?:-|exec\b|login\b|[<>|&;$\"'\\]))"
 )
 # String contents are message/JSON text, not commands — except the script handed
-# to `sh -c '...'`, which is exactly where the old codex launch hid (see _DASH_C).
-_QUOTED = re.compile(r"([\"'])(?:\\.|(?!\1).)*\1")
-# A `bash -c "..."` / `sh -c '...'` script is code, so it is scanned on its own.
-_DASH_C = re.compile(r"\b(?:ba|z|da)?sh\s+(?:-\w+\s+)*-\w*c\s+([\"'])((?:\\.|(?!\1).)*)\1")
+# to `sh -c '...'` (the old codex launch hid there, see _DASH_C) and command
+# substitutions inside double quotes, both scanned on their own (see _blank_strings).
+# A `bash -c "..."` / `sh -c '...'` script is code. POSIX single quotes have no
+# escapes; double quotes honour backslash.
+_DASH_C = re.compile(r"\b(?:ba|z|da)?sh\s+(?:-\w+\s+)*-\w*c\s+(?:\"((?:\\.|[^\"\\])*)\"|'([^']*)')")
 _TRAILING_COMMENT = re.compile(r"\s#\s.*$")
 _PY_LAUNCH = re.compile(
     r"(?:subprocess\.\w+|Popen|check_output|check_call|execv?p?)\(\s*\[\s*[\"'](?:agy|codex)[\"']"
@@ -100,17 +103,117 @@ def _files():
                 yield path
 
 
+def _skip_single(s: str, i: int) -> int:
+    """Index just past the single-quoted string opening at s[i] (no escapes)."""
+    j = s.find("'", i + 1)
+    return len(s) if j < 0 else j + 1
+
+
+def _skip_double(s: str, i: int) -> int:
+    """Index just past the double-quoted string opening at s[i]; honours backslash
+    and steps over nested `$( ... )` so a `"` inside one does not end the string."""
+    k = i + 1
+    while k < len(s):
+        if s[k] == "\\":
+            k += 2
+        elif s.startswith("$(", k):
+            k = _skip_paren(s, k + 2) + 1
+        elif s[k] == '"':
+            return k + 1
+        else:
+            k += 1
+    return len(s)
+
+
+def _skip_paren(s: str, k: int) -> int:
+    """Index of the `)` closing a `$(` whose body starts at s[k] (balanced, quote-aware);
+    len(s) when unterminated."""
+    depth = 1
+    while k < len(s):
+        c = s[k]
+        if c == "'":
+            k = _skip_single(s, k)
+            continue
+        if c == '"':
+            k = _skip_double(s, k)
+            continue
+        if c == "\\":
+            k += 2
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return k
+        k += 1
+    return len(s)
+
+
+def _blank_strings(s: str, payloads: list) -> str:
+    """Return `s` with quoted strings emptied to "" and append to `payloads` every
+    `$( ... )` / backtick command substitution found inside a double-quoted string
+    (those run as commands even though they sit in quotes). Single-quoted text is
+    inert. An unterminated quote (a multi-line string) is left as-is so a launch in
+    it is still seen — the conservative direction for a security guard."""
+    out = []
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\":
+            out.append(s[i : i + 2])
+            i += 2
+        elif c == "'":
+            if s.find("'", i + 1) < 0:
+                out.append(s[i:])
+                break
+            out.append('""')
+            i = _skip_single(s, i)
+        elif c == '"':
+            j = _skip_double(s, i)
+            if j - 1 <= i or s[j - 1] != '"':
+                out.append(s[i:])
+                break
+            k = i + 1
+            while k < j - 1:
+                if s[k] == "\\":
+                    k += 2
+                elif s.startswith("$(", k):
+                    end = _skip_paren(s, k + 2)
+                    payloads.append(s[k + 2 : end])
+                    k = end + 1
+                elif s[k] == "`":
+                    end = s.find("`", k + 1)
+                    end = j - 1 if end < 0 else end
+                    payloads.append(s[k + 1 : end])
+                    k = end + 1
+                else:
+                    k += 1
+            out.append('""')
+            i = j
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _shell_launch_in(text: str) -> bool:
+    payloads: list = []
+    blanked = _blank_strings(text, payloads)
+    if _SHELL_LAUNCH.search(_TRAILING_COMMENT.sub("", blanked)):
+        return True
+    return any(_shell_launch_in(p) for p in payloads)
+
+
 def _is_launch(line: str, is_python: bool) -> bool:
     if line.strip().startswith("#"):
         return False
     if is_python:
         return bool(_PY_LAUNCH.search(line))
     line = _VERSION_PROBE.sub("", line)
-    payloads = [m.group(2) for m in _DASH_C.finditer(line)]
-    stripped = _TRAILING_COMMENT.sub("", _QUOTED.sub('""', line))
-    if _SHELL_LAUNCH.search(stripped):
+    if _shell_launch_in(line):
         return True
-    return any(_SHELL_LAUNCH.search(_QUOTED.sub('""', p)) for p in payloads)
+    return any(_shell_launch_in(m.group(1) or m.group(2) or "") for m in _DASH_C.finditer(line))
 
 
 def _scan_text(text: str, is_python: bool):
@@ -184,6 +287,11 @@ def test_the_sweep_fires_on_direct_launch_shapes():
         'bash -c "agy --sandbox < $f"',
         'sh -c "codex exec < $f"',
         "bash -lc 'agy --sandbox < f'",
+        # command substitution inside double quotes still runs (#2564 bounce F1)
+        'result="$(codex exec < "$f")"',
+        'out="$(agy --sandbox < file)"',
+        'x="`codex exec < f`"',
+        'echo "$(GH_TOKEN=y agy -p hi)"',
     ]
     for line in must_fire:
         assert _is_launch(line, False), f"sweep no longer catches {line!r}"
@@ -208,6 +316,10 @@ def test_the_sweep_ignores_non_launches():
         "        agy|codex) continue ;;",
         'REVIEWER="agy"   # agy | codex',
         'result=\'{"reviewer":"agy","error":"agy invocation failed"}\'',
+        # quoted prose inside a substitution, and mixed quoting, are inert
+        "echo \"$(printf 'agy is down')\"",
+        "echo 'it'\"'\"'s agy'",
+        'echo "a `printf "agy is down"` b"',
     ]
     for line in must_not_fire:
         assert not _is_launch(line, False), f"sweep false-positives on {line!r}"
