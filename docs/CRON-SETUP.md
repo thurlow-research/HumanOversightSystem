@@ -333,7 +333,7 @@ an agent session, from the Overseer clone after `git fetch origin` (the engine's
 remote-tracking `origin/main`, not local `main`; a stale `origin/main` only makes the reap more
 conservative):
 `python3 -m scripts.automation.readopt --repo <Overseer clone> reap-orphans --local-only --max-deletions 100 2>&1 | tee <file>`.
-The command, like the scheduled reap, needs `scripts/automation/readopt.py` in the Overseer clone. Today that means the HOS repo's own clone, because `scripts/automation/` is not shipped to consumer installs. In a consumer project hos-cron skips the overseer reap silently, with no log line or audit event.
+The command, like the scheduled reap, needs `scripts/automation/readopt.py` in the Overseer clone. Today that means the HOS repo's own clone, because `scripts/automation/` is not shipped to consumer installs. If `readopt.py` is absent and the mode is not `off`, hos-cron skips the reap, logs `WARN: branch reap NOT INSTALLED …` and writes a `cycle-branch-reap-not-installed` audit event (#2542).
 Here `<file>` is a persistent file outside the clone, such as `~/reap-<project>-<date>.log`, so the output is not committed by accident and survives temp reaping; it is the only recovery record, so keep it until the reaped branches are confirmed unneeded.
 `hos-suspend --project <p>` first so no scheduled overseer cycle runs alongside it; the direct
 command does not read the suspend marker, so suspension does not block it. A manual
@@ -412,7 +412,7 @@ overseer: `dry-run`): write `off` to pause.
 **Why the default is `on`.** The delete set of a real run was human-reviewed on 2026-11-28 and the
 human authorized the unattended wiring with a bound (#2286 ruling A). The only deployment is this
 repo's own Worker clone: the reap is guarded by `scripts/automation/readopt.py`, which is not
-shipped to consumer installs, so a consumer's worker skips it silently. If `scripts/automation/`
+shipped to consumer installs, so a consumer's worker skips it, with the same WARN and event. If `scripts/automation/`
 is ever shipped, revisit the default (to `dry-run`) in that change; a test enforces this
 (TD-2286 S2-2).
 
@@ -673,6 +673,10 @@ Every one of these is a failure we have actually hit:
 | `[PAUSED-USAGE] poller_not_installed`, `reading_missing` or `reading_stale` | no reading, or the poller stopped | `bin/hos-usage-poll --check`, `crontab -l`, `cat ~/.hos/usage-pause/poll.last.log` (section 2a). |
 | `[PAUSED-USAGE] settings_invalid:<key>` | `~/.config/hos/usage-pause.conf` is invalid | Fix the named key; every cycle pauses until you do, whatever `fail_mode` says. |
 | `[PAUSED-USAGE] check_error (rc=N; fail_mode ignored)` | the gate's helper failed or is missing | Run `python3 <bin>/lib/usage_pause.py check --state-dir ~/.hos` by hand; check that `lib/usage_pause.py` sits beside the scheduled `hos-cron`. |
+| `WARN: osr phase NOT INSTALLED — missing …` | the second-review runner is incomplete (any of the three files) | Complete the install (upgrade). Until then no second review runs: the overseer applies `needs-human` to each MEDIUM+ PR (a LOW PR can still proceed), and the WARN itself routes nothing. The current condition is in `<state dir>/osr-not-installed/<project>` (`first_seen`, `last_seen`, `count`, `missing`, `prs`). The first non-idle overseer cycle with a complete runner deletes it and writes a `cycle-osr-not-installed-cleared` audit event (the recovery signal); the `cycle-osr-not-installed` events keep the history. |
+| `WARN: branch reap NOT INSTALLED …` | `scripts/automation/readopt.py` is not shipped to this install (until #2542 S2) | Landed and orphan branches are not reaped. Complete the install (upgrade). The `cycle-branch-reap-not-installed` audit event records which sites were skipped. |
+| `WARN: audit event <e> dropped (no audit writer succeeded)` | neither `cycle_log` nor `scripts.oversight.lib.audit_log` could write the event, for example a module that is untracked at the `origin/main` anchor after an upgrade | Commit the upgraded files so they are tracked at the anchor, and check that `audit/log/` is writable. Events are lost until then. |
+| `WARN: audit event <e> written by the fallback audit writer …` | `scripts/automation/lib/cycle_log.py` is absent or unusable, so events are written by `scripts.oversight.lib.audit_log` instead (once per cycle). The records are the same shape, so nothing is lost | The install is incomplete: upgrade. No action is needed for the events themselves. |
 | `[PAUSED-USAGE] read_failed:envelope_invalid` | the poller's read returned no JSON envelope | `show-last-raw` as in the runbook (or `cat ~/.hos/usage-pause/last-raw`); check the forced command (`--check` item 2). |
 
 **Debugging cron-only failures** ("works in terminal, not in cron"): it is almost
