@@ -261,6 +261,17 @@ the read-only legacy spellings `pr-reviewed` and `pr-review-skipped-idempotent`.
 is corroborating evidence only; the comment-based duplicate-verdict precheck stays
 authoritative.
 
+The overseer binds every verdict and merge to the head its checks evaluated (#2601,
+ADR-2542 AD-2d). Each `submit-verdict` passes `--expected-head <head_sha>`, the full
+40-character head its step 4a checks matched, and `pr_review.sh` refuses an approval
+without it (exit 2). If the PR head moved after those checks, `pr_review.sh` refuses
+with exit 3 `expected_head_mismatch` and posts nothing; the overseer then posts
+nothing further, changes no label, and re-evaluates the PR next cycle. The `hold`
+verdict is the one exception and omits the flag. An AUTO_MERGE merge sends
+`"sha":"<head_sha>"` with the same head, and a 409 means the head moved, so the
+overseer does not merge or retry and re-evaluates next cycle. The human-approval merge
+in step 1a already binds the head itself.
+
 ---
 
 ## Agents
