@@ -542,7 +542,8 @@ class TestNewestLiveAttempt:
         def blank(root, *args, **kw):
             out = real(root, *args, **kw)
             if args[:1] == ("for-each-ref",):
-                return out.split("\t")[0] + "\t\n"
+                ref, _, oid = out.rstrip("\n").split("\t")
+                return f"{ref}\t\t{oid}\n"
             return out
 
         monkeypatch.setattr(swc, "_git", blank)
@@ -562,7 +563,7 @@ class TestNewestLiveAttempt:
 
         monkeypatch.setattr(swc, "_git", spy)
         _stages(repo, [5, 6])
-        assert merged == [f"refs/heads/worker-5-new-{_stamp(NOW - 100)}-1"]
+        assert merged == [repo.git("rev-parse", f"worker-5-new-{_stamp(NOW - 100)}-1")]
 
     def test_stage_computation_makes_no_gh_call(self, repo, monkeypatch):
         _attempt(repo, "worker-5-x", NOW - 60)
@@ -712,8 +713,9 @@ def _rewrite_for_each_ref(monkeypatch, committed_by_suffix: dict) -> None:
             return out
         rows = []
         for line in out.splitlines():
-            ref = line.split("\t")[0]
-            rows.append(f"{ref}\t{committed_by_suffix.get(ref.removeprefix('refs/heads/'), '')}")
+            ref, _, oid = line.split("\t")
+            date = committed_by_suffix.get(ref.removeprefix("refs/heads/"), "")
+            rows.append(f"{ref}\t{date}\t{oid}")
         return "\n".join(rows) + "\n"
 
     monkeypatch.setattr(swc, "_git", patched)
@@ -908,3 +910,59 @@ class TestFutureActivityAge:
         err = capsys.readouterr().err
         assert "issue=#5 branch=worker-5-x age_days=1" in err
         assert "issue=#6 branch=worker-6-x age_days=0" in err
+
+
+class TestRound5RefParsingAndBinding:
+    """#2629 round 5: CWE-694 (rev separator), CWE-436 (LF-only parse), CWE-367
+    (merge-tree judges the enumerated OID, not the mutable ref name)."""
+
+    def test_worktree_file_named_like_the_ref_does_not_hide_a_fresh_reflog(self, repo):
+        _attempt(repo, "worker-5-x", NOW - GRACE * 3)
+        _touch_reflog(repo, "worker-5-x", NOW - 60)
+        # Without `--`, git sees `refs/heads/worker-5-x` as both a rev and a path.
+        repo.write("refs/heads/worker-5-x", "decoy\n")
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x") == NOW - 60
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+
+    def test_unicode_line_separator_in_a_ref_name_does_not_split_the_record(self, repo, capsys):
+        odd = "worker-5-a\u2028worker-7-bogus"
+        _attempt(repo, odd, NOW - 60)
+        _attempt(repo, "worker-6-ok", NOW - 60)
+        assert _stages(repo, [5, 6, 7]) == {5: swc._STAGE_BRANCH, 6: swc._STAGE_BRANCH}
+        err = capsys.readouterr().err
+        assert "issue=#5 branch=<unsafe-name>" in err
+        assert "issue=#6 branch=worker-6-ok" in err
+        assert "issue=#7" not in err
+
+    def test_rows_without_a_tab_or_outside_refs_heads_are_skipped(self, repo, monkeypatch):
+        _attempt(repo, "worker-6-ok", NOW - 60)
+        real = swc._git
+
+        def noisy(root, *args, **kw):
+            out = real(root, *args, **kw)
+            if args[:1] == ("for-each-ref",):
+                return "refs/heads/worker-5-notab\nrefs/tags/worker-5-t\t1\tabc\n" + out
+            return out
+
+        monkeypatch.setattr(swc, "_git", noisy)
+        assert _stages(repo, [5, 6]) == {6: swc._STAGE_BRANCH}
+
+    def test_merge_tree_judges_the_enumerated_commit_not_the_moved_ref(self, repo, monkeypatch):
+        _attempt(repo, "worker-5-x", NOW - 60)
+        enumerated = repo.git("rev-parse", "worker-5-x")
+        landed = repo.git("rev-parse", "refs/remotes/origin/main")
+        real = swc._git
+        merged: list = []
+
+        def racing(root, *args, **kw):
+            out = real(root, *args, **kw)
+            if args[:1] == ("for-each-ref",):
+                # The branch is rewritten to already-landed content after enumeration.
+                repo.git("update-ref", "refs/heads/worker-5-x", landed)
+            if args[:1] == ("merge-tree",):
+                merged.append(args[-1])
+            return out
+
+        monkeypatch.setattr(swc, "_git", racing)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+        assert merged == [enumerated]

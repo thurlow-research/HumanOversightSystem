@@ -668,17 +668,18 @@ def _git(repo_root: str, *args: str, ok_codes: Sequence[int] = (0,)) -> str:
     return result.stdout
 
 
-def _branch_has_unlanded_work(repo_root: str, refname: str, main_tree: str) -> bool:
-    """True iff merging `refname` into origin/main would conflict or change the
-    tree. Content-level, so it is merge-mode agnostic: a branch whose changes
-    are already on main (squash, rebase, cherry-pick or merge) merges to main's
-    tree exactly. Exit 0/1 are answers; anything else is a failure."""
+def _branch_has_unlanded_work(repo_root: str, commit: str, main_tree: str) -> bool:
+    """True iff merging `commit` (an OID, not a mutable ref: CWE-367) into
+    origin/main would conflict or change the tree. Content-level, so it is
+    merge-mode agnostic: a branch whose changes are already on main (squash,
+    rebase, cherry-pick or merge) merges to main's tree exactly. Exit 0/1 are
+    answers; anything else is a failure."""
     out = _git(
         repo_root,
         "merge-tree",
         "--write-tree",
         "refs/remotes/origin/main",
-        refname,
+        commit,
         ok_codes=(0, 1),
     )
     # A conflict (exit 1) still prints a result tree OID, but that tree holds the
@@ -706,13 +707,16 @@ class _Attempt:
     refname: str
     name_stamp: Optional[int]  # creation stamp from the name suffix; None ranks last
     committed: Optional[int]
+    oid: str  # the commit whose committer date was read; merge-tree judges this one
 
 
 def _reflog_time(repo_root: str, refname: str) -> Optional[int]:
     """Last reflog update of a local branch, or None. A failed call is a missing
-    time, never a `_GitFailure` (an expired reflog must not blind the signal)."""
+    time, never a `_GitFailure` (an expired reflog must not blind the signal).
+    Keyed by refname, not OID: a ref that moved can only make activity fresher.
+    `--` keeps a worktree file named like the ref from making the call ambiguous."""
     try:
-        out = _git(repo_root, "log", "-g", "-1", "--date=unix", "--format=%gd", refname)
+        out = _git(repo_root, "log", "-g", "-1", "--date=unix", "--format=%gd", refname, "--")
     except _GitFailure:
         return None
     match = re.search(r"@\{(\d+)\}$", out.strip())
@@ -743,12 +747,17 @@ def _started_stages(
         heads = _git(
             repo_root,
             "for-each-ref",
-            "--format=%(refname)\t%(committerdate:unix)",
+            "--format=%(refname)\t%(committerdate:unix)\t%(objectname)",
             "refs/heads/worker-*",
         )
         attempts: dict = {}
-        for line in heads.splitlines():
-            refname, _, committed = line.partition("\t")
+        # LF only: str.splitlines() also breaks on U+2028 etc., which git allows
+        # in ref names (CWE-436). Tabs cannot occur in a ref name.
+        for line in heads.split("\n"):
+            fields = line.split("\t")
+            if len(fields) != 3 or not fields[0].startswith("refs/heads/") or not fields[2]:
+                continue
+            refname, committed, oid = fields
             name = refname.removeprefix("refs/heads/")
             match = _BRANCH_RE.match(name)
             if not match or int(match.group(1)) not in wanted:
@@ -757,7 +766,7 @@ def _started_stages(
             if stamp is not None and stamp > now + _ATTEMPT_SKEW_SECONDS:
                 stamp = None
             attempts.setdefault(int(match.group(1)), []).append(
-                _Attempt(name, refname, stamp, int(committed) if committed.isdigit() else None)
+                _Attempt(name, refname, stamp, int(committed) if committed.isdigit() else None, oid)
             )
 
         stages: dict = {}
@@ -783,7 +792,7 @@ def _started_stages(
             if activity is None or now - activity >= DEFAULT_GRACE_DAYS * 86400:
                 counts["stale"] += 1
                 ignored.append(newest.name)
-            elif _branch_has_unlanded_work(repo_root, newest.refname, main_tree):
+            elif _branch_has_unlanded_work(repo_root, newest.oid, main_tree):
                 stages[number] = _STAGE_BRANCH
                 started_lines.append(
                     f"INFO started issue=#{number} branch={_safe_branch_name(newest.name)} "
