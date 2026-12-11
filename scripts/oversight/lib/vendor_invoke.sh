@@ -113,8 +113,10 @@
 # an unterminated record (`env -0` NUL-terminates every entry, and `sed -z`
 # preserves a missing final NUL, so newline-framed or truncated output is
 # refused). The listing file is 0600 in the 0700 helper dir and removed on every
-# path. The allowlist and core comparisons are case-sensitive even when the
-# caller has `nocasematch` enabled (the caller's state is restored).
+# path. The listing check needs `env`, `sed`, `tail` and `od` on PATH: a caller
+# with a stripped PATH that lacks one of them gets `env_scrub_failed` (refused,
+# never a silent skip). The allowlist and core comparisons are case-sensitive
+# even when the caller has `nocasematch` enabled (the caller's state is restored).
 #
 # shellcheck disable=SC2034
 # The six VENDOR_INVOKE_* globals are this library's public output contract,

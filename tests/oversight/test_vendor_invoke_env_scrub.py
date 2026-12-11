@@ -938,3 +938,44 @@ def test_s2_scrub_names_removes_listing_file_on_every_refusal_path(tmp_path, pre
     r = _run_snippet(tmp_path, fake_bin, body)
     assert "scrub_rc=1" in r.stderr, r.stderr
     assert "LEFT=0" in r.stderr, r.stderr
+
+
+def _od_stub(tmp_path: Path, body: str) -> str:
+    stub_dir = tmp_path / "stub_od"
+    stub_dir.mkdir(exist_ok=True)
+    _write_exec(stub_dir / "od", f"#!/bin/sh\ncat >/dev/null\n{body}\n")
+    return f'PATH="{stub_dir}:$PATH"\n'
+
+
+@pytest.mark.parametrize(
+    "od_body",
+    ["exit 1", "exit 0", "echo ' 0a'"],
+    ids=["od_fails", "od_silent", "od_reports_non_nul"],
+)
+@pytest.mark.parametrize("vendor", ["agy", "codex"])
+def test_s2_last_byte_check_refuses_when_termination_is_not_verified(tmp_path, vendor, od_body):
+    """Well-formed real listing, but the last-byte probe cannot confirm a NUL: fail closed."""
+    fake_bin, marker = _marker_vendors(tmp_path)
+    pre = _od_stub(tmp_path, od_body)
+    r = _run_snippet(tmp_path, fake_bin, _refusal_body(vendor, pre))
+    assert _REFUSED in r.stderr, r.stderr
+    assert not marker.exists(), "vendor launched although termination was not verified"
+    assert not list((tmp_path / "isolated_tmp").rglob("vi.*")), "listing file left behind"
+
+
+@pytest.mark.parametrize(
+    "env_body",
+    ["printf 'PATH=/bin\\0FOO_TOKEN=x'; exit 0", "exit 0"],
+    ids=["unterminated_record", "empty_listing"],
+)
+@pytest.mark.parametrize("vendor", ["agy", "codex"])
+def test_s2_remainder_and_empty_checks_bind_independently_of_the_last_byte_probe(
+    tmp_path, vendor, env_body
+):
+    """A lying last-byte probe (always 00) must not let an unterminated or empty listing through."""
+    fake_bin, marker = _marker_vendors(tmp_path)
+    pre = _env_stub(tmp_path, env_body) + _od_stub(tmp_path, "echo ' 00'")
+    r = _run_snippet(tmp_path, fake_bin, _refusal_body(vendor, pre))
+    assert _REFUSED in r.stderr, r.stderr
+    assert not marker.exists(), "vendor launched on an untrusted listing"
+    assert not list((tmp_path / "isolated_tmp").rglob("vi.*")), "listing file left behind"
