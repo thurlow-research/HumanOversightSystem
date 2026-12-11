@@ -83,6 +83,7 @@
 # tracked apart from the value, so a served value literally "unreported" is a
 # mismatch unless it was requested); a reported value that fails the charset check
 # is a mismatch too, recorded as the fixed sentinel "<invalid>" — never the raw text.
+# Codex (only) is launched with NO_COLOR=1 and FORCE_COLOR / CLICOLOR_FORCE unset (#2616 r11).
 # A header key with an empty or blank value ("model:", "model: ") counts as reported
 # (and invalid), never as absent; so does one with no blank after the colon
 # ("model:x" is the reported value "x"), so a mismatch fails closed (#2616 r6, human ruling).
@@ -489,14 +490,19 @@ _vendor_invoke_codex_config_valid() {
 # outright, and at most _VENDOR_INVOKE_SGR_CAP (32) escapes are stripped per line. If SGR
 # escapes remain at the cap the line FAILS CLOSED, never accepted, no raw text copied: any
 # header line sets the mismatch flag; a post-header `rerouted` line is a reroute with the
-# `<invalid>` served model. (Residual: an escape spliced inside the word `rerouted` on a
-# post-header line is not seen; only a false-pass of a codex notice could hide, and the
-# attacker-controlled echo cannot forge a pass.)
+# `<invalid>` served model. SGR parameters may use `:` (colon-form, `ESC[38:2::255:0:0m`).
+# The reroute target is extracted linearly (#2616 r11, CWE-407): a `model rerouted:` line
+# longer than _VENDOR_INVOKE_REROUTE_MAX (512) bytes is a reroute with the `<invalid>`
+# served model and is never expanded; shorter lines take the text after the last ` -> `.
+# (Residual: an escape spliced inside the word `rerouted` on a post-header line is not seen
+# by this parser. Codex is launched with NO_COLOR=1 and FORCE_COLOR / CLICOLOR_FORCE
+# removed, so the source does not colour; the parser still fails closed on what it sees.)
 _VENDOR_INVOKE_SGR_CAP=32
+_VENDOR_INVOKE_REROUTE_MAX=512
 _vendor_invoke_parse_served() {
     local LC_ALL=C
     local line m="" e="" capped=0 n=0 seps=0 m_seen=0 e_seen=0 in_header=1 rr_seen=0 rr=""
-    local sgr=$'\e\\[[0-9;]*m'
+    local sgr=$'\e\\[[0-9;:]*m'
     VENDOR_INVOKE_SERVED_MODEL="unreported"
     VENDOR_INVOKE_SERVED_EFFORT="unreported"
     _VENDOR_INVOKE_SERVED_MISMATCH=0
@@ -527,7 +533,9 @@ _vendor_invoke_parse_served() {
         # Reroute notices may appear anywhere in the turn: this scan never breaks early.
         if [[ "$rr_seen" -eq 0 && "$line" =~ ^model\ rerouted:(.*)$ ]]; then
             rr_seen=1
-            if [[ "$line" == *" -> "* ]]; then rr="${line##* -> }"; fi
+            if [[ "${#line}" -le "$_VENDOR_INVOKE_REROUTE_MAX" && "$line" == *" -> "* ]]; then
+                rr="${line##* -> }"
+            fi
         fi
         [[ "$in_header" -eq 1 ]] || continue
         if [[ "$line" == "--------" ]]; then
@@ -699,6 +707,11 @@ vendor_invoke() {
         env_args+=(-u "$n")
     done
     stderr_file="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX")"
+    # #2616 r11: codex is launched uncoloured (NO_COLOR=1, force-colour vars removed) so
+    # escapes cannot be spliced into its notices; agy's launch is unchanged.
+    if [[ "$vendor" == "codex" ]]; then
+        env_args+=(-u FORCE_COLOR -u CLICOLOR_FORCE NO_COLOR=1)
+    fi
     with_timeout "$timeout_sec" env "${env_args[@]}" "${base[@]}" "${extra[@]}" \
         < "$prompt_file" > "$stdout_file" 2> "$stderr_file" || rc=$?
     VENDOR_INVOKE_RC="$rc"

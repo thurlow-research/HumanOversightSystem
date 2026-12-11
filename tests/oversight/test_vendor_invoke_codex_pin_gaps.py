@@ -54,6 +54,7 @@ from tests.tmp_hygiene import child_env
 _SCRIPTABLE_STUB = """#!/bin/bash
 echo "$@" > "$STUB_DIR/argv.$(basename "$0").txt"
 cat > /dev/null
+env > "$STUB_DIR/env.$(basename "$0").txt"
 [[ -n "${STUB_STDERR:-}" ]] && printf '%b' "$STUB_STDERR" >&2
 [[ -n "${STUB_STDERR_FILE:-}" ]] && cat "$STUB_STDERR_FILE" >&2
 printf '%s' "${STUB_STDOUT-ok}"
@@ -1024,3 +1025,66 @@ def test_post_header_capped_line_naming_rerouted_without_model_fails_closed(tmp_
     r, _ = _call_stderr_file(tmp_path, _hdr_nl() + line)
     assert "detail=model_mismatch" in r.stderr, r.stderr
     assert "served=[<invalid>|high]" in r.stderr
+
+
+# ── r11: linear reroute-target extraction, colon-form SGR, uncoloured codex launch ───
+def _recorded_env(tmp_path: Path, vendor: str) -> dict[str, str]:
+    lines = (tmp_path / f"env.{vendor}.txt").read_text(errors="replace").splitlines()
+    return dict(ln.split("=", 1) for ln in lines if "=" in ln)
+
+
+def test_one_mib_reroute_line_is_invalid_and_fast(tmp_path):
+    line = "model rerouted: a -> " + "x" * (1024 * 1024) + "\n"
+    r, took = _call_stderr_file(tmp_path, _hdr_nl() + line)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+    assert took < 5, took
+
+
+def test_reroute_line_of_exactly_the_bound_is_still_parsed(tmp_path):
+    pad = "model rerouted: " + "p" * (512 - len("model rerouted:  -> other")) + " -> other\n"
+    assert len(pad) == 513
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + pad)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other|high]" in r.stderr
+
+
+def test_reroute_line_one_byte_over_the_bound_is_invalid(tmp_path):
+    pad = "model rerouted: " + "p" * (513 - len("model rerouted:  -> other")) + " -> other\n"
+    assert len(pad) == 514  # 513 bytes plus the newline
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + pad)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+
+
+def test_colon_form_sgr_before_a_header_label_is_stripped_and_read(tmp_path):
+    stderr = "\x1b[38:2::255:0:0mmodel:\x1b[0m other\nreasoning effort: high\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other|high]" in r.stderr
+
+
+def test_codex_is_launched_uncoloured_even_when_the_caller_forces_colour(tmp_path):
+    r = _call_scriptable(tmp_path, {"FORCE_COLOR": "1", "CLICOLOR_FORCE": "1"})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    env = _recorded_env(tmp_path, "codex")
+    assert env.get("NO_COLOR") == "1"
+    assert "FORCE_COLOR" not in env
+    assert "CLICOLOR_FORCE" not in env
+
+
+def test_agy_launch_environment_is_not_altered(tmp_path):
+    r = _call_scriptable(tmp_path, {"FORCE_COLOR": "1"}, vendor="agy")
+    assert "rc=0" in r.stderr, r.stderr
+    env = _recorded_env(tmp_path, "agy")
+    assert "NO_COLOR" not in env
+    assert env.get("FORCE_COLOR") == "1"
+
+
+def test_escape_spliced_inside_rerouted_is_not_seen_by_the_parser_alone(tmp_path):
+    # Documents the residual: the parser cannot see a split keyword. The launch-environment
+    # test above (NO_COLOR=1, force-colour vars removed) is the control that stops codex
+    # from emitting such a line in the first place.
+    line = "model rerout\x1b[31med\x1b[0m: a -> other\n"
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + line)
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
