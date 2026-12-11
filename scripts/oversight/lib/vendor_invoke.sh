@@ -67,7 +67,10 @@
 # _VENDOR_INVOKE_DEFAULT_CODEX_EFFORT (high) below — the single source until
 # #2372's per-agent settings file takes over. HOS_CODEX_MODEL / HOS_CODEX_EFFORT
 # override them (`${VAR-default}`: an exported-but-EMPTY value is NOT replaced by
-# the default, it is refused). ~/.codex/config.toml is never read. Fail closed:
+# the default, it is refused). `-m` and `-c` override config.toml's model and
+# reasoning effort; other codex config (CODEX_HOME, model_provider, base_url)
+# still applies and is NOT pinned by this change. The recorded values report what
+# the CLI requested and said it served, not a server-side guarantee. Fail closed:
 # before the binary is started, an empty / malformed model (<=128 bytes,
 # ^[A-Za-z0-9][A-Za-z0-9._:-]*$) or effort (<=32 bytes, ^[a-z]+$; the level list is
 # validated by the server, not here) is refused as class `harness`, detail
@@ -450,17 +453,26 @@ _vendor_invoke_codex_config_valid() {
 
 # _vendor_invoke_parse_served RAW_STDERR — sets VENDOR_INVOKE_SERVED_MODEL/_EFFORT
 # from the first `model: X` / `reasoning effort: X` lines of codex's session
-# header. Absent or charset-failing values become "unreported".
+# header. Absent or charset-failing values become "unreported". When the stderr has
+# `--------` separator lines, only lines before the SECOND one are candidates
+# (0.177.0 echoes the prompt after the header); with none (stubs) all lines are.
 _vendor_invoke_parse_served() {
-    local line m="" e=""
+    local line m="" e="" seps=0
     VENDOR_INVOKE_SERVED_MODEL="unreported"
     VENDOR_INVOKE_SERVED_EFFORT="unreported"
     while IFS= read -r line; do
         line="${line%$'\r'}"
+        if [[ "$line" == "--------" ]]; then
+            seps=$((seps + 1))
+            [[ "$seps" -ge 2 ]] && break
+            continue
+        fi
         if [[ -z "$m" && "$line" =~ ^model:\ (.+)$ ]]; then m="${BASH_REMATCH[1]}"; fi
         if [[ -z "$e" && "$line" =~ ^reasoning\ effort:\ (.+)$ ]]; then e="${BASH_REMATCH[1]}"; fi
         [[ -n "$m" && -n "$e" ]] && break
     done <<< "$1"
+    m="${m%"${m##*[![:blank:]]}"}"
+    e="${e%"${e##*[![:blank:]]}"}"
     _vendor_invoke_codex_config_valid "$m" "x" && VENDOR_INVOKE_SERVED_MODEL="$m"
     _vendor_invoke_codex_config_valid "x" "$e" && VENDOR_INVOKE_SERVED_EFFORT="$e"
     return 0
@@ -621,7 +633,7 @@ vendor_invoke() {
         # would be exactly the misdiagnosis this ADR exists to remove.
         VENDOR_INVOKE_CLASS="harness"; VENDOR_INVOKE_DETAIL="arg_parse_failed"
         echo "vendor_invoke: '${base[0]}' rejected its own invocation flags (arg_parse_failed, rc=2) — fix the flags shipped in this repo; this is not a vendor-side failure" >&2
-    elif [[ "$rc" -ne 0 && "$vendor" == "codex" && "$raw_stderr" =~ (model[[:space:]]+is[[:space:]]+not[[:space:]]+supported|model_not_found) ]]; then
+    elif [[ "$rc" -ne 0 && "$vendor" == "codex" && "$raw_stderr" =~ (^|$'\n')ERROR:[^$'\n']*(model[[:space:]]+is[[:space:]]+not[[:space:]]+supported|model_not_found) ]]; then
         # #2616: the server refused the pinned model. Never retried with another.
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="model_rejected"
     elif [[ "$rc" -ne 0 ]]; then

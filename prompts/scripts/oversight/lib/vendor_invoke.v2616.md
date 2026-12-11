@@ -109,4 +109,46 @@ changed, every deviation from this brief, and any consumer of the detail tokens 
 
 ## Revisions
 
-(none yet)
+### r2 (2026-12-11) — batched reviewer findings at fa14f6087
+
+The worker dispatched `coder` with this brief after code-review, security, reliability and
+unit-test (round 1) all approved with non-blocking findings:
+
+```
+Step 2616 r2. Same branch, add ONE new commit on top of fa14f6087 (do not amend or squash; same
+trailer block as before). No branch switching, stash or reset. git add only the files you change
+(never `git add scripts tests` — untracked validation stamps live there).
+
+1. Unit-test gaps: add .claudetmp/unit-test-2616-proposed.py verbatim as
+   tests/oversight/test_vendor_invoke_codex_pin_gaps.py (fix only what is needed to make it pass
+   on the code after items 2-6; report any change you make to it).
+2. Header-scoped parsing (security L2, reliability note 2): in _vendor_invoke_parse_served, when
+   the raw stderr contains a line that is exactly `--------`, only lines before the SECOND such
+   line are header candidates (codex 0.177.0 echoes the prompt after it). With no separator lines
+   (stubs), scan as today. Trim trailing spaces/tabs from a captured value before the charset check
+   (code-review NIT). The model_rejected match must require the phrase on a line that starts with
+   `ERROR:` (real form: `ERROR: The '<m>' model is not supported when using Codex with a ChatGPT
+   account.`), or the token model_not_found anywhere outside the header-echo region — keep it
+   simple: a line beginning `ERROR:` containing `model is not supported` or `model_not_found`.
+3. Detail-specific summaries (reliability note 1) in second_review_failure_json, next to
+   prompt_too_large: model_config_invalid -> name HOS_CODEX_MODEL / HOS_CODEX_EFFORT and say the
+   run never launched; model_rejected -> the configured model was refused by codex; check the
+   codex CLI version (`codex --version`; 0.160.0 cannot reach gpt-6.2-sol) and HOS_CODEX_MODEL;
+   never re-run on another model; model_mismatch -> codex reported serving a different
+   model/effort than requested; the review is not trusted.
+4. Comment accuracy (code-review SHOULD_FIX): the append_codex_model_advisory comment must say
+   what the code does — the advisory is written for every codex run including runs refused
+   before launch, where requested/served are empty. Do not record the raw invalid config value.
+5. Header comment (security I1): replace any claim that ~/.codex/config.toml is "never read" with
+   the truth: -m and -c override config.toml's model and reasoning effort; other codex config
+   (CODEX_HOME, model_provider, base_url) still applies and is not pinned by this change. The
+   header reports what the CLI requested, not a server-side guarantee.
+6. Tests for 2 and 3 (prompt-echo lookalike after the second separator is ignored; trailing
+   space trimmed; ERROR:-anchored rejection; an echoed "model is not supported" line without
+   ERROR: on an rc!=0 run is vendor_nonzero_exit; each new summary text). No new external
+   commands in vendor_invoke.sh.
+
+Then: focused tests, bash scripts/oversight/run_gates.sh --diff origin/main, and the full
+bash scripts/framework/run_tests_inner_loop.sh (long timeout, or background + poll a log under
+.claudetmp/). Report changes, SHA, counts, deviations.
+```

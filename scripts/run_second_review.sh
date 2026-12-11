@@ -769,6 +769,23 @@ if detail == "prompt_too_large":
         "narrowed review is a compliance failure. Escalate to a human, who may "
         "restructure the step."
     )
+elif detail == "model_config_invalid":
+    summary = (
+        "The codex model/effort configuration was refused before launch: check "
+        "HOS_CODEX_MODEL and HOS_CODEX_EFFORT. The run never launched, so no review "
+        "was produced."
+    )
+elif detail == "model_rejected":
+    summary = (
+        "The configured model was refused by codex. Check the codex CLI version "
+        "(`codex --version`; 0.160.0 cannot reach gpt-6.2-sol) and HOS_CODEX_MODEL. "
+        "Never re-run on another model."
+    )
+elif detail == "model_mismatch":
+    summary = (
+        "Codex reported serving a different model/effort than requested; the review "
+        "is not trusted."
+    )
 elif detail == "consumption_check_failed":
     summary = (
         "The prompt-consumption check itself crashed (#1718), so truncation could not be "
@@ -1124,8 +1141,9 @@ append_consumption_advisory() {
 
 # #2616: which codex model/effort ran. Same rules as the consumption advisory:
 # non-reviewer heading, PLAIN fence, never the keys verdict/findings/attacks/error.
-# Appended on every codex run, success or failure; skipped only if the record is
-# empty (the run never reached the launch).
+# Written for every codex run, success or failure, including a run refused before
+# launch (bad HOS_CODEX_MODEL/EFFORT), where requested/served are empty; the raw
+# invalid config value is never recorded. Skipped only if the record file is empty.
 append_codex_model_advisory() {
     local record="${1:-}"
     [[ -s "$record" ]] || return 0

@@ -210,7 +210,7 @@ def test_server_rejection_is_model_rejected_and_keeps_the_message(tmp_path):
 
 
 def test_model_not_found_form_is_model_rejected(tmp_path):
-    r = _call(tmp_path, {"STUB_REJECT": '{"error":{"code":"model_not_found"}}'})
+    r = _call(tmp_path, {"STUB_REJECT": 'ERROR: {"error":{"code":"model_not_found"}}'})
     assert "detail=model_rejected" in r.stderr, r.stderr
 
 

@@ -1,0 +1,470 @@
+"""#2616 gap-closing tests (PROPOSED — to be placed at
+tests/oversight/test_vendor_invoke_codex_pin_gaps.py by the coder).
+
+Closes the review gaps (advisory in authority mode, advisory in the agy-unavailable
+fallback path, aggregate verdict unchanged by the advisory) and kills the mutants that
+survived tests/oversight/test_vendor_invoke_codex_pin.py:
+
+  M07  model_rejected without the rc != 0 guard
+  M08  model_rejected without the codex-vendor guard
+  M17  model_mismatch checked before empty_output
+  M18  served model: last match wins
+  M19  served effort: last match wins
+  M20  served model: `^` anchor dropped
+  M21  served effort: `^` anchor dropped
+  M22  served value: CR strip dropped
+  M25  served effort not charset-validated
+  M35  model_mismatch not echoed to stderr
+  R01  fallback-path advisory call dropped
+  R03  fallback-path model-file argument dropped
+  R09  advisory: empty/missing-record skip dropped
+  R10  advisory: backtick strip dropped
+
+Helpers are imported from the sibling test modules (no copies).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.automation.test_overseer_second_review import _BINS, AGY_APPROVE, CODEX_APPROVE, Shell
+from tests.oversight.test_vendor_invoke_codex_pin import (
+    _REPO_ROOT,
+    _SCRIPT,
+    _VENDOR_INVOKE_SH,
+    _advisory,
+    _call,
+    _env,
+    _write_exec,
+)
+from tests.tmp_hygiene import child_env
+
+# ── vendor_invoke: a fully scriptable codex/agy stub ─────────────────────────
+#   STUB_STDERR  printf %b text written to stderr (so \n and \r are real)
+#   STUB_STDOUT  stdout (default a valid review; set to "" for empty output)
+#   STUB_RC      exit status (default 0)
+_SCRIPTABLE_STUB = """#!/bin/bash
+echo "$@" > "$STUB_DIR/argv.$(basename "$0").txt"
+cat > /dev/null
+[[ -n "${STUB_STDERR:-}" ]] && printf '%b' "$STUB_STDERR" >&2
+printf '%s' "${STUB_STDOUT-ok}"
+exit "${STUB_RC:-0}"
+"""
+
+_HDR = "--------\\nmodel: gpt-6.2-sol\\nreasoning effort: high\\n--------\\n"
+
+
+def _call_scriptable(tmp_path: Path, extra: dict[str, str], vendor: str = "codex"):
+    """Same snippet as the pin tests' `_call`, but with the scriptable stub on PATH."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    _write_exec(fake_bin / "codex", _SCRIPTABLE_STUB)
+    _write_exec(fake_bin / "agy", _SCRIPTABLE_STUB)
+    snippet = tmp_path / "snippet.sh"
+    snippet.write_text(
+        f'source "{_VENDOR_INVOKE_SH}"\n'
+        'prompt=$(vendor_invoke_tmpfile); printf hello > "$prompt"\n'
+        "out=$(vendor_invoke_tmpfile)\n"
+        f'vendor_invoke {vendor} 30 "$prompt" "$out" --flag\n'
+        "rc=$?\n"
+        'echo "rc=$rc class=$VENDOR_INVOKE_CLASS detail=$VENDOR_INVOKE_DETAIL" >&2\n'
+        'echo "served=[$VENDOR_INVOKE_SERVED_MODEL|$VENDOR_INVOKE_SERVED_EFFORT]" >&2\n'
+    )
+    return subprocess.run(
+        ["bash", str(snippet)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(tmp_path),
+        env=_env(tmp_path, fake_bin, extra),
+    )
+
+
+# kills M18 (model) and M19 (effort): the FIRST header line of each kind wins.
+@pytest.mark.parametrize(
+    "stderr, served",
+    [
+        ("model: gpt-6.2-sol\\nmodel: gpt-other\\nreasoning effort: high\\n", "gpt-6.2-sol|high"),
+        (
+            "reasoning effort: high\\nreasoning effort: low\\nmodel: gpt-6.2-sol\\n",
+            "gpt-6.2-sol|high",
+        ),
+    ],
+)
+def test_first_header_line_wins_over_later_repeats(tmp_path, stderr, served):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert f"served=[{served}]" in r.stderr
+
+
+# kills M20 / M21: only a line that STARTS with the key is a header line.
+def test_indented_or_prefixed_lookalike_lines_are_not_header_lines(tmp_path):
+    r = _call_scriptable(
+        tmp_path,
+        {"STUB_STDERR": "note: previous model: gpt-evil\\nnote: reasoning effort: low\\n"},
+    )
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[unreported|unreported]" in r.stderr
+
+
+# kills M22: a CRLF session header is still parsed.
+def test_crlf_session_header_is_parsed(tmp_path):
+    r = _call_scriptable(
+        tmp_path,
+        {"STUB_STDERR": "model: gpt-6.2-sol\\r\\nreasoning effort: high\\r\\n"},
+    )
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+# kills M25 (the model twin is already pinned by test_malformed_served_value_is_unreported).
+def test_malformed_served_effort_is_unreported(tmp_path):
+    r = _call(tmp_path, {"STUB_SERVED_EFFORT": "HIGH!"})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|unreported]" in r.stderr
+
+
+# kills M07: codex echoes review text on stderr; a reviewed finding that mentions the
+# phrase must not turn a successful run into a rejection.
+@pytest.mark.parametrize("phrase", ["model is not supported", "model_not_found"])
+def test_rejection_phrase_on_a_zero_exit_run_is_not_a_rejection(tmp_path, phrase):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": f"{_HDR}reviewing: the {phrase} path\\n"})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+
+
+# kills M08: the model_rejected detail is codex-only.
+def test_rejection_phrase_from_agy_is_a_plain_nonzero_exit(tmp_path):
+    r = _call_scriptable(
+        tmp_path,
+        {"STUB_STDERR": "the model is not supported\\n", "STUB_RC": "1"},
+        vendor="agy",
+    )
+    assert "rc=1 class=vendor detail=vendor_nonzero_exit" in r.stderr, r.stderr
+
+
+# kills M17: no output is empty_output even when the header also disagrees.
+def test_empty_output_outranks_a_model_mismatch(tmp_path):
+    r = _call_scriptable(
+        tmp_path,
+        {"STUB_STDERR": "model: gpt-other\\nreasoning effort: high\\n", "STUB_STDOUT": ""},
+    )
+    assert "rc=1 class=vendor detail=empty_output" in r.stderr, r.stderr
+
+
+# kills M35: the mismatch is reported on stderr, both sides named (a raw line, not the tail= echo).
+def test_model_mismatch_is_echoed_with_both_sides(tmp_path):
+    r = _call(tmp_path, {"STUB_SERVED_MODEL": "gpt-other"})
+    assert re.search(
+        r"(?m)^vendor_invoke: codex served model=gpt-other effort=high "
+        r"but gpt-6.2-sol/high was requested \(model_mismatch, #2616\)$",
+        r.stderr,
+    ), r.stderr
+
+
+# ── append_codex_model_advisory in isolation (kills R09, R10) ────────────────
+def _advisory_fn_source() -> str:
+    text = _SCRIPT.read_text()
+    m = re.search(r"(?ms)^append_codex_model_advisory\(\) \{\n.*?^\}\n", text)
+    assert m, "append_codex_model_advisory() not found"
+    return m.group(0)
+
+
+def _run_advisory(tmp_path: Path, record: Path) -> str:
+    outfile = tmp_path / "report.md"
+    outfile.write_text("HEADER\n")
+    snippet = tmp_path / "adv.sh"
+    snippet.write_text(
+        f'OUTFILE="{outfile}"\n{_advisory_fn_source()}\nappend_codex_model_advisory "{record}"\n'
+    )
+    r = subprocess.run(
+        ["bash", str(snippet)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=child_env({"PATH": "/usr/bin:/bin"}),
+    )
+    assert r.returncode == 0, r.stderr
+    return outfile.read_text()
+
+
+def test_advisory_is_skipped_for_an_empty_record(tmp_path):
+    record = tmp_path / "rec.json"
+    record.write_text("")
+    assert _run_advisory(tmp_path, record) == "HEADER\n"
+
+
+def test_advisory_is_skipped_for_a_missing_record(tmp_path):
+    assert _run_advisory(tmp_path, tmp_path / "does-not-exist.json") == "HEADER\n"
+
+
+def test_advisory_strips_backticks_so_the_plain_fence_cannot_be_closed(tmp_path):
+    record = tmp_path / "rec.json"
+    record.write_text('{"served_model": "x```\\n## injected"}\n')
+    out = _run_advisory(tmp_path, record)
+    body = out.split("## [ADVISORY] Codex model (#2616)\n```\n", 1)[1]
+    assert body.count("`") == 3  # exactly the closing fence
+    assert body.startswith('{"served_model": "x')
+
+
+# ── run_second_review.sh: fallback path (agy unavailable) ────────────────────
+_REVIEW_STUB = """#!/bin/bash
+cat > /dev/null
+if [[ -n "${STUB_SERVED_MODEL:-}" ]]; then
+    printf 'model: %s\\nreasoning effort: high\\n' "$STUB_SERVED_MODEL" >&2
+else
+    printf 'model: gpt-6.2-sol\\nreasoning effort: high\\n' >&2
+fi
+printf '%s' '{"reviewer":"codex","findings":[],"verdict":"approve","summary":"ok"}'
+"""
+
+
+def _fallback_review(tmp_path: Path, extra: dict[str, str] | None = None) -> str:
+    """HIGH tier, score 0.9, agy NOT on PATH (only a minimal tool set + a codex stub)."""
+    (tmp_path / "target.py").write_text("def f():\n    return 1\n")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    for name in _BINS:
+        real = shutil.which(name)
+        if real is None:
+            pytest.skip(f"{name} not available")
+        if not (fake_bin / name).exists():
+            (fake_bin / name).symlink_to(real)
+    _write_exec(fake_bin / "codex", _REVIEW_STUB)
+    env = _env(tmp_path, fake_bin, extra)
+    env["PATH"] = str(fake_bin)  # no real agy anywhere
+    r = subprocess.run(
+        [
+            "bash",
+            str(_SCRIPT),
+            "--files",
+            "target.py",
+            "--step",
+            "3",
+            "--tier",
+            "HIGH",
+            "--score",
+            "0.9",
+        ],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    matches = sorted((tmp_path / ".claudetmp" / "second-review").glob("step3-*.md"))
+    assert matches, f"stdout={r.stdout}\nstderr={r.stderr}"
+    text = matches[-1].read_text()
+    assert "fallback: agy unavailable" in text, text  # we really took the fallback branch
+    return text
+
+
+def _header_verdict(text: str) -> dict[str, str]:
+    out = {}
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            break
+        m = re.match(r"^([a-z_]+): (.*)$", line)
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+# kills R01 (advisory call dropped) and R03 (model file never handed to the fallback call)
+def test_fallback_path_records_requested_and_served_model(tmp_path):
+    text = _fallback_review(tmp_path)
+    assert _advisory(text) == {
+        "vendor": "codex",
+        "requested_model": "gpt-6.2-sol",
+        "requested_effort": "high",
+        "served_model": "gpt-6.2-sol",
+        "served_effort": "high",
+    }
+    assert text.count("## [ADVISORY] Codex model (#2616)") == 1  # one codex run, one record
+
+
+def test_fallback_path_failed_codex_run_still_fails_closed_and_records_the_model(tmp_path):
+    text = _fallback_review(tmp_path, {"STUB_SERVED_MODEL": "gpt-other"})
+    payload = _advisory(text)
+    assert payload["served_model"] == "gpt-other"
+    assert payload["requested_model"] == "gpt-6.2-sol"
+    assert "model_mismatch" in text
+    assert _header_verdict(text)["verdict"] != "approve"
+
+
+# ── aggregate verdict is unchanged by the advisory (reserve path, real run) ──
+def _strip_advisory(text: str) -> str:
+    stripped = re.sub(
+        r"## \[ADVISORY\] Codex model \(#2616\)\n```\n.*?\n```\n\n?", "", text, flags=re.S
+    )
+    assert stripped != text
+    return stripped
+
+
+def _reaggregate(tmp_path: Path, text: str) -> dict[str, str]:
+    copy = tmp_path / "stripped.md"
+    copy.write_text(text)
+    r = subprocess.run(
+        [
+            "python3",
+            str(_REPO_ROOT / "scripts" / "oversight" / "second_review_logic.py"),
+            "aggregate",
+            "--file",
+            str(copy),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(tmp_path),
+        env=child_env({"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path)}),
+    )
+    assert r.returncode == 0, r.stderr
+    return _header_verdict(copy.read_text())
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"STUB_SERVED_MODEL": "gpt-other"},  # model_mismatch
+        {
+            "STUB_REJECT": "ERROR: The 'x' model is not supported when using Codex."
+        },  # model_rejected
+    ],
+)
+def test_failing_codex_run_verdict_is_identical_with_and_without_the_advisory(tmp_path, extra):
+    from tests.oversight.test_vendor_invoke_codex_pin import _review
+
+    text = _review(tmp_path, extra)
+    assert _advisory(text)["requested_model"] == "gpt-6.2-sol"
+    with_advisory = _header_verdict(text)
+    assert with_advisory["verdict"] != "approve"  # fail-closed: no independent judgment
+    keys = ("verdict", "highest_severity", "unresolved_findings")
+    without = _reaggregate(tmp_path, _strip_advisory(text))
+    assert {k: with_advisory[k] for k in keys} == {k: without[k] for k in keys}
+
+
+def test_advisory_never_adds_a_finding_to_a_passing_run(tmp_path):
+    from tests.oversight.test_vendor_invoke_codex_pin import _review
+
+    text = _review(tmp_path)
+    header = _header_verdict(text)
+    assert header["unresolved_findings"] == "0"
+    assert header["verdict"] == "approve"
+
+
+# ── authority mode (--authority): the advisory is recorded there too ─────────
+_AUTH_CODEX_STUB = """#!/bin/sh
+cat > /dev/null
+printf 'model: %s\\nreasoning effort: high\\n' "${STUB_SERVED_MODEL:-gpt-6.2-sol}" >&2
+printf '%s' '__PAYLOAD__'
+"""
+
+
+def _authority_sh(tmp_path: Path) -> Shell:
+    sh = Shell(tmp_path)
+    sh.vendor("agy", AGY_APPROVE)
+    body = _AUTH_CODEX_STUB.replace("__PAYLOAD__", json.dumps(CODEX_APPROVE))
+    _write_exec(sh.bin / "codex", body)
+    return sh
+
+
+def test_authority_mode_records_requested_and_served_model(tmp_path):
+    sh = _authority_sh(tmp_path)
+    proc = sh.run(sh.auth_cmd(tier="HIGH"))
+    assert proc.returncode == 0, proc.stderr
+    text = sh.report()
+    assert _advisory(text) == {
+        "vendor": "codex",
+        "requested_model": "gpt-6.2-sol",
+        "requested_effort": "high",
+        "served_model": "gpt-6.2-sol",
+        "served_effort": "high",
+    }
+    header = _header_verdict(text)
+    assert header["mode"] == "authority"
+    assert header["verdict"] == "approve"
+    assert header["unresolved_findings"] == "0"
+
+
+def test_authority_mode_mismatch_fails_closed_and_the_advisory_does_not_change_the_verdict(
+    tmp_path,
+):
+    sh = _authority_sh(tmp_path)
+    sh.run(sh.auth_cmd(tier="HIGH"), STUB_SERVED_MODEL="gpt-other")
+    text = sh.report()
+    assert _advisory(text)["served_model"] == "gpt-other"
+    assert "model_mismatch" in text
+    with_advisory = _header_verdict(text)
+    assert with_advisory["verdict"] != "approve"
+    keys = ("verdict", "highest_severity", "unresolved_findings")
+    without = _reaggregate(tmp_path, _strip_advisory(text))
+    assert {k: with_advisory[k] for k in keys} == {k: without[k] for k in keys}
+
+
+# ── r2: header-scoped parsing, ERROR:-anchored rejection, detail summaries ───
+def test_prompt_echo_after_the_second_separator_is_ignored(tmp_path):
+    stderr = _HDR + "model: gpt-evil\\nreasoning effort: low\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+def test_header_lines_after_the_second_separator_are_not_candidates(tmp_path):
+    r = _call_scriptable(
+        tmp_path,
+        {"STUB_STDERR": "--------\\nmodel: gpt-6.2-sol\\n--------\\nreasoning effort: high\\n"},
+    )
+    assert "served=[gpt-6.2-sol|unreported]" in r.stderr, r.stderr
+
+
+def test_trailing_blanks_are_trimmed_from_served_values(tmp_path):
+    r = _call_scriptable(
+        tmp_path, {"STUB_STDERR": "model: gpt-6.2-sol \\t\\nreasoning effort: high  \\n"}
+    )
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+def test_error_anchored_rejection_is_model_rejected(tmp_path):
+    r = _call_scriptable(
+        tmp_path,
+        {
+            "STUB_STDERR": "noise\\nERROR: The 'x' model is not supported when using Codex.\\n",
+            "STUB_RC": "1",
+        },
+    )
+    assert "rc=1 class=vendor detail=model_rejected" in r.stderr, r.stderr
+
+
+def test_echoed_rejection_phrase_without_error_prefix_is_a_plain_nonzero_exit(tmp_path):
+    r = _call_scriptable(
+        tmp_path,
+        {
+            "STUB_STDERR": "reviewing: the model is not supported path\\nmodel_not_found\\n",
+            "STUB_RC": "1",
+        },
+    )
+    assert "rc=1 class=vendor detail=vendor_nonzero_exit" in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize(
+    "extra, needle",
+    [
+        ({"HOS_CODEX_MODEL": "bad model"}, "HOS_CODEX_MODEL and HOS_CODEX_EFFORT"),
+        (
+            {"STUB_REJECT": "ERROR: The 'x' model is not supported when using Codex."},
+            "Never re-run on another model",
+        ),
+        ({"STUB_SERVED_MODEL": "gpt-other"}, "the review is not trusted"),
+    ],
+)
+def test_detail_specific_summaries(tmp_path, extra, needle):
+    from tests.oversight.test_vendor_invoke_codex_pin import _review
+
+    text = _review(tmp_path, extra)
+    assert needle in text, text
