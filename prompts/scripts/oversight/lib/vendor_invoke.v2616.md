@@ -267,3 +267,30 @@ separator; `model rerouted:` not at line start -> no false fail; coloured off-pi
 model_mismatch; coloured on-pin labels -> ok; coloured reroute -> mismatch.
 One commit, AI-Risk HIGH trailer block, no closing keywords.
 ```
+
+### r9 (2026-12-11) — security-reviewer M1 + reliability-reviewer finding + unit-test round 7 proposals
+
+```
+Security M1 (medium, CWE-407/400) and the reliability finding (same issue): the SGR-strip
+loop in _vendor_invoke_parse_served removed one escape per iteration with a regex match plus a
+whole-line substitution, O(n^2) on a line with many ESC[...m sequences. Since r8 the parse scans
+the echoed prompt (untrusted PR diff / file content) and runs AFTER with_timeout, so it is
+unbounded (20,000 sequences on one 80 KB line took 8.3 s). Make the cost linear/bounded with no
+new fail-open path:
+- Only strip/match lines that can matter: header-region lines (before the second `--------`)
+  and lines containing `rerouted` (linear glob test). Other post-header lines are skipped.
+- Cap the strip at 32 iterations. If escapes remain, fail CLOSED: any header line sets the
+  mismatch flag (no raw text copied); a post-header `rerouted` line is a reroute with served
+  model `<invalid>`. Never accept on cap exhaustion. Document the rule in the comment block.
+- Everything else identical: LC_ALL=C first, CR stripped before SGR, header scoping and
+  first-wins, anchored reroute match, target after the last ` -> `, charset check, `<invalid>`
+  sentinel, no raw copy.
+Implementation note found while timing a 1 MiB line: `${line%$'\r'}` was itself super-linear
+(4.3 s on 1 MiB); replaced by a glob test plus substring removal of one trailing CR.
+Tests (tests/oversight/test_vendor_invoke_codex_pin_gaps.py): append the unit-test r8 proposals
+verbatim (12 tests); add 50,000-escape post-header line (ok, <5 s); same density with a
+`rerouted` line (model_mismatch, <5 s); header line beyond the cap (mismatch) and at the cap
+(still read); post-header `rerouted` not at line start (no false fail). Large stderr goes
+through a STUB_STDERR_FILE stub hook (env vars are capped at 128 KiB).
+One commit, AI-Risk HIGH trailer block, no closing keywords.
+```

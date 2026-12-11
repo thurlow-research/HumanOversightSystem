@@ -484,19 +484,46 @@ _vendor_invoke_codex_config_valid() {
 # 0.177.0 prints it mid-turn, after the header) is a mismatch (fail closed, even if <to>
 # equals the pin); <to> (text after the last ` -> `) becomes SERVED_MODEL if it passes the
 # charset check, else `<invalid>` (unparsable too). This scan never stops early.
+# Cost is bounded (#2616 r9, CWE-407): the echoed prompt is untrusted and the parse runs
+# after with_timeout, so lines past the header that do not contain `rerouted` are skipped
+# outright, and at most _VENDOR_INVOKE_SGR_CAP (32) escapes are stripped per line. If SGR
+# escapes remain at the cap the line FAILS CLOSED, never accepted, no raw text copied: any
+# header line sets the mismatch flag; a post-header `rerouted` line is a reroute with the
+# `<invalid>` served model. (Residual: an escape spliced inside the word `rerouted` on a
+# post-header line is not seen; only a false-pass of a codex notice could hide, and the
+# attacker-controlled echo cannot forge a pass.)
+_VENDOR_INVOKE_SGR_CAP=32
 _vendor_invoke_parse_served() {
     local LC_ALL=C
-    local line m="" e="" seps=0 m_seen=0 e_seen=0 in_header=1 rr_seen=0 rr=""
+    local line m="" e="" capped=0 n=0 seps=0 m_seen=0 e_seen=0 in_header=1 rr_seen=0 rr=""
     local sgr=$'\e\\[[0-9;]*m'
     VENDOR_INVOKE_SERVED_MODEL="unreported"
     VENDOR_INVOKE_SERVED_EFFORT="unreported"
     _VENDOR_INVOKE_SERVED_MISMATCH=0
     while IFS= read -r line; do
-        line="${line%$'\r'}"
-        # Strip SGR colour escapes (pure bash, only on lines that carry an ESC).
+        # One trailing CR (linear glob test; `${line%$'\r'}` is super-linear on long lines).
+        [[ "$line" == *$'\r' ]] && line="${line:0:${#line}-1}"
+        # Past the header only a line naming `rerouted` can matter (linear glob test); every
+        # other echoed-prompt line (untrusted) skips the strip and the match entirely.
+        if [[ "$in_header" -eq 0 && "$line" != *rerouted* ]]; then continue; fi
+        # Strip SGR colour escapes (pure bash, only on lines that carry an ESC), at most
+        # _VENDOR_INVOKE_SGR_CAP escapes per line so the cost stays linear (#2616 r9).
+        capped=0 n=0
         while [[ "$line" == *$'\e'* && "$line" =~ $sgr ]]; do
+            if [[ "$n" -ge "$_VENDOR_INVOKE_SGR_CAP" ]]; then capped=1; break; fi
             line="${line/"${BASH_REMATCH[0]}"/}"
+            n=$((n + 1))
         done
+        if [[ "$capped" -eq 1 ]]; then
+            # Cap exhausted, escapes remain: never accept. Header line -> mismatch flag;
+            # post-header `rerouted` line -> a reroute with an unparsable target (<invalid>).
+            if [[ "$in_header" -eq 1 ]]; then
+                _VENDOR_INVOKE_SERVED_MISMATCH=1
+            elif [[ "$rr_seen" -eq 0 ]]; then
+                rr_seen=1 rr=""
+            fi
+            continue
+        fi
         # Reroute notices may appear anywhere in the turn: this scan never breaks early.
         if [[ "$rr_seen" -eq 0 && "$line" =~ ^model\ rerouted:(.*)$ ]]; then
             rr_seen=1

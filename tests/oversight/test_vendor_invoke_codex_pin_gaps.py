@@ -29,6 +29,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -47,12 +48,14 @@ from tests.tmp_hygiene import child_env
 
 # ── vendor_invoke: a fully scriptable codex/agy stub ─────────────────────────
 #   STUB_STDERR  printf %b text written to stderr (so \n and \r are real)
+#   STUB_STDERR_FILE  file whose bytes are copied to stderr verbatim (large inputs)
 #   STUB_STDOUT  stdout (default a valid review; set to "" for empty output)
 #   STUB_RC      exit status (default 0)
 _SCRIPTABLE_STUB = """#!/bin/bash
 echo "$@" > "$STUB_DIR/argv.$(basename "$0").txt"
 cat > /dev/null
 [[ -n "${STUB_STDERR:-}" ]] && printf '%b' "$STUB_STDERR" >&2
+[[ -n "${STUB_STDERR_FILE:-}" ]] && cat "$STUB_STDERR_FILE" >&2
 printf '%s' "${STUB_STDOUT-ok}"
 exit "${STUB_RC:-0}"
 """
@@ -766,3 +769,140 @@ def test_coloured_on_pin_labels_and_values_are_ok(tmp_path):
     r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
     assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
     assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+# ── r8 unit-test round 7: mutant-killing additions for the reroute / SGR parse ──
+def test_reroute_target_is_the_text_after_the_last_arrow(tmp_path):
+    stderr = _HDR + "model rerouted: a -> b -> other-model\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other-model|high]" in r.stderr
+
+
+def test_reroute_target_trailing_blanks_are_trimmed(tmp_path):
+    stderr = _HDR + "model rerouted: a -> other-model \\t\\r\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other-model|high]" in r.stderr
+
+
+def test_reroute_target_leading_blanks_are_trimmed(tmp_path):
+    stderr = _HDR + "model rerouted: a ->  \\t other-model\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other-model|high]" in r.stderr
+
+
+def test_first_reroute_notice_wins_over_a_later_one(tmp_path):
+    stderr = (
+        _HDR + _PROMPT_ECHO + "model rerouted: a -> first-model\\n"
+        "model rerouted: first-model -> second-model\\n"
+    )
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[first-model|high]" in r.stderr
+
+
+def test_invalid_second_reroute_does_not_mask_a_valid_first_one(tmp_path):
+    stderr = _HDR + "model rerouted: a -> first-model\\nmodel rerouted: b -> bad model\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[first-model|high]" in r.stderr
+
+
+def test_reroute_key_requires_the_colon(tmp_path):
+    stderr = _HDR + "model rerouted a -> b\\nmodel reroutedx: a -> b\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+def test_bare_sgr_reset_without_parameters_is_stripped(tmp_path):
+    stderr = f"{_ESC}[mmodel: other\\nreasoning effort: high\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other|high]" in r.stderr
+
+
+def test_many_sgr_escapes_on_one_line_are_all_stripped(tmp_path):
+    stderr = (
+        f"{_ESC}[1m{_ESC}[31m{_ESC}[0mmodel:{_ESC}[0m {_ESC}[1m{_ESC}[36mother{_ESC}[0m\\n"
+        "reasoning effort: high\\n"
+    )
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other|high]" in r.stderr
+
+
+def test_sgr_escape_followed_by_a_carriage_return_is_stripped(tmp_path):
+    stderr = f"model: other{_ESC}[0m\\r\\nreasoning effort: high\\r\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other|high]" in r.stderr
+
+
+def test_non_sgr_escape_in_a_value_is_invalid_not_accepted(tmp_path):
+    stderr = f"model: gpt-6.2-sol{_ESC}[K\\nreasoning effort: high\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+
+
+def test_non_sgr_escape_before_a_reroute_key_is_not_a_reroute(tmp_path):
+    stderr = _HDR + f"{_ESC}[Kmodel rerouted: a -> b\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+
+
+def test_carriage_return_hidden_behind_a_trailing_sgr_escape_is_not_normalised(tmp_path):
+    # CR is stripped only from the raw line end, before SGR stripping: a CR that sits
+    # before a trailing escape stays in the value, which is then invalid (fail closed).
+    stderr = f"model: gpt-6.2-sol\\r{_ESC}[0m\\nreasoning effort: high\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+
+
+# ── r9: the SGR strip is bounded (CWE-407); the echoed prompt is untrusted ───
+def _call_stderr_file(tmp_path: Path, stderr: str):
+    """Large stderr cannot ride an env var (128 KiB cap): the stub cats a file instead."""
+    f = tmp_path / "stderr.bin"
+    f.write_bytes(stderr.encode())
+    start = time.monotonic()
+    r = _call_scriptable(tmp_path, {"STUB_STDERR_FILE": str(f)})
+    return r, time.monotonic() - start
+
+
+_SGR_HEAVY = "\x1b[1m" * 50_000
+
+
+def test_sgr_heavy_post_header_prompt_line_is_skipped_fast(tmp_path):
+    r, took = _call_stderr_file(tmp_path, _HDR.replace("\\n", "\n") + _SGR_HEAVY + "\n")
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert took < 5, took
+
+
+def test_sgr_heavy_post_header_rerouted_line_fails_closed_fast(tmp_path):
+    line = _SGR_HEAVY + "model rerouted: gpt-6.2-sol -> x\n"
+    r, took = _call_stderr_file(tmp_path, _HDR.replace("\\n", "\n") + line)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+    assert took < 5, took
+
+
+def test_header_line_with_escapes_beyond_the_cap_is_a_mismatch(tmp_path):
+    stderr = "model: gpt-6.2-sol\n" + "\x1b[1m" * 40 + "reasoning effort: high\n"
+    r, _ = _call_stderr_file(tmp_path, stderr)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+
+
+def test_header_line_with_escapes_at_the_cap_is_still_read(tmp_path):
+    stderr = "model: gpt-6.2-sol\n" + "\x1b[1m" * 32 + "reasoning effort: high\n"
+    r, _ = _call_stderr_file(tmp_path, stderr)
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+
+
+def test_post_header_rerouted_not_at_line_start_is_not_a_reroute(tmp_path):
+    line = "see: model rerouted: a -> b\n"
+    r, _ = _call_stderr_file(tmp_path, _HDR.replace("\\n", "\n") + line)
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
