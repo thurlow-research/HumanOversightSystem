@@ -1088,3 +1088,26 @@ def test_escape_spliced_inside_rerouted_is_not_seen_by_the_parser_alone(tmp_path
     line = "model rerout\x1b[31med\x1b[0m: a -> other\n"
     r, _ = _call_stderr_file(tmp_path, _hdr_nl() + line)
     assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+
+
+# ── r11 (unit-test round 9): the launch's NO_COLOR=1 overrides the caller's value ─────
+@pytest.mark.parametrize("caller", ["0", ""])
+def test_codex_launch_no_color_overrides_the_callers_value(tmp_path, caller):
+    r = _call_scriptable(tmp_path, {"NO_COLOR": caller})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert _recorded_env(tmp_path, "codex").get("NO_COLOR") == "1"
+
+
+def test_codex_launch_no_color_is_set_when_the_caller_did_not_set_it(tmp_path):
+    r = _call_scriptable(tmp_path, {})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert _recorded_env(tmp_path, "codex").get("NO_COLOR") == "1"
+
+
+# ── r11 (unit-test round 9): the SGR class must stay `m`-terminated, not any final byte ──
+@pytest.mark.parametrize("final", ["h", "n", "l"])
+def test_lowercase_non_sgr_escape_in_a_value_is_invalid_not_accepted(tmp_path, final):
+    stderr = f"model: gpt-6.2-sol{_ESC}[6{final}\\nreasoning effort: high\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
