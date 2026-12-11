@@ -422,3 +422,119 @@ with a 174 KB argv element as the real agy. The test fails before the fix and pa
   the reviewer JSON block's `prompt_bytes` and via stderr. Adding a new top-level header line
   would touch a contract the evaluator and `panel_logic` readers depend on, for no benefit this
   fix requires.
+
+---
+
+## 6. Amendment (2026-12-10) — #2564 S2: credential-scrub policy extension and names-only listing
+
+**Scope and standing.** This extends the `vendor_invoke.sh` credential scrub that ScottThurlow
+ruled A on 2026-11-24 (#2429 item 4). Every change below **only adds** names to the scrub set or
+tightens the fail-closed listing. Nothing is removed from the scrub set, the core set or the
+fail-closed list. The vendor-auth allowlist (`OPENAI_API_KEY`, `CODEX_API_KEY`, `GEMINI_API_KEY`,
+`GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`) is unchanged and is still checked first. None
+of the new patterns matches an allowlisted name. HOS is Linux-only (#2541), so GNU `env`/`sed`
+are assumed. #2564 items 5 and 6 are out of scope. No item here needs a human decision. Prior
+sign-offs stand: PR #2625 (S1) did not touch the policy. S1 refused every input this amendment
+refuses. The first draft of D-9 would have reversed one S1 refusal: an unterminated final record
+with an empty name, such as `A=1\0=leak`. S2 architecture review iteration 1 caught that, and the
+corrected D-9 below refuses it again. As corrected, this amendment reverses no built refusal.
+
+### D-8 — Git credential-helper and askpass inheritance (#2564 item 3): SCRUB
+agy and codex review read-only. They need no env-injected git config, askpass program or agent
+socket.
+- **Core set (exact, always passed to `env -u`)**: add `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`,
+  `GIT_ASKPASS`, `SSH_ASKPASS`. Unsetting `GIT_CONFIG_COUNT` unconditionally disables the
+  `bin/lib/git-credentials.sh` helper even if the listing were to miss a pair.
+- **Pattern (step 3, case-insensitive)**: add the prefixes `GIT_CONFIG_KEY_*` and
+  `GIT_CONFIG_VALUE_*`. The whole triple goes, not COUNT alone, so no orphaned helper command
+  string reaches the vendor's environment.
+- **Do NOT scrub `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or `GIT_CONFIG_NOSYSTEM`.** They redirect
+  config *files* and hold no credential. HOS uses them to *narrow* config (`run_second_review.sh`
+  ~403 sets `GIT_CONFIG_GLOBAL=/dev/null`). Unsetting them would fall back to `~/.gitconfig` and
+  the system config, which can only widen what git sees.
+- Accepted residual: a helper set in the host's own on-disk git config stays visible to the
+  vendor, exactly as it was before HOS. The scrub's threat model is the HOS role credential in
+  the environment, not the operator's keychain.
+- Accepted residual (config-file pointers): `GIT_CONFIG_GLOBAL`, `XDG_CONFIG_HOME` and similar
+  names are kept. They hold paths, not credentials. If one points at a file that holds a
+  credential (e.g. `gh`'s `hosts.yml` under `XDG_CONFIG_HOME`), the vendor can still read it.
+  Whether it can read that file is a filesystem-sandbox question. The env scrub removes values
+  from the environment and does not control file access, so this is out of its scope.
+
+### D-9 — Names-only listing (#2564 item 7): the temp file never holds a value
+Replace `env -0 > "$listing"` with exactly:
+`env -0 2>/dev/null | LC_ALL=C sed -z -e '/=/!Q 3' -e 's/=.*/=/' > "$listing"`.
+Verified on GNU sed 4.9.
+- **Corrected 2026-12-11 (S2 architecture review, iteration 2).** The first draft used
+  `s/=.*//`. That form turns the unterminated final record `=leak` in `A=1\0=leak` into zero
+  bytes. The listing then still ends with the NUL after `A`, and the post-loop remainder is
+  empty. Neither the remainder check nor a last-byte check could see the missing terminator, so
+  the scrub accepted input that S1 refused. Keeping the `=` (`s/=.*/=/`) means every record
+  writes at least one byte, so a missing terminator is always visible. The `=` is a constant
+  written by sed and carries no value byte. The reader strips exactly one trailing `=`
+  (`name="${name%=}"`). Because sed replaces everything from the *first* `=`, the stripped name
+  never contains `=`.
+- **`LC_ALL=C` is mandatory, not stylistic.** Under a UTF-8 locale `.` does not match an invalid
+  byte, so `s/=.*/=/` leaves value bytes in the file (verified: `A=x\xffy` → `A=\xffy`). Under C,
+  `.` matches every byte, including newline, so multi-line `BASH_FUNC_*` bodies strip cleanly.
+- **Fail closed (refuse, `harness`/`env_scrub_failed`)** when any of these holds:
+  `PIPESTATUS[0] != 0` (env failed, or SIGPIPE after sed quit); `PIPESTATUS[1] != 0`; the file
+  is empty or missing; the file's last byte is not NUL (read with `tail -c 1 | od -An -tx1`,
+  where any tail/od failure yields a non-`00` string and refuses); a read name is empty after the
+  trailing `=` is stripped; or a non-empty unterminated record remains after the read loop.
+  Capture PIPESTATUS **into a local array on the very next statement**. With `=` kept, the
+  last-byte check and the remainder check each catch an unterminated final record on their own.
+  Both are required as defence in depth, and neither may be removed on the grounds that the
+  other covers it.
+- **Replacing the malformed-entry check.** The loop can no longer test for `=`, so sed enforces
+  it: `/=/!Q 3` exits 3 without printing on any record lacking `=` (an empty record included),
+  and the pipeline status check refuses that. The loop keeps the empty-name refusal (`=value`
+  becomes `=`, then the empty name). The terminated-record rule now rests on the two checks
+  above. sed `-z` preserves a missing trailing NUL (verified), and the kept `=` guarantees that
+  an unterminated record is never zero bytes long.
+- The file is still 0600 in the 0700 helper dir and is still deleted on every path.
+- A host whose `sed` lacks GNU `-z` or `Q <exit-code>` (BSD sed, busybox sed) refuses every
+  vendor launch. This is accepted. The helper fails closed and never launches with an unscrubbed
+  environment. That matches the existing `env -0` rule and ADR-1643 AD-16.8(b) under Linux-only
+  (#2541).
+
+### D-10 — Pattern-set additions (#2564 item 8)
+All matching below is case-insensitive in step 3, unless listed under core.
+- `AWS_ACCESS_KEY_ID`: **yes**, as suffix `*_ACCESS_KEY_ID`. It is half of a cloud credential
+  pair. `AWS_SECRET_ACCESS_KEY` (`*_KEY`) and `AWS_SESSION_TOKEN` (`*TOKEN*`) are already covered.
+- `SSH_AUTH_SOCK`: **yes**, core (exact). It grants signing with the operator's keys, i.e. push
+  access, and agy is agentic. No read-only review needs it.
+- `*_PAT`: **yes**, suffix `*_PAT`. Personal access tokens. False-positive cost is negligible.
+- `DATABASE_URL`: **yes**, as suffix `*DATABASE_URL`, which conventionally embeds a password.
+  General `*_URL` is **no**: proxy and endpoint URLs (`HTTPS_PROXY`, vendor base URLs) are needed
+  for the vendor to reach its API at all. **Operator obligation:** `HTTPS_PROXY`, `HTTP_PROXY`,
+  `ALL_PROXY` and their lowercase forms are passed to the vendor unchanged. Operators must not
+  put credentials in them (in the URL's user-info part). A credential there reaches the vendor.
+  This is an accepted residual, documented here and not detected.
+- `NPM_CONFIG_*`: **narrow yes**. Scrub names that start with `NPM_CONFIG_` and contain `_AUTH`
+  after that prefix (glob `NPM_CONFIG_*_AUTH*`, case-insensitive; e.g. `NPM_CONFIG__AUTH`,
+  `npm_config_//host/:_auth…`). The match is a substring, so a non-credential name such as
+  `npm_config_foo_authx` is also scrubbed. That over-scrub is accepted. `npm_config_auth_type`
+  is kept, because its only `_AUTH` is the prefix's own trailing underscore, and auth-type holds
+  no credential. `_authToken` and `_password` were already
+  matched by `*TOKEN*` and `*PASSWORD*`. Scrubbing every `NPM_CONFIG_*` is **no**: prefix, cache
+  and registry settings can matter to npm-launched vendor shims.
+- `BASH_FUNC_*`: **yes**, prefix `BASH_FUNC_*`. Exported functions are code injected into every
+  bash the agentic vendor spawns. They can shadow `git`/`gh` and can embed credentials. No vendor
+  needs them. `env -u 'BASH_FUNC_f%%'` is valid on GNU env.
+
+### D-11 — Test pins (#2564 item 9): in scope, test-only
+Add the two mutation-survivor pins:
+- caller `nocasematch` OFF is restored OFF after both `vendor_invoke` and a direct
+  `_vendor_invoke_scrub_names`;
+- `_vendor_invoke_is_core` called directly stays exact and case-sensitive with the caller's
+  `nocasematch` both ON and OFF, and restores that state.
+
+Also add positive and negative tests for every D-8/D-10 name. These include a lowercase variant
+for each step-3 pattern, `GIT_CONFIG_GLOBAL` kept, `HTTPS_PROXY` kept, `NPM_CONFIG_CACHE` kept,
+and all five allowlist names kept. Add D-9 refusal tests for: no `=`, an empty name, an
+unterminated record, an unterminated final record with an empty name (`A=1\0=leak`), an env
+failure, and a sed failure. Add one test that the listing never
+contains a value byte, using a multi-line value with a non-UTF-8 byte.
+
+The coder updates the `vendor_invoke.sh` header policy text (lines ~66-102) to match D-8 to D-10.

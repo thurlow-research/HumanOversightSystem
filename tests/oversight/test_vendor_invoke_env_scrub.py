@@ -240,6 +240,11 @@ _CORE_NAMES = [
     "HOS_WORKER_PEM",
     "HOS_OVERSEER_PEM",
     "HOS_HUMAN_PEM",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SSH_AUTH_SOCK",
 ]
 
 
@@ -720,3 +725,257 @@ def test_cleanup_trap_handles_option_looking_relative_tmpdir(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "invalid option" not in result.stderr, result.stderr
     assert not (scratch / "-opt").exists(), "cleanup did not remove the option-looking path"
+
+
+# --- #2564 S2 (ADR-1683 D-8..D-11): git/askpass names, pattern additions, names-only listing ---
+
+_S2_CORE_EXACT = {
+    "GIT_CONFIG_COUNT": "sentinel-gcc-1",
+    "GIT_CONFIG_PARAMETERS": "sentinel-gcp-2",
+    "GIT_ASKPASS": "sentinel-gap-3",
+    "SSH_ASKPASS": "sentinel-sap-4",
+    "SSH_AUTH_SOCK": "sentinel-sock-5",
+}
+# step-3 pattern names: each is also exercised in lowercase.
+_S2_PATTERN = {
+    "GIT_CONFIG_KEY_0": "sentinel-gck-6",
+    "GIT_CONFIG_VALUE_0": "sentinel-gcv-7",
+    "AWS_ACCESS_KEY_ID": "sentinel-akid-8",  # pragma: allowlist secret
+    "DEPLOY_PAT": "sentinel-pat-9",
+    "APP_DATABASE_URL": "sentinel-dburl-10",
+    "NPM_CONFIG__AUTH": "sentinel-npmauth-11",
+}
+_S2_SCRUBBED = {
+    **_S2_CORE_EXACT,
+    **_S2_PATTERN,
+    **{k.lower(): v + "-lc" for k, v in _S2_PATTERN.items()},
+}
+_S2_KEPT = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_SYSTEM": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "HTTPS_PROXY": "http://proxy.invalid:3128",
+    "NPM_CONFIG_CACHE": "/keep/npm-cache",
+}
+
+
+def _export_snippet(mapping: dict[str, str]) -> str:
+    return "".join(f"export {k}={v}\n" for k, v in mapping.items())
+
+
+@pytest.mark.parametrize("vendor", ["agy", "codex"])
+def test_s2_new_names_never_reach_the_vendor(tmp_path, vendor):
+    fake_bin, dumps = _fake_vendors(tmp_path)
+    body = (
+        _export_snippet(_S2_SCRUBBED)
+        + "bf_x() { :; }; export -f bf_x\n"
+        + _CALL.format(vendor=vendor)
+    )
+    r = _run_snippet(tmp_path, fake_bin, body)
+    assert "rc=0" in r.stderr, r.stderr
+    seen = _parse_env(dumps[vendor])
+    raw = dumps[vendor].read_bytes().decode()
+    for name, value in _S2_SCRUBBED.items():
+        assert name not in seen, name
+        assert value not in raw, name
+    assert not [k for k in seen if k.startswith("BASH_FUNC_")]
+
+
+def test_s2_lowercase_bash_func_and_npm_auth_names_are_scrubbed(tmp_path):
+    fake_bin, _ = _fake_vendors(tmp_path)
+    body = _scrub_names_snippet(
+        "export bash_func_lc=1 npm_config_foo_authx=2 NPM_CONFIG_REGISTRY=3\n"
+        "bf_y() { :; }; export -f bf_y\n"
+    )
+    r = _run_snippet(tmp_path, fake_bin, body)
+    assert "scrub_rc=0" in r.stderr, r.stderr
+    listed = {ln[len("SCRUB:") :] for ln in r.stderr.splitlines() if ln.startswith("SCRUB:")}
+    assert {"bash_func_lc", "npm_config_foo_authx", "BASH_FUNC_bf_y%%"} <= listed
+    assert "NPM_CONFIG_REGISTRY" not in listed
+
+
+@pytest.mark.parametrize("vendor", ["agy", "codex"])
+def test_s2_kept_names_reach_the_vendor_unchanged(tmp_path, vendor):
+    fake_bin, dumps = _fake_vendors(tmp_path)
+    r = _run_snippet(tmp_path, fake_bin, _export_snippet(_S2_KEPT) + _CALL.format(vendor=vendor))
+    assert "rc=0" in r.stderr, r.stderr
+    seen = _parse_env(dumps[vendor])
+    expected = {**_S2_KEPT, **{k: v for k, v in _PASSTHROUGH.items() if k != "HOS_ODD_VALUE"}}
+    for name, value in expected.items():
+        assert seen.get(name) == value, name
+
+
+def test_s2_caller_nocasematch_off_is_restored_off(tmp_path):
+    fake_bin, _ = _fake_vendors(tmp_path)
+    body = (
+        "shopt -u nocasematch\n"
+        + _CALL.format(vendor="agy")
+        + 'shopt -q nocasematch && echo "ON_AFTER_VENDOR_INVOKE" >&2\n'
+        "_vendor_invoke_scrub_names\n"
+        'shopt -q nocasematch && echo "ON_AFTER_SCRUB_NAMES" >&2\n'
+        "echo DONE >&2\n"
+    )
+    r = _run_snippet(tmp_path, fake_bin, body)
+    assert "DONE" in r.stderr and "rc=0" in r.stderr, r.stderr
+    assert "ON_AFTER" not in r.stderr
+
+
+@pytest.mark.parametrize("caller_on", [True, False])
+def test_s2_is_core_is_exact_and_case_sensitive_and_restores(tmp_path, caller_on):
+    fake_bin, _ = _fake_vendors(tmp_path)
+    body = (
+        f"{'shopt -s nocasematch' if caller_on else 'shopt -u nocasematch'}\n"
+        "_vendor_invoke_is_core GH_TOKEN && echo EXACT_YES >&2\n"
+        "_vendor_invoke_is_core gh_token && echo LOWER_YES >&2\n"
+        "_vendor_invoke_is_core GH && echo PREFIX_YES >&2\n"
+        "_vendor_invoke_is_core SSH_AUTH_SOCK && echo SOCK_YES >&2\n"
+        'if shopt -q nocasematch; then echo "STATE=ON" >&2; else echo "STATE=OFF" >&2; fi\n'
+    )
+    r = _run_snippet(tmp_path, fake_bin, body)
+    assert "EXACT_YES" in r.stderr and "SOCK_YES" in r.stderr
+    assert "LOWER_YES" not in r.stderr and "PREFIX_YES" not in r.stderr
+    assert f"STATE={'ON' if caller_on else 'OFF'}" in r.stderr
+
+
+def _sed_stub(tmp_path: Path, body: str) -> str:
+    stub_dir = tmp_path / "stub_sed"
+    stub_dir.mkdir(exist_ok=True)
+    _write_exec(stub_dir / "sed", f"#!/bin/sh\n{body}\n")
+    return f'PATH="{stub_dir}:$PATH"\n'
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [
+        ("env", "exit 1"),
+        ("sed", "cat >/dev/null; exit 1"),
+        ("env", "printf 'PATH=/bin\\0NOEQUALS\\0'; exit 0"),
+        ("env", "printf 'PATH=/bin\\0=novalue\\0'; exit 0"),
+        ("env", "printf 'PATH=/bin\\0FOO_TOKEN=x'; exit 0"),
+        ("env", "printf 'PATH=/bin\\0=leak'; exit 0"),
+    ],
+    ids=[
+        "env_fails",
+        "sed_fails",
+        "no_equals",
+        "empty_name",
+        "unterminated_record",
+        "unterminated_empty_name",
+    ],
+)
+@pytest.mark.parametrize("vendor", ["agy", "codex"])
+def test_s2_names_only_listing_refusals(tmp_path, vendor, stub):
+    fake_bin, marker = _marker_vendors(tmp_path)
+    which, body = stub
+    pre = _env_stub(tmp_path, body) if which == "env" else _sed_stub(tmp_path, body)
+    r = _run_snippet(tmp_path, fake_bin, _refusal_body(vendor, pre))
+    assert _REFUSED in r.stderr, r.stderr
+    assert not marker.exists(), "vendor launched on an untrusted listing"
+    assert not list((tmp_path / "isolated_tmp").rglob("vi.*")), "listing file left behind"
+
+
+def test_s2_listing_file_never_holds_a_value_byte(tmp_path):
+    """Multi-line value with a non-UTF-8 byte under a UTF-8 locale: only names survive."""
+    fake_bin, _ = _fake_vendors(tmp_path)
+    capture = tmp_path / "captured_listing.bin"
+    shim_dir = tmp_path / "stub_rm"
+    shim_dir.mkdir()
+    # rm shim copies any vi.* listing before it is removed, then really removes it.
+    _write_exec(
+        shim_dir / "rm",
+        f'#!/bin/sh\nfor f in "$@"; do case "$f" in */vi.*) cp "$f" "{capture}" ;; esac; done\n'
+        'exec /bin/rm "$@"\n',
+    )
+    body = (
+        f'PATH="{shim_dir}:$PATH"\n'
+        "export LC_ALL=C.UTF-8\n"
+        "export VALUE_HOLDER=\"$(printf 'SENTINELLINE1\\nSENTINEL\\xffLINE2')\"\n"
+        "export OTHER_TOKEN=SENTINELTOKEN\n" + _scrub_names_snippet()
+    )
+    r = _run_snippet(tmp_path, fake_bin, body)
+    assert "scrub_rc=0" in r.stderr, r.stderr
+    data = capture.read_bytes()
+    assert b"VALUE_HOLDER" in data and b"OTHER_TOKEN" in data
+    assert b"SENTINEL" not in data and b"\xff" not in data
+    assert b"LINE1" not in data and b"LINE2" not in data
+
+
+def test_s2_no_blanket_url_rule_ordinary_urls_are_kept(tmp_path):
+    """D-10: there is no blanket *_URL rule; only *DATABASE_URL is credential-shaped."""
+    fake_bin, dumps = _fake_vendors(tmp_path)
+    kept = {
+        "SERVICE_BASE_URL": "https://svc.invalid/",
+        "NPM_CONFIG_REGISTRY_URL": "https://r.invalid/",
+    }
+    body = "".join(f"export {k}={v}\n" for k, v in kept.items()) + _CALL.format(vendor="agy")
+    r = _run_snippet(tmp_path, fake_bin, body)
+    assert "rc=0" in r.stderr, r.stderr
+    seen = _parse_env(dumps["agy"])
+    for name, value in kept.items():
+        assert seen.get(name) == value, name
+
+
+@pytest.mark.parametrize(
+    "pre_fn",
+    [
+        lambda t: _env_stub(t, "exit 1"),
+        lambda t: _sed_stub(t, "cat >/dev/null; exit 1"),
+        lambda t: _env_stub(t, "printf 'PATH=/bin\\0=novalue\\0'; exit 0"),
+        lambda t: _env_stub(t, "printf 'PATH=/bin\\0=leak'; exit 0"),
+    ],
+    ids=["env_fails", "sed_fails", "empty_name", "unterminated"],
+)
+def test_s2_scrub_names_removes_listing_file_on_every_refusal_path(tmp_path, pre_fn):
+    """The listing file is removed in-process on refusal, not left for the exit trap."""
+    fake_bin, _ = _fake_vendors(tmp_path)
+    body = (
+        'before=$(ls "$_VENDOR_INVOKE_TMPDIR" | wc -l)\n'
+        + pre_fn(tmp_path)
+        + '_vendor_invoke_scrub_names; echo "scrub_rc=$?" >&2\n'
+        'after=$(ls "$_VENDOR_INVOKE_TMPDIR" | wc -l)\n'
+        'echo "LEFT=$((after - before))" >&2\n'
+    )
+    r = _run_snippet(tmp_path, fake_bin, body)
+    assert "scrub_rc=1" in r.stderr, r.stderr
+    assert "LEFT=0" in r.stderr, r.stderr
+
+
+def _od_stub(tmp_path: Path, body: str) -> str:
+    stub_dir = tmp_path / "stub_od"
+    stub_dir.mkdir(exist_ok=True)
+    _write_exec(stub_dir / "od", f"#!/bin/sh\ncat >/dev/null\n{body}\n")
+    return f'PATH="{stub_dir}:$PATH"\n'
+
+
+@pytest.mark.parametrize(
+    "od_body",
+    ["exit 1", "exit 0", "echo ' 0a'"],
+    ids=["od_fails", "od_silent", "od_reports_non_nul"],
+)
+@pytest.mark.parametrize("vendor", ["agy", "codex"])
+def test_s2_last_byte_check_refuses_when_termination_is_not_verified(tmp_path, vendor, od_body):
+    """Well-formed real listing, but the last-byte probe cannot confirm a NUL: fail closed."""
+    fake_bin, marker = _marker_vendors(tmp_path)
+    pre = _od_stub(tmp_path, od_body)
+    r = _run_snippet(tmp_path, fake_bin, _refusal_body(vendor, pre))
+    assert _REFUSED in r.stderr, r.stderr
+    assert not marker.exists(), "vendor launched although termination was not verified"
+    assert not list((tmp_path / "isolated_tmp").rglob("vi.*")), "listing file left behind"
+
+
+@pytest.mark.parametrize(
+    "env_body",
+    ["printf 'PATH=/bin\\0FOO_TOKEN=x'; exit 0", "exit 0"],
+    ids=["unterminated_record", "empty_listing"],
+)
+@pytest.mark.parametrize("vendor", ["agy", "codex"])
+def test_s2_remainder_and_empty_checks_bind_independently_of_the_last_byte_probe(
+    tmp_path, vendor, env_body
+):
+    """A lying last-byte probe (always 00) must not let an unterminated or empty listing through."""
+    fake_bin, marker = _marker_vendors(tmp_path)
+    pre = _env_stub(tmp_path, env_body) + _od_stub(tmp_path, "echo ' 00'")
+    r = _run_snippet(tmp_path, fake_bin, _refusal_body(vendor, pre))
+    assert _REFUSED in r.stderr, r.stderr
+    assert not marker.exists(), "vendor launched on an untrusted listing"
+    assert not list((tmp_path / "isolated_tmp").rglob("vi.*")), "listing file left behind"

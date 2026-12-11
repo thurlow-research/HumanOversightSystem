@@ -1739,6 +1739,7 @@ _BINS = [
     "basename",
     "uniq",
     "touch",
+    "od",
 ]
 
 _GIT_ENV = {

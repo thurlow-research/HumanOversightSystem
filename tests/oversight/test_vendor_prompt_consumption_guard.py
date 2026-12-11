@@ -54,6 +54,7 @@ _REQUIRED_BINS = [
     "tail",
     "find",
     "timeout",
+    "od",
 ]
 
 _APPROVE = {
