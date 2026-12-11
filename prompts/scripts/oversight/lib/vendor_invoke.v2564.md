@@ -69,3 +69,43 @@ Implement:
 Out of scope: bin/lib/git-credentials.sh, validate_agents.sh/validate_scripts.sh (#2622),
 overseer_second_review.py, macOS/Bash 3.2 (items 5, 6).
 ```
+
+---
+
+## Revision prompts (review rounds)
+
+The original brief above is kept as the historical record. Review rounds changed the
+implementation as follows. Each round was a follow-up message to the same `coder` session.
+
+**Round 2 (after code-review, security, architecture and unit-test round 1).**
+- Fix architect MUST_FIX A1: an unterminated final record with an empty name
+  (`A=1\0=leak`, no final NUL) was accepted.
+- The brief asked for a last-byte NUL check (`tail -c 1 | od -An -tx1`). The coder found
+  that the check alone cannot catch A1, because `s/=.*//` reduces `=leak` to zero bytes.
+  The coder therefore also changed the sed expression to `s/=.*/=/`, so records are
+  `NAME=`, and the reader strips one trailing `=`.
+- The architect accepted this deviation and amended ADR-1683 §6 D-9 to match, byte for
+  byte. Both termination checks (last byte and leftover record) are binding.
+- Also in this round: replace the `LINE` assertion, which was flaky under an ambient
+  `LINES`, with `LINE1`/`LINE2`; add unit-test's killing tests for mutants M20, M29 and
+  M30; header nits.
+
+**Round 3 (architect iteration 2).** Comment only: the header quoted the old
+`s/=.*//` command; it now quotes `s/=.*/=/` and describes `NAME=` records.
+
+**Round 4 (code-review round 2 / full inner loop).**
+- The last-byte probe needs `od` and `tail`. Four test harnesses build a stub PATH from
+  a fixed binary list without `od`, so 32 tests failed closed with `env_scrub_failed`.
+- Fix: add `od` to every stub-PATH list that reaches `vendor_invoke`, document the
+  env/sed/tail/od PATH dependency in the header, and add unit-test's killing tests that
+  stub `od` (fails, silent, non-NUL, always-`00`).
+- No production caller runs `vendor_invoke` on a stripped PATH.
+
+**Round 5 (second review, agy low).** Comment only: an inline comment still said the
+remainder check cannot see `A=1\0=leak`. Under `s/=.*/=/` both checks catch it
+independently.
+
+**Not changed (second review).** codex CWE-78 found that pre-scrub commands resolve
+through inherited exported functions or PATH. This is pre-existing for `env`, `mktemp`
+and `timeout`, and needs a trust-boundary decision outside this helper. It was filed as
+#2626.
