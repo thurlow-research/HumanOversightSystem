@@ -164,3 +164,25 @@ _vendor_invoke_parse_served) as equivalent: the -z first-match guards already pr
 No production code changes. black/isort the file, run the focused pin tests and
 bash scripts/oversight/run_gates.sh --diff origin/main. git add only the test file and this artifact.
 ```
+
+### r4 (2026-12-11) — overseer bounce F1 of PR #2632 (codex CWE-20)
+
+Supersedes item 3's "a value failing the same charset check ... is recorded as unreported" and
+item 4b's sentinel comparison.
+
+```
+Fix bounce 64edb4afc590-F1. The mismatch guard used the string `unreported` as the missing-value
+sentinel, but the parser also accepted `unreported` as a valid reported value, so a header saying
+`model: unreported` passed. Same root cause: a header line that IS present but whose value fails
+_vendor_invoke_codex_config_valid also collapsed to `unreported` and was accepted.
+Required: keep a separate "reported" flag per field (model, effort), set when the header-scoped
+regex matched a line. Mismatch = (field reported AND (value invalid OR value != requested)) for
+either field. Not reported at all -> still accepted, recorded `unreported` (security L1 residual,
+unchanged). A reported-but-invalid value becomes the fixed sentinel `<invalid>` (cannot pass the
+model charset); the raw value is never copied to a global, stderr or the advisory.
+HOS_CODEX_MODEL=unreported with served `model: unreported` is a match. Update the MODEL PIN and
+_vendor_invoke_parse_served comments. Bash builtins only; LC_ALL=C; nocasematch untouched (#2631).
+Tests: served unreported model/effort -> model_mismatch; reported-but-invalid model/effort ->
+model_mismatch with no raw echo; requested unreported + served unreported -> ok; absent header ->
+ok/unreported. One commit, AI-Risk HIGH trailer block.
+```
