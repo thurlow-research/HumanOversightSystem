@@ -127,11 +127,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
-from scripts.framework.branch_grace import (
-    DEFAULT_GRACE_DAYS,
-    newest_activity,
-    parse_attempt_stamp,
-)
+from scripts.framework.branch_grace import DEFAULT_GRACE_DAYS, newest_activity, parse_attempt_stamp
 from scripts.framework.requester_trust import (
     COLLABORATOR_PAGE_BOUND,
     RequesterVerdict,
@@ -774,7 +770,11 @@ def _started_stages(
             contenders = [a for a in group if (a.name_stamp is not None, a.name_stamp or 0) == top]
             ranked = []
             for a in contenders:
-                activity = newest_activity([a.committed, _reflog_time(repo_root, a.refname)], now, skew=_ATTEMPT_SKEW_SECONDS)
+                activity = newest_activity(
+                    [a.committed, _reflog_time(repo_root, a.refname)],
+                    now,
+                    skew=_ATTEMPT_SKEW_SECONDS,
+                )
                 ranked.append((-1 if activity is None else activity, a.refname, a, activity))
             _, _, newest, activity = max(ranked, key=lambda r: (r[0], r[1]))
             older = sorted(a.name for a in group if a is not newest)

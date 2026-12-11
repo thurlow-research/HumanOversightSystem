@@ -510,9 +510,7 @@ class TestNewestLiveAttempt:
         assert _stages(repo, [5], now=old_commit + GRACE * 2) == {}
         assert _stages(repo, [5], now=old_commit + 10) == {5: swc._STAGE_BRANCH}
 
-    def test_reflog_failure_uses_committer_date_without_warn(
-        self, repo, capsys, monkeypatch
-    ):
+    def test_reflog_failure_uses_committer_date_without_warn(self, repo, capsys, monkeypatch):
         _attempt(repo, "worker-5-x", NOW - 60)
         real = swc._git
 
@@ -757,7 +755,10 @@ class TestReflogActivity:
         assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-z") is None
         assert _stages(repo, [5]) == {}
         err = capsys.readouterr().err
-        assert "INFO started-ignored n=2 stale=1 superseded=1 landed=0 branches=worker-5-z,worker-5-a" in err
+        assert (
+            "INFO started-ignored n=2 stale=1 superseded=1 landed=0 branches=worker-5-z,worker-5-a"
+            in err
+        )
 
     def test_missing_time_is_stale_even_when_now_is_small(self, repo, monkeypatch):
         # `now - 0` is under the grace window here, so a missing time that were
@@ -839,7 +840,8 @@ class TestIgnoredLineCapAndMask:
         )
         assert f"n={total} " in line
         assert line.endswith(suffix) if suffix else not line.endswith(")")
-        assert "more" not in line if not suffix else True
+        if not suffix:
+            assert "more" not in line
         assert len(line.split("branches=")[1].replace(suffix, "").split(",")) == 10
 
     def test_unsafe_name_inside_the_first_ten_is_masked_in_the_ignored_line(self, repo, capsys):
@@ -885,11 +887,11 @@ class TestAttemptStampTimezone:
 
 class TestFutureActivityAge:
     def test_started_info_never_prints_a_negative_age_days(self, repo, capsys):
-        """EXPECTED TO FAIL until the coder clamps the age with max(0, ...) (#2629).
+        """Regression guard (#2629): age is clamped with max(0, ...).
 
         Activity 1..300 s ahead of `now` is accepted as usable (within the skew),
         so `(now - activity) // 86400` is -1 and the INFO line would report
-        `age_days=-1`. Not xfail: the red result is the open defect."""
+        `age_days=-1` without the clamp."""
         _attempt(repo, "worker-5-x", NOW + 120)
         assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
         err = capsys.readouterr().err
