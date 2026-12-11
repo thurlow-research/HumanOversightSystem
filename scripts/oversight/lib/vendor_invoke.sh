@@ -476,24 +476,43 @@ _vendor_invoke_codex_config_valid() {
 #   reported, invalid   -> the fixed sentinel "<invalid>" (outside the model charset,
 #                          the raw value is NEVER copied anywhere); always a mismatch
 # When the stderr has `--------` separator lines, only lines before the SECOND one are
-# candidates (0.177.0 echoes the prompt after the header); with none (stubs) all are.
+# candidates for the header fields (0.177.0 echoes the prompt after the header); with
+# none (stubs) all are.
+# SGR colour escapes are stripped from every line before matching, so coloured labels and
+# values are read like plain ones (#2616 r8).
+# A line starting with `model rerouted: <from> -> <to>` ANYWHERE in the stderr (codex
+# 0.177.0 prints it mid-turn, after the header) is a mismatch (fail closed, even if <to>
+# equals the pin); <to> (text after the last ` -> `) becomes SERVED_MODEL if it passes the
+# charset check, else `<invalid>` (unparsable too). This scan never stops early.
 _vendor_invoke_parse_served() {
     local LC_ALL=C
-    local line m="" e="" seps=0 m_seen=0 e_seen=0
+    local line m="" e="" seps=0 m_seen=0 e_seen=0 in_header=1 rr_seen=0 rr=""
+    local sgr=$'\e\\[[0-9;]*m'
     VENDOR_INVOKE_SERVED_MODEL="unreported"
     VENDOR_INVOKE_SERVED_EFFORT="unreported"
     _VENDOR_INVOKE_SERVED_MISMATCH=0
     while IFS= read -r line; do
         line="${line%$'\r'}"
+        # Strip SGR colour escapes (pure bash, only on lines that carry an ESC).
+        while [[ "$line" == *$'\e'* && "$line" =~ $sgr ]]; do
+            line="${line/"${BASH_REMATCH[0]}"/}"
+        done
+        # Reroute notices may appear anywhere in the turn: this scan never breaks early.
+        if [[ "$rr_seen" -eq 0 && "$line" =~ ^model\ rerouted:(.*)$ ]]; then
+            rr_seen=1
+            if [[ "$line" == *" -> "* ]]; then rr="${line##* -> }"; fi
+        fi
+        [[ "$in_header" -eq 1 ]] || continue
         if [[ "$line" == "--------" ]]; then
             seps=$((seps + 1))
-            [[ "$seps" -ge 2 ]] && break
+            [[ "$seps" -ge 2 ]] && in_header=0
             continue
         fi
         if [[ "$m_seen" -eq 0 && "$line" =~ ^model:(.*)$ ]]; then m="${BASH_REMATCH[1]}"; m_seen=1; fi
         if [[ "$e_seen" -eq 0 && "$line" =~ ^reasoning\ effort:(.*)$ ]]; then e="${BASH_REMATCH[1]}"; e_seen=1; fi
-        [[ "$m_seen" -eq 1 && "$e_seen" -eq 1 ]] && break
     done <<< "$1"
+    rr="${rr#"${rr%%[![:blank:]]*}"}"
+    rr="${rr%"${rr##*[![:blank:]]}"}"
     m="${m#"${m%%[![:blank:]]*}"}"
     e="${e#"${e%%[![:blank:]]*}"}"
     m="${m%"${m##*[![:blank:]]}"}"
@@ -514,6 +533,15 @@ _vendor_invoke_parse_served() {
         else
             VENDOR_INVOKE_SERVED_EFFORT="<invalid>"
             _VENDOR_INVOKE_SERVED_MISMATCH=1
+        fi
+    fi
+    if [[ "$rr_seen" -eq 1 ]]; then
+        # Any reroute notice fails closed, even one that names the pin.
+        _VENDOR_INVOKE_SERVED_MISMATCH=1
+        if _vendor_invoke_codex_config_valid "$rr" "x"; then
+            VENDOR_INVOKE_SERVED_MODEL="$rr"
+        else
+            VENDOR_INVOKE_SERVED_MODEL="<invalid>"
         fi
     fi
     return 0

@@ -244,3 +244,26 @@ ccd435c36. Also append the unit-test round 5 killing tests: lookalike `reasoning
 \v or \f is not stripped (-> <invalid>, model_mismatch).
 One commit, AI-Risk HIGH trailer block, no closing keywords.
 ```
+
+### r8 (2026-12-11) — human-proxy bounce of PR #2633 (2026-12-11T11:13Z): reroute notices + ANSI labels
+
+```
+Two required changes to _vendor_invoke_parse_served.
+1. A server-side model reroute is accepted as a pass today. Codex CLI 0.177.0 can print
+`model rerouted: <from> -> <to>` on stderr later in the turn (after the header's second
+`--------` separator). Scan the WHOLE stderr (after SGR stripping and trailing-CR strip) for a
+line that STARTS with `model rerouted:`; any such line is a mismatch (fail closed, even if <to>
+equals the pin). SERVED_MODEL = text after the last ` -> `, blank-trimmed, checked with
+_vendor_invoke_codex_config_valid; the fixed `<invalid>` sentinel when invalid or unparsable; the
+raw value is never copied anywhere. Header scoping for `model:` / `reasoning effort:` is
+unchanged (prompt-echo lines after the second separator are still not header fields); the
+reroute scan never breaks early. Keep `local LC_ALL=C` first, first-wins for header fields.
+2. Hardening: strip ANSI SGR escapes (ESC [ digits/; m) from each line in pure bash (no
+per-line subprocess) before matching, for header labels and values and the reroute scan, so a
+coloured on-pin value passes and a coloured off-pin value is a mismatch. Codex launch unchanged.
+Tests (tests/oversight/test_vendor_invoke_codex_pin_gaps.py): reroute after the header -> mismatch,
+SERVED_MODEL == target; invalid target -> <invalid>, raw not echoed; reroute before the second
+separator; `model rerouted:` not at line start -> no false fail; coloured off-pin labels ->
+model_mismatch; coloured on-pin labels -> ok; coloured reroute -> mismatch.
+One commit, AI-Risk HIGH trailer block, no closing keywords.
+```

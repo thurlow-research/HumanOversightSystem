@@ -683,3 +683,86 @@ def test_invalid_multibyte_header_value_is_invalid_under_a_utf8_locale(
     r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr, "LC_ALL": loc})
     assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
     assert f"served=[{served}]" in r.stderr
+
+
+# ── r8: mid-turn `model rerouted:` notices and ANSI-coloured header labels ───
+_ESC = "\\x1b"
+_PROMPT_ECHO = "user\\nplease review this\\n"
+
+
+def test_reroute_after_the_header_is_a_model_mismatch(tmp_path):
+    stderr = _HDR + _PROMPT_ECHO + "model rerouted: gpt-6.2-sol -> other-model\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other-model|high]" in r.stderr
+
+
+@pytest.mark.parametrize("raw", ["bad model", "evil;rm", "x$(id)", "to->"])
+def test_reroute_with_an_invalid_target_is_invalid_and_never_echoed(tmp_path, raw):
+    stderr = _HDR + _PROMPT_ECHO + f"model rerouted: gpt-6.2-sol -> {raw}\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+    assert raw not in r.stderr and raw not in r.stdout
+
+
+def test_reroute_without_an_arrow_is_invalid_mismatch(tmp_path):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": _HDR + "model rerouted: something odd\\n"})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+
+
+def test_reroute_to_the_pin_itself_still_fails_closed(tmp_path):
+    r = _call_scriptable(
+        tmp_path, {"STUB_STDERR": _HDR + "model rerouted: other -> gpt-6.2-sol\\n"}
+    )
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+def test_reroute_before_the_second_separator_is_detected(tmp_path):
+    stderr = (
+        "--------\\nmodel: gpt-6.2-sol\\nmodel rerouted: gpt-6.2-sol -> other-model\\n"
+        "reasoning effort: high\\n--------\\n"
+    )
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other-model|high]" in r.stderr
+
+
+def test_reroute_phrase_not_at_line_start_is_not_a_reroute(tmp_path):
+    stderr = _HDR + "note: model rerouted: a -> b\\n  model rerouted: a -> b\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+def test_coloured_reroute_line_is_a_mismatch(tmp_path):
+    stderr = _HDR + f"{_ESC}[33mmodel rerouted: a -> {_ESC}[1mother-model{_ESC}[0m\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other-model|high]" in r.stderr
+
+
+def test_coloured_off_pin_model_label_is_a_mismatch(tmp_path):
+    stderr = f"{_ESC}[1mmodel:{_ESC}[0m other\\nreasoning effort: high\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other|high]" in r.stderr
+
+
+def test_coloured_off_pin_effort_label_is_a_mismatch(tmp_path):
+    stderr = f"model: gpt-6.2-sol\\n{_ESC}[2;32mreasoning effort:{_ESC}[0m low\\n"
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|low]" in r.stderr
+
+
+def test_coloured_on_pin_labels_and_values_are_ok(tmp_path):
+    stderr = (
+        f"--------\\n{_ESC}[1mmodel:{_ESC}[0m {_ESC}[36mgpt-6.2-sol{_ESC}[0m\\n"
+        f"{_ESC}[1mreasoning effort:{_ESC}[0m {_ESC}[36mhigh{_ESC}[0m\\n--------\\n"
+    )
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
