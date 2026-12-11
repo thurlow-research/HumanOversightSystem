@@ -186,3 +186,23 @@ Tests: served unreported model/effort -> model_mismatch; reported-but-invalid mo
 model_mismatch with no raw echo; requested unreported + served unreported -> ok; absent header ->
 ok/unreported. One commit, AI-Risk HIGH trailer block.
 ```
+
+### r5 (2026-12-11) — codex second-review CWE-20 empty field
+
+```
+Codex finding (medium, ~line 481): both header regexes required at least one character after the
+field separator, so an explicitly empty field (a header line exactly `model:` or `model: `, or
+`reasoning effort:` / `reasoning effort: `) left its seen flag unset and took the permissive
+unreported path.
+Required: detect each field key independently of its value, then validate the captured value even
+when empty. Regex form: key followed by end of line, or by blanks then anything. `model:` followed
+immediately by a non-blank character, and `models: x`, are NOT the key (unchanged). A detected key
+with an empty or blank value sets the seen flag, becomes the <invalid> sentinel and forces
+model_mismatch. Keep first-wins, separator scoping, CR stripping, trailing-blank trim, LC_ALL=C,
+builtins only; nocasematch untouched (#2631). Update the _vendor_invoke_parse_served doc comment and
+the MODEL PIN header comment.
+Tests (tests/oversight/test_vendor_invoke_codex_pin_gaps.py): `model:`, `model: `, `reasoning
+effort:`, `reasoning effort: ` -> model_mismatch, served <invalid>; genuinely absent fields ->
+ok/unreported. They must fail against the pre-change code.
+One commit (code, tests, artifact), AI-Risk HIGH trailer block, no closing keywords.
+```

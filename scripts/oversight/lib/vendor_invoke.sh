@@ -83,6 +83,8 @@
 # tracked apart from the value, so a served value literally "unreported" is a
 # mismatch unless it was requested); a reported value that fails the charset check
 # is a mismatch too, recorded as the fixed sentinel "<invalid>" — never the raw text.
+# A header key with an empty or blank value ("model:", "model: ") counts as reported
+# (and invalid), never as absent.
 #
 # Lens flags (e.g. `--sandbox --output-format json`) are the CALLER's — this
 # helper owns only the base command and the stdin contract, never prompt content.
@@ -459,7 +461,11 @@ _vendor_invoke_codex_config_valid() {
 # and _VENDOR_INVOKE_SERVED_MISMATCH from the first `model: X` / `reasoning effort: X`
 # lines of codex's session header. Whether a field was REPORTED is tracked apart from
 # its value (#2616 F1): the string "unreported" is also a legal reported value, so it
-# is never used as a missing-marker in a comparison.
+# is never used as a missing-marker in a comparison. The KEY is detected apart from the
+# value (#2616 r5): `model:` / `reasoning effort:` followed by end of line or blanks
+# (then anything, possibly nothing) is a reported field, so an explicitly empty value is
+# reported-and-invalid, not absent. The key must be followed by a blank or end of line:
+# `model:x` and `models: x` are not the key.
 #   not reported        -> "unreported", accepted (ruled acceptable residual)
 #   reported, valid     -> the value; mismatch iff it differs from the requested pin
 #   reported, invalid   -> the fixed sentinel "<invalid>" (outside the model charset,
@@ -478,8 +484,8 @@ _vendor_invoke_parse_served() {
             [[ "$seps" -ge 2 ]] && break
             continue
         fi
-        if [[ "$m_seen" -eq 0 && "$line" =~ ^model:\ (.+)$ ]]; then m="${BASH_REMATCH[1]}"; m_seen=1; fi
-        if [[ "$e_seen" -eq 0 && "$line" =~ ^reasoning\ effort:\ (.+)$ ]]; then e="${BASH_REMATCH[1]}"; e_seen=1; fi
+        if [[ "$m_seen" -eq 0 && "$line" =~ ^model:([[:blank:]]+(.*))?$ ]]; then m="${BASH_REMATCH[2]}"; m_seen=1; fi
+        if [[ "$e_seen" -eq 0 && "$line" =~ ^reasoning\ effort:([[:blank:]]+(.*))?$ ]]; then e="${BASH_REMATCH[2]}"; e_seen=1; fi
         [[ "$m_seen" -eq 1 && "$e_seen" -eq 1 ]] && break
     done <<< "$1"
     m="${m%"${m##*[![:blank:]]}"}"

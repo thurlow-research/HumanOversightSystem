@@ -180,6 +180,31 @@ def test_reported_but_invalid_value_is_a_mismatch_without_echoing_it(tmp_path, s
         assert raw not in r.stderr
 
 
+# #2616 r5 (codex CWE-20): the header KEY is detected apart from its value, so an
+# explicitly empty field is reported-and-invalid, never absent.
+@pytest.mark.parametrize(
+    "stderr, served",
+    [
+        ("model:\\nreasoning effort: high\\n", "<invalid>|high"),
+        ("model: \\nreasoning effort: high\\n", "<invalid>|high"),
+        ("model:\\t\\nreasoning effort: high\\n", "<invalid>|high"),
+        ("model: gpt-6.2-sol\\nreasoning effort:\\n", "gpt-6.2-sol|<invalid>"),
+        ("model: gpt-6.2-sol\\nreasoning effort: \\n", "gpt-6.2-sol|<invalid>"),
+    ],
+)
+def test_empty_header_field_is_a_mismatch(tmp_path, stderr, served):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
+    assert f"served=[{served}]" in r.stderr
+
+
+# `model:x` (no blank after the colon) is not the key: unchanged, treated as absent.
+def test_key_without_a_separating_blank_is_not_a_header_field(tmp_path):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": "model:x\\nmodels: y\\n"})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[unreported|unreported]" in r.stderr
+
+
 # #2616 F1: an absent header stays accepted as "unreported" (ruled acceptable residual).
 def test_absent_header_stays_accepted_as_unreported(tmp_path):
     r = _call_scriptable(tmp_path, {"STUB_STDERR": "nothing to see\\n"})
