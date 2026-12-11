@@ -898,3 +898,13 @@ class TestFutureActivityAge:
         assert "INFO started issue=#5" in err
         assert "age_days=-" not in err
         assert "age_days=0" in err
+
+    def test_started_info_age_days_is_one_at_exactly_one_day(self, repo, capsys):
+        """Boundary: activity exactly 86400 s old is age_days=1, 86399 s is 0
+        (pins the divisor against an off-by-one such as // 86401)."""
+        _attempt(repo, "worker-5-x", NOW - 86400)
+        _attempt(repo, "worker-6-x", NOW - 86399)
+        assert _stages(repo, [5, 6]) == {5: swc._STAGE_BRANCH, 6: swc._STAGE_BRANCH}
+        err = capsys.readouterr().err
+        assert "issue=#5 branch=worker-5-x age_days=1" in err
+        assert "issue=#6 branch=worker-6-x age_days=0" in err
