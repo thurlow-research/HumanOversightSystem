@@ -198,9 +198,45 @@ def test_empty_header_field_is_a_mismatch(tmp_path, stderr, served):
     assert f"served=[{served}]" in r.stderr
 
 
-# `model:x` (no blank after the colon) is not the key: unchanged, treated as absent.
-def test_key_without_a_separating_blank_is_not_a_header_field(tmp_path):
-    r = _call_scriptable(tmp_path, {"STUB_STDERR": "model:x\\nmodels: y\\n"})
+# #2616 r6 (human ruling): `model:x` (no blank after the colon) is a REPORTED value, so a
+# mismatch fails closed. Keys that merely resemble the key stay unreported.
+@pytest.mark.parametrize(
+    "stderr, served",
+    [
+        ("model:gpt-6.2-sol\\nreasoning effort:high\\n", "gpt-6.2-sol|high"),
+        ("model:gpt-6.2-sol\\nreasoning effort: high\\n", "gpt-6.2-sol|high"),
+    ],
+)
+def test_key_without_a_separating_blank_matching_the_pin_is_ok(tmp_path, stderr, served):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert f"served=[{served}]" in r.stderr
+
+
+@pytest.mark.parametrize(
+    "stderr, served",
+    [
+        ("model:other-model\\nreasoning effort: high\\n", "other-model|high"),
+        ("model: gpt-6.2-sol\\nreasoning effort:low\\n", "gpt-6.2-sol|low"),
+        ("model:x y\\nreasoning effort: high\\n", "<invalid>|high"),
+    ],
+)
+def test_key_without_a_separating_blank_is_a_reported_mismatch(tmp_path, stderr, served):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
+    assert f"served=[{served}]" in r.stderr
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "models: x\\nmodel : x\\n",
+        " model: x\\n reasoning effort: low\\n",
+        "Model: x\\nReasoning effort: low\\n",
+    ],
+)
+def test_lookalike_keys_are_not_a_header_field(tmp_path, stderr):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
     assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
     assert "served=[unreported|unreported]" in r.stderr
 

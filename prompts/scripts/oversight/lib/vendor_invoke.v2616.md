@@ -206,3 +206,22 @@ effort:`, `reasoning effort: ` -> model_mismatch, served <invalid>; genuinely ab
 ok/unreported. They must fail against the pre-change code.
 One commit (code, tests, artifact), AI-Risk HIGH trailer block, no closing keywords.
 ```
+
+### r6 (2026-12-11) — human ruling: model:x is a reported value
+
+```
+Human ruling (ScottThurlow via human-proxy, #2616): a header line `model:x` (no blank after the
+colon) counts as a reported value, not as absent, because a mismatch then fails closed.
+Required: a line starting with exactly `model:` (followed by anything, including nothing) is the
+model key; capture the remainder, strip leading blanks, then the existing trailing-blank trim and
+validation apply. `model:x` -> reported `x` (mismatch if it differs from the pin); `model:` /
+`model: ` stay reported, <invalid>, mismatch. Same for `reasoning effort:` (`reasoning effort:high`
+-> reported `high`). `models: x`, `model : x`, ` model: x` and `Model: x` are still NOT the key;
+nocasematch untouched (#2631). Keep first-wins, `--------` scoping, CR stripping, LC_ALL=C, bash
+builtins only, and never copy an invalid raw value (the <invalid> sentinel). Update the
+_vendor_invoke_parse_served doc comment and the MODEL PIN comment.
+Tests: `model:<pin>` + pinned effort -> ok; `model:other-model` -> model_mismatch; `reasoning
+effort:low` with pin high -> model_mismatch; `models: x` / ` model: x` -> unreported/ok. The old
+"model:x is absent" test is rewritten to the new behaviour. New mismatch tests must fail against
+the r5 code. One commit, AI-Risk HIGH trailer block, no closing keywords.
+```
