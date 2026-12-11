@@ -468,3 +468,35 @@ def test_detail_specific_summaries(tmp_path, extra, needle):
 
     text = _review(tmp_path, extra)
     assert needle in text, text
+
+
+# r3 residual gaps. With the ERROR:-anchored rejection check, the earlier M07/M08 tests no
+# longer reach the rc/vendor guards, and nothing pinned the same-line bound:
+#   M07  model_rejected without the `rc != 0` guard
+#   M08  model_rejected without the codex-vendor guard
+#   N04c `[^\n]*` loosened to `.*`
+# Mutant N10 (removing the `[[ -n "$m" && -n "$e" ]] && break` early exit in
+# _vendor_invoke_parse_served) is equivalent: the -z first-match guards already prevent
+# overwrite, so the early exit changes no observable result.
+_ERR_LINE = "ERROR: The 'x' model is not supported when using Codex."
+
+
+def test_error_line_on_a_zero_exit_run_is_not_a_rejection(tmp_path):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": f"{_HDR}{_ERR_LINE}\\n"})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+
+
+def test_error_line_from_agy_is_a_plain_nonzero_exit(tmp_path):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": f"{_ERR_LINE}\\n", "STUB_RC": "1"}, vendor="agy")
+    assert "rc=1 class=vendor detail=vendor_nonzero_exit" in r.stderr, r.stderr
+
+
+def test_rejection_phrase_on_a_later_line_than_error_is_a_plain_nonzero_exit(tmp_path):
+    r = _call_scriptable(
+        tmp_path,
+        {
+            "STUB_STDERR": "ERROR: something unrelated failed\\nthe model is not supported\\n",
+            "STUB_RC": "1",
+        },
+    )
+    assert "rc=1 class=vendor detail=vendor_nonzero_exit" in r.stderr, r.stderr

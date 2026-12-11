@@ -152,3 +152,15 @@ Then: focused tests, bash scripts/oversight/run_gates.sh --diff origin/main, and
 bash scripts/framework/run_tests_inner_loop.sh (long timeout, or background + poll a log under
 .claudetmp/). Report changes, SHA, counts, deviations.
 ```
+
+### r3 (2026-12-11) — unit-test round 2 survivors at 13f0eb1ce (test-only)
+
+```
+Step 2616 r3, test-only. ONE new commit on top of 13f0eb1ce (same trailer block, AI-Risk HIGH).
+Append the three tests in .claudetmp/unit-test-2616-r2-proposed.py verbatim to
+tests/oversight/test_vendor_invoke_codex_pin_gaps.py (they kill M07, M08, N04c). Add a comment in
+that file recording mutant N10 (removing the `[[ -n "$m" && -n "$e" ]] && break` early exit in
+_vendor_invoke_parse_served) as equivalent: the -z first-match guards already prevent overwrite.
+No production code changes. black/isort the file, run the focused pin tests and
+bash scripts/oversight/run_gates.sh --diff origin/main. git add only the test file and this artifact.
+```
