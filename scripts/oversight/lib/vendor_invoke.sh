@@ -386,8 +386,9 @@ _vendor_invoke_scrub_names_impl() {
         return 1
     fi
     # `env -0` NUL-terminates EVERY entry and `sed -z` preserves a missing final NUL,
-    # so the last byte must be NUL. This catches an unterminated record that sed
-    # reduced to an empty name (`A=1\0=leak`), which the remainder check cannot see.
+    # so the last byte must be NUL. An unterminated record such as `A=1\0=leak`
+    # leaves a 1-byte `=` after sed, so this check and the post-loop remainder check
+    # each refuse it independently (defence in depth, ADR-1683 D-9).
     # Any failure of tail/od yields a non-matching string and refuses.
     last="$(tail -c 1 "$listing" 2>/dev/null | od -An -tx1 2>/dev/null)"
     last="${last//[[:space:]]/}"
