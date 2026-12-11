@@ -981,7 +981,7 @@ CRITICAL OUTPUT REQUIREMENT: Your ENTIRE response must be a single JSON object a
 
 # ── codex: adversarial security probe ───────────────────────────────────────
 run_codex_review() {
-    local lens="$1"
+    local lens="$1" model_file="${2:-}"
 
     local threat_model
     if [[ -n "$THREAT_MODEL_CONTEXT" ]]; then
@@ -1078,6 +1078,14 @@ Return JSON only:
         vendor_invoke codex "$SECOND_REVIEW_VENDOR_TIMEOUT" "$prompt_file" "$stdout_file" \
             || codex_rc=$?
     fi
+    # #2616: hand the requested/served model out through a file chosen by the caller
+    # (this function runs in a $(...) subshell). Values come from codex's stderr, so
+    # they are serialised with json.dumps, never concatenated.
+    if [[ -n "$model_file" ]]; then
+        python3 -c 'import json, sys; print(json.dumps(dict(zip(("vendor", "requested_model", "requested_effort", "served_model", "served_effort"), ["codex"] + sys.argv[1:5]))))' \
+            "$VENDOR_INVOKE_MODEL" "$VENDOR_INVOKE_EFFORT" "$VENDOR_INVOKE_SERVED_MODEL" "$VENDOR_INVOKE_SERVED_EFFORT" \
+            > "$model_file" 2>/dev/null || : > "$model_file"
+    fi
     if [[ "$codex_rc" -eq 0 ]]; then
         result=$(cat "$stdout_file")
     else
@@ -1107,6 +1115,25 @@ append_consumption_advisory() {
     local payload="${1//\`/}"
     {
         echo "## [ADVISORY] Prompt consumption unverified (#1718)"
+        echo '```'
+        echo "$payload"
+        echo '```'
+        echo ""
+    } >> "$OUTFILE"
+}
+
+# #2616: which codex model/effort ran. Same rules as the consumption advisory:
+# non-reviewer heading, PLAIN fence, never the keys verdict/findings/attacks/error.
+# Appended on every codex run, success or failure; skipped only if the record is
+# empty (the run never reached the launch).
+append_codex_model_advisory() {
+    local record="${1:-}"
+    [[ -s "$record" ]] || return 0
+    local payload
+    payload="$(cat "$record")"
+    payload="${payload//\`/}"
+    {
+        echo "## [ADVISORY] Codex model (#2616)"
         echo '```'
         echo "$payload"
         echo '```'
@@ -1152,8 +1179,10 @@ if $RUN_AGY && $AGY_AVAILABLE; then
 elif [[ "$AUTHORITY" -eq 0 ]] && $RUN_AGY && ! $AGY_AVAILABLE && $RUN_CODEX && $CODEX_AVAILABLE; then
     # Fallback: codex handles correctness lens since agy is unavailable
     echo "Running codex (FALLBACK correctness — agy unavailable)..."
+    CODEX_MODEL_FILE=$(vendor_invoke_tmpfile)
     FALLBACK_OUT=$(run_codex_review \
-        "agy is unavailable. Cover BOTH correctness + spec adherence AND adversarial security.")
+        "agy is unavailable. Cover BOTH correctness + spec adherence AND adversarial security." \
+        "$CODEX_MODEL_FILE")
     {
         echo "## codex — Correctness + Security (fallback: agy unavailable)"
         echo '```json'
@@ -1162,6 +1191,7 @@ elif [[ "$AUTHORITY" -eq 0 ]] && $RUN_AGY && ! $AGY_AVAILABLE && $RUN_CODEX && $
         echo ""
     } >> "$OUTFILE"
     append_codex_consumption_advisory "$FALLBACK_OUT"
+    append_codex_model_advisory "$CODEX_MODEL_FILE"
     create_finding_issues "codex-fallback" "$FALLBACK_OUT"
     log_context_advisory "codex-fallback" "$FALLBACK_OUT"
     echo "  done (fallback)"
@@ -1173,7 +1203,8 @@ fi
 if $RUN_CODEX && $CODEX_AVAILABLE && ! ( $RUN_AGY && ! $AGY_AVAILABLE ); then
     # Run codex security probe (not already run as fallback above)
     echo "Running codex (adversarial security probe — reserve)..."
-    CODEX_OUT=$(run_codex_review "Adversarial security probe only.")
+    CODEX_MODEL_FILE=$(vendor_invoke_tmpfile)
+    CODEX_OUT=$(run_codex_review "Adversarial security probe only." "$CODEX_MODEL_FILE")
     {
         echo "## codex — Adversarial Security Probe (reserve)"
         echo '```json'
@@ -1182,6 +1213,7 @@ if $RUN_CODEX && $CODEX_AVAILABLE && ! ( $RUN_AGY && ! $AGY_AVAILABLE ); then
         echo ""
     } >> "$OUTFILE"
     append_codex_consumption_advisory "$CODEX_OUT"
+    append_codex_model_advisory "$CODEX_MODEL_FILE"
     create_finding_issues "codex" "$CODEX_OUT"
     log_context_advisory "codex" "$CODEX_OUT"
     echo "  done"

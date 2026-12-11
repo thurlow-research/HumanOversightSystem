@@ -60,6 +60,23 @@
 #   agy   -> `agy`        with `< "$prompt_file"`
 #   codex -> `codex exec` with `< "$prompt_file"`
 #
+# MODEL PIN (#2616): HOS never lets the Codex CLI pick its own model or effort.
+# EVERY codex launch is `codex exec -m <model> -c model_reasoning_effort=<effort>`.
+# Defaults (ScottThurlow's ruling on #2616, 2026-12-11) are the two named constants
+# _VENDOR_INVOKE_DEFAULT_CODEX_MODEL (gpt-6.2-sol) and
+# _VENDOR_INVOKE_DEFAULT_CODEX_EFFORT (high) below — the single source until
+# #2372's per-agent settings file takes over. HOS_CODEX_MODEL / HOS_CODEX_EFFORT
+# override them (`${VAR-default}`: an exported-but-EMPTY value is NOT replaced by
+# the default, it is refused). ~/.codex/config.toml is never read. Fail closed:
+# before the binary is started, an empty / malformed model (<=128 bytes,
+# ^[A-Za-z0-9][A-Za-z0-9._:-]*$) or effort (<=32 bytes, ^[a-z]+$; the level list is
+# validated by the server, not here) is refused as class `harness`, detail
+# `model_config_invalid`. A server rejection of the model ("not supported" /
+# model_not_found) is class `vendor`, detail `model_rejected`. If codex reports
+# (stderr session header) a model or effort different from the requested one, the
+# call fails as `vendor` / `model_mismatch`: a silent substitute is never accepted.
+# A value the header does not report is recorded as "unreported", not a failure.
+#
 # Lens flags (e.g. `--sandbox --output-format json`) are the CALLER's — this
 # helper owns only the base command and the stdin contract, never prompt content.
 #
@@ -119,7 +136,7 @@
 # even when the caller has `nocasematch` enabled (the caller's state is restored).
 #
 # shellcheck disable=SC2034
-# The six VENDOR_INVOKE_* globals are this library's public output contract,
+# The ten VENDOR_INVOKE_* globals are this library's public output contract,
 # read by the sourcing caller (see `second_review_failure_json` in
 # scripts/run_second_review.sh). shellcheck cannot follow a `source` back into
 # the consumer, so it reports every one of them as unused. Scoped to the whole
@@ -150,6 +167,10 @@ _VENDOR_INVOKE_DEFAULT_MAX_BYTES_AGY=180000
 # >= characters, so this never admits a prompt codex would reject on length. It is
 # a deterministic-classification bound, NOT a truncation bound.
 _VENDOR_INVOKE_DEFAULT_MAX_BYTES_CODEX=1048576
+
+# Codex model pin defaults (#2616) — the ONE place they live (see MODEL PIN above).
+_VENDOR_INVOKE_DEFAULT_CODEX_MODEL="gpt-6.2-sol"
+_VENDOR_INVOKE_DEFAULT_CODEX_EFFORT="high"
 
 # Set by _vendor_invoke_resolve_ceiling (not via command substitution, so they
 # survive in the caller's shell).
@@ -418,6 +439,33 @@ _vendor_invoke_scrub_names_impl() {
     return 0
 }
 
+# _vendor_invoke_codex_config_valid MODEL EFFORT — the #2616 charset/length check.
+# LC_ALL=C so ranges are ASCII and ${#x} counts bytes. Bash builtins only.
+_vendor_invoke_codex_config_valid() {
+    local LC_ALL=C
+    [[ -n "$1" && ${#1} -le 128 && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || return 1
+    [[ -n "$2" && ${#2} -le 32 && "$2" =~ ^[a-z]+$ ]] || return 2
+    return 0
+}
+
+# _vendor_invoke_parse_served RAW_STDERR — sets VENDOR_INVOKE_SERVED_MODEL/_EFFORT
+# from the first `model: X` / `reasoning effort: X` lines of codex's session
+# header. Absent or charset-failing values become "unreported".
+_vendor_invoke_parse_served() {
+    local line m="" e=""
+    VENDOR_INVOKE_SERVED_MODEL="unreported"
+    VENDOR_INVOKE_SERVED_EFFORT="unreported"
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        if [[ -z "$m" && "$line" =~ ^model:\ (.+)$ ]]; then m="${BASH_REMATCH[1]}"; fi
+        if [[ -z "$e" && "$line" =~ ^reasoning\ effort:\ (.+)$ ]]; then e="${BASH_REMATCH[1]}"; fi
+        [[ -n "$m" && -n "$e" ]] && break
+    done <<< "$1"
+    _vendor_invoke_codex_config_valid "$m" "x" && VENDOR_INVOKE_SERVED_MODEL="$m"
+    _vendor_invoke_codex_config_valid "x" "$e" && VENDOR_INVOKE_SERVED_EFFORT="$e"
+    return 0
+}
+
 # vendor_invoke <vendor> <timeout_sec> <prompt_file> <stdout_file> [extra argv...]
 #
 # Returns 0 iff the child exited 0 AND stdout_file is non-empty. Always sets
@@ -428,10 +476,16 @@ _vendor_invoke_scrub_names_impl() {
 #                          exec_failed | argv_content_detected | vendor_nonzero_exit |
 #                          timeout | empty_output | arg_parse_failed |
 #                          prompt_too_large (class harness, never launched, #1718) |
-#                          env_scrub_failed (class harness, never launched, #2429)
+#                          env_scrub_failed (class harness, never launched, #2429) |
+#                          model_config_invalid | model_rejected | model_mismatch (#2616)
 #   VENDOR_INVOKE_STDERR   redacted, single-line, <=500-byte tail (D-5)
 #   VENDOR_INVOKE_BYTES    byte size of <prompt_file>
 #   VENDOR_INVOKE_MAX_BYTES effective prompt ceiling for the vendor ("" if unknown vendor)
+#   VENDOR_INVOKE_MODEL / VENDOR_INVOKE_EFFORT  requested codex model / effort ("" for agy, #2616)
+#   VENDOR_INVOKE_SERVED_MODEL / VENDOR_INVOKE_SERVED_EFFORT  what codex's stderr session
+#                          header reported, or "unreported" ("" for agy, #2616)
+# and, for #2616, DETAIL may also be model_config_invalid (class harness, never
+# launched), model_rejected or model_mismatch (class vendor).
 vendor_invoke() {
     local vendor="$1" timeout_sec="$2" prompt_file="$3" stdout_file="$4"
     shift 4
@@ -445,6 +499,10 @@ vendor_invoke() {
     VENDOR_INVOKE_STDERR=""
     VENDOR_INVOKE_BYTES=0
     VENDOR_INVOKE_MAX_BYTES=""
+    VENDOR_INVOKE_MODEL=""
+    VENDOR_INVOKE_EFFORT=""
+    VENDOR_INVOKE_SERVED_MODEL=""
+    VENDOR_INVOKE_SERVED_EFFORT=""
     : > "$stdout_file"
 
     if [[ -f "$prompt_file" ]]; then
@@ -467,7 +525,26 @@ vendor_invoke() {
     local base=()
     case "$vendor" in
         agy)   base=(agy) ;;
-        codex) base=(codex exec) ;;
+        codex)
+            # #2616: pin the model and effort on every codex launch; refuse bad
+            # config before anything is started.
+            local cfg_model="${HOS_CODEX_MODEL-$_VENDOR_INVOKE_DEFAULT_CODEX_MODEL}"
+            local cfg_effort="${HOS_CODEX_EFFORT-$_VENDOR_INVOKE_DEFAULT_CODEX_EFFORT}"
+            local cfg_rc=0 cfg_var=""
+            _vendor_invoke_codex_config_valid "$cfg_model" "$cfg_effort" || cfg_rc=$?
+            if [[ "$cfg_rc" -eq 1 ]]; then cfg_var="HOS_CODEX_MODEL"
+            elif [[ "$cfg_rc" -eq 2 ]]; then cfg_var="HOS_CODEX_EFFORT"; fi
+            if [[ -n "$cfg_var" ]]; then
+                VENDOR_INVOKE_CLASS="harness"
+                VENDOR_INVOKE_DETAIL="model_config_invalid"
+                VENDOR_INVOKE_STDERR="vendor_invoke: refused — ${cfg_var} is empty or malformed (model: non-empty, <=128 bytes, [A-Za-z0-9][A-Za-z0-9._:-]*; effort: non-empty, <=32 bytes, [a-z]+); codex was not launched (#2616)"
+                echo "$VENDOR_INVOKE_STDERR" >&2
+                return 1
+            fi
+            VENDOR_INVOKE_MODEL="$cfg_model"
+            VENDOR_INVOKE_EFFORT="$cfg_effort"
+            base=(codex exec -m "$cfg_model" -c "model_reasoning_effort=${cfg_effort}")
+            ;;
         *)
             VENDOR_INVOKE_CLASS="harness"
             VENDOR_INVOKE_DETAIL="unknown_vendor"
@@ -521,6 +598,7 @@ vendor_invoke() {
     raw_stderr="$(cat "$stderr_file" 2>/dev/null || true)"
     VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr")"
     rm -f "$stderr_file"
+    [[ "$vendor" == "codex" ]] && _vendor_invoke_parse_served "$raw_stderr"
 
     [[ -s "$stdout_file" ]] && stdout_bytes="$(wc -c < "$stdout_file" | tr -d '[:space:]')"
 
@@ -543,15 +621,25 @@ vendor_invoke() {
         # would be exactly the misdiagnosis this ADR exists to remove.
         VENDOR_INVOKE_CLASS="harness"; VENDOR_INVOKE_DETAIL="arg_parse_failed"
         echo "vendor_invoke: '${base[0]}' rejected its own invocation flags (arg_parse_failed, rc=2) — fix the flags shipped in this repo; this is not a vendor-side failure" >&2
+    elif [[ "$rc" -ne 0 && "$vendor" == "codex" && "$raw_stderr" =~ (model[[:space:]]+is[[:space:]]+not[[:space:]]+supported|model_not_found) ]]; then
+        # #2616: the server refused the pinned model. Never retried with another.
+        VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="model_rejected"
     elif [[ "$rc" -ne 0 ]]; then
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="vendor_nonzero_exit"
     elif [[ "$stdout_bytes" -eq 0 ]]; then
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="empty_output"
+    elif [[ "$vendor" == "codex" \
+            && ( ( "$VENDOR_INVOKE_SERVED_MODEL" != "unreported" && "$VENDOR_INVOKE_SERVED_MODEL" != "$VENDOR_INVOKE_MODEL" ) \
+              || ( "$VENDOR_INVOKE_SERVED_EFFORT" != "unreported" && "$VENDOR_INVOKE_SERVED_EFFORT" != "$VENDOR_INVOKE_EFFORT" ) ) ]]; then
+        # #2616: a silent substitute is a failure.
+        VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="model_mismatch"
+        VENDOR_INVOKE_STDERR="vendor_invoke: codex served model=${VENDOR_INVOKE_SERVED_MODEL} effort=${VENDOR_INVOKE_SERVED_EFFORT} but ${VENDOR_INVOKE_MODEL}/${VENDOR_INVOKE_EFFORT} was requested (model_mismatch, #2616)"
+        echo "$VENDOR_INVOKE_STDERR" >&2
     else
         VENDOR_INVOKE_CLASS="ok"; VENDOR_INVOKE_DETAIL="ok"
     fi
 
-    [[ "$rc" -eq 0 && "$stdout_bytes" -gt 0 ]]
+    [[ "$VENDOR_INVOKE_CLASS" == "ok" ]]
 }
 
 # Eager, source-time initialization — see the comment on
