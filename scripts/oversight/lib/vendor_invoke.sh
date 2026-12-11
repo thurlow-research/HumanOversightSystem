@@ -78,7 +78,11 @@
 # model_not_found) is class `vendor`, detail `model_rejected`. If codex reports
 # (stderr session header) a model or effort different from the requested one, the
 # call fails as `vendor` / `model_mismatch`: a silent substitute is never accepted.
-# A value the header does not report is recorded as "unreported", not a failure.
+# A value the header does not report is recorded as "unreported", not a failure. A
+# value it DOES report is compared with the requested pin as-is (reported-ness is
+# tracked apart from the value, so a served value literally "unreported" is a
+# mismatch unless it was requested); a reported value that fails the charset check
+# is a mismatch too, recorded as the fixed sentinel "<invalid>" — never the raw text.
 #
 # Lens flags (e.g. `--sandbox --output-format json`) are the CALLER's — this
 # helper owns only the base command and the stdin contract, never prompt content.
@@ -452,14 +456,21 @@ _vendor_invoke_codex_config_valid() {
 }
 
 # _vendor_invoke_parse_served RAW_STDERR — sets VENDOR_INVOKE_SERVED_MODEL/_EFFORT
-# from the first `model: X` / `reasoning effort: X` lines of codex's session
-# header. Absent or charset-failing values become "unreported". When the stderr has
-# `--------` separator lines, only lines before the SECOND one are candidates
-# (0.177.0 echoes the prompt after the header); with none (stubs) all lines are.
+# and _VENDOR_INVOKE_SERVED_MISMATCH from the first `model: X` / `reasoning effort: X`
+# lines of codex's session header. Whether a field was REPORTED is tracked apart from
+# its value (#2616 F1): the string "unreported" is also a legal reported value, so it
+# is never used as a missing-marker in a comparison.
+#   not reported        -> "unreported", accepted (ruled acceptable residual)
+#   reported, valid     -> the value; mismatch iff it differs from the requested pin
+#   reported, invalid   -> the fixed sentinel "<invalid>" (outside the model charset,
+#                          the raw value is NEVER copied anywhere); always a mismatch
+# When the stderr has `--------` separator lines, only lines before the SECOND one are
+# candidates (0.177.0 echoes the prompt after the header); with none (stubs) all are.
 _vendor_invoke_parse_served() {
-    local line m="" e="" seps=0
+    local line m="" e="" seps=0 m_seen=0 e_seen=0
     VENDOR_INVOKE_SERVED_MODEL="unreported"
     VENDOR_INVOKE_SERVED_EFFORT="unreported"
+    _VENDOR_INVOKE_SERVED_MISMATCH=0
     while IFS= read -r line; do
         line="${line%$'\r'}"
         if [[ "$line" == "--------" ]]; then
@@ -467,14 +478,30 @@ _vendor_invoke_parse_served() {
             [[ "$seps" -ge 2 ]] && break
             continue
         fi
-        if [[ -z "$m" && "$line" =~ ^model:\ (.+)$ ]]; then m="${BASH_REMATCH[1]}"; fi
-        if [[ -z "$e" && "$line" =~ ^reasoning\ effort:\ (.+)$ ]]; then e="${BASH_REMATCH[1]}"; fi
-        [[ -n "$m" && -n "$e" ]] && break
+        if [[ "$m_seen" -eq 0 && "$line" =~ ^model:\ (.+)$ ]]; then m="${BASH_REMATCH[1]}"; m_seen=1; fi
+        if [[ "$e_seen" -eq 0 && "$line" =~ ^reasoning\ effort:\ (.+)$ ]]; then e="${BASH_REMATCH[1]}"; e_seen=1; fi
+        [[ "$m_seen" -eq 1 && "$e_seen" -eq 1 ]] && break
     done <<< "$1"
     m="${m%"${m##*[![:blank:]]}"}"
     e="${e%"${e##*[![:blank:]]}"}"
-    _vendor_invoke_codex_config_valid "$m" "x" && VENDOR_INVOKE_SERVED_MODEL="$m"
-    _vendor_invoke_codex_config_valid "x" "$e" && VENDOR_INVOKE_SERVED_EFFORT="$e"
+    if [[ "$m_seen" -eq 1 ]]; then
+        if _vendor_invoke_codex_config_valid "$m" "x"; then
+            VENDOR_INVOKE_SERVED_MODEL="$m"
+            [[ "$m" != "$VENDOR_INVOKE_MODEL" ]] && _VENDOR_INVOKE_SERVED_MISMATCH=1
+        else
+            VENDOR_INVOKE_SERVED_MODEL="<invalid>"
+            _VENDOR_INVOKE_SERVED_MISMATCH=1
+        fi
+    fi
+    if [[ "$e_seen" -eq 1 ]]; then
+        if _vendor_invoke_codex_config_valid "x" "$e"; then
+            VENDOR_INVOKE_SERVED_EFFORT="$e"
+            [[ "$e" != "$VENDOR_INVOKE_EFFORT" ]] && _VENDOR_INVOKE_SERVED_MISMATCH=1
+        else
+            VENDOR_INVOKE_SERVED_EFFORT="<invalid>"
+            _VENDOR_INVOKE_SERVED_MISMATCH=1
+        fi
+    fi
     return 0
 }
 
@@ -640,9 +667,7 @@ vendor_invoke() {
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="vendor_nonzero_exit"
     elif [[ "$stdout_bytes" -eq 0 ]]; then
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="empty_output"
-    elif [[ "$vendor" == "codex" \
-            && ( ( "$VENDOR_INVOKE_SERVED_MODEL" != "unreported" && "$VENDOR_INVOKE_SERVED_MODEL" != "$VENDOR_INVOKE_MODEL" ) \
-              || ( "$VENDOR_INVOKE_SERVED_EFFORT" != "unreported" && "$VENDOR_INVOKE_SERVED_EFFORT" != "$VENDOR_INVOKE_EFFORT" ) ) ]]; then
+    elif [[ "$vendor" == "codex" && "$_VENDOR_INVOKE_SERVED_MISMATCH" -eq 1 ]]; then
         # #2616: a silent substitute is a failure.
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="model_mismatch"
         VENDOR_INVOKE_STDERR="vendor_invoke: codex served model=${VENDOR_INVOKE_SERVED_MODEL} effort=${VENDOR_INVOKE_SERVED_EFFORT} but ${VENDOR_INVOKE_MODEL}/${VENDOR_INVOKE_EFFORT} was requested (model_mismatch, #2616)"

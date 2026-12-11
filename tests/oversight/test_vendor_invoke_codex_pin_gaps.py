@@ -123,11 +123,65 @@ def test_crlf_session_header_is_parsed(tmp_path):
     assert "served=[gpt-6.2-sol|high]" in r.stderr
 
 
-# kills M25 (the model twin is already pinned by test_malformed_served_value_is_unreported).
-def test_malformed_served_effort_is_unreported(tmp_path):
+# kills M25 (the model twin is test_malformed_served_value_is_a_mismatch): a reported
+# but charset-failing effort fails closed; the raw value is never echoed.
+def test_malformed_served_effort_is_a_mismatch(tmp_path):
     r = _call(tmp_path, {"STUB_SERVED_EFFORT": "HIGH!"})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|<invalid>]" in r.stderr
+    assert "HIGH!" not in r.stderr
+
+
+# #2616 F1: "unreported" is a legal reported VALUE, not only the missing-marker, so a
+# reported "unreported" that differs from the pin is a mismatch.
+@pytest.mark.parametrize(
+    "stderr, served",
+    [
+        ("model: unreported\\nreasoning effort: high\\n", "unreported|high"),
+        ("model: gpt-6.2-sol\\nreasoning effort: unreported\\n", "gpt-6.2-sol|unreported"),
+    ],
+)
+def test_reported_literal_unreported_is_a_mismatch(tmp_path, stderr, served):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
+    assert f"served=[{served}]" in r.stderr
+
+
+# #2616 F1: comparison is against the requested value, so a literal match is fine.
+def test_reported_literal_unreported_matching_the_request_is_ok(tmp_path):
+    r = _call_scriptable(
+        tmp_path,
+        {"STUB_STDERR": "model: unreported\\nreasoning effort: high\\n", "HOS_CODEX_MODEL": "unreported"},
+    )
     assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
-    assert "served=[gpt-6.2-sol|unreported]" in r.stderr
+    assert "served=[unreported|high]" in r.stderr
+
+
+# #2616 F1: reported-but-unparseable values fail closed; the raw (possibly
+# credential-shaped) text appears in neither the stderr record nor the served globals.
+@pytest.mark.parametrize(
+    "stderr, served, raw",
+    [
+        ("model: gpt-5 (fallback)\\nreasoning effort: high\\n", "<invalid>|high", "fallback"),
+        ("model: " + "a" * 129 + "\\nreasoning effort: high\\n", "<invalid>|high", "a" * 129),
+        ("model: gpt-6.2-sol\\nreasoning effort: High\\n", "gpt-6.2-sol|<invalid>", "High"),
+        ("model: gpt-6.2-sol\\nreasoning effort: hi gh\\n", "gpt-6.2-sol|<invalid>", "hi gh"),
+        ("model:  \\nreasoning effort: high\\n", "<invalid>|high", None),
+    ],
+)
+def test_reported_but_invalid_value_is_a_mismatch_without_echoing_it(tmp_path, stderr, served, raw):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
+    assert f"served=[{served}]" in r.stderr
+    if raw:
+        assert raw not in r.stderr
+
+
+# #2616 F1: an absent header stays accepted as "unreported" (ruled acceptable residual).
+def test_absent_header_stays_accepted_as_unreported(tmp_path):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": "nothing to see\\n"})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[unreported|unreported]" in r.stderr
 
 
 # kills M07: codex echoes review text on stderr; a reviewed finding that mentions the

@@ -197,10 +197,11 @@ def test_absent_header_is_unreported_and_still_ok(tmp_path):
     assert "served=[unreported|unreported]" in r.stderr
 
 
-def test_malformed_served_value_is_unreported(tmp_path):
+def test_malformed_served_value_is_a_mismatch(tmp_path):
     r = _call(tmp_path, {"STUB_SERVED_MODEL": "bad model!"})
-    assert "rc=0 class=ok" in r.stderr, r.stderr
-    assert "served=[unreported|high]" in r.stderr
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+    assert "bad model!" not in r.stderr
 
 
 def test_server_rejection_is_model_rejected_and_keeps_the_message(tmp_path):
