@@ -774,7 +774,7 @@ def _started_stages(
             contenders = [a for a in group if (a.name_stamp is not None, a.name_stamp or 0) == top]
             ranked = []
             for a in contenders:
-                activity = newest_activity([a.committed, _reflog_time(repo_root, a.refname)], now)
+                activity = newest_activity([a.committed, _reflog_time(repo_root, a.refname)], now, skew=_ATTEMPT_SKEW_SECONDS)
                 ranked.append((-1 if activity is None else activity, a.refname, a, activity))
             _, _, newest, activity = max(ranked, key=lambda r: (r[0], r[1]))
             older = sorted(a.name for a in group if a is not newest)
@@ -787,7 +787,7 @@ def _started_stages(
                 stages[number] = _STAGE_BRANCH
                 started_lines.append(
                     f"INFO started issue=#{number} branch={_safe_branch_name(newest.name)} "
-                    f"age_days={(now - activity) // 86400}"
+                    f"age_days={max(0, now - activity) // 86400}"
                 )
             else:
                 counts["landed"] += 1

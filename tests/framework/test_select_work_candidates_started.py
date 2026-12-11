@@ -687,3 +687,212 @@ class TestBranchGrace:
         assert bg.newest_activity([1301], 1000) is None
         assert bg.newest_activity([10, 1301, 500], 1000) == 500
         assert bg.newest_activity([1250], 1000, skew=100) is None
+
+
+# ---------------------------------------------------------------------------
+# #2629 unit-test round 1: tests that kill the surviving hand-mutants
+# ---------------------------------------------------------------------------
+
+
+def _touch_reflog(repo: _Repo, name: str, when: int) -> None:
+    """Append a reflog entry for `name` dated `when` without changing its tip.
+    (`git update-ref` to the same SHA writes nothing, so the log is appended.)"""
+    sha = repo.git("rev-parse", f"refs/heads/{name}")
+    log = repo.root / ".git" / "logs" / "refs" / "heads" / name
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a") as fh:
+        fh.write(f"{sha} {sha} t <t@example.invalid> {when} +0000\ttouch\n")
+
+
+def _rewrite_for_each_ref(monkeypatch, committed_by_suffix: dict) -> None:
+    """Replace the committer-date column of for-each-ref output, per branch name."""
+    real = swc._git
+
+    def patched(root, *args, **kw):
+        out = real(root, *args, **kw)
+        if args[:1] != ("for-each-ref",):
+            return out
+        rows = []
+        for line in out.splitlines():
+            ref = line.split("\t")[0]
+            rows.append(f"{ref}\t{committed_by_suffix.get(ref.removeprefix('refs/heads/'), '')}")
+        return "\n".join(rows) + "\n"
+
+    monkeypatch.setattr(swc, "_git", patched)
+
+
+class TestReflogActivity:
+    def test_newer_reflog_entry_keeps_an_old_commit_alive(self, repo):
+        _attempt(repo, "worker-5-x", NOW - GRACE * 3)
+        _touch_reflog(repo, "worker-5-x", NOW - 60)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+
+    def test_only_the_newest_reflog_entry_counts(self, repo):
+        # The branch was created long ago and touched recently: the reflog holds
+        # an old and a new entry; `log -g -1` must read the NEW one.
+        _attempt(repo, "worker-5-x", NOW - GRACE * 3)
+        repo.git("reflog", "expire", "--expire=all", "refs/heads/worker-5-x")
+        _touch_reflog(repo, "worker-5-x", NOW - GRACE * 3)
+        _touch_reflog(repo, "worker-5-x", NOW - 60)
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x") == NOW - 60
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+
+    @pytest.mark.parametrize("mode", ["fail", "garbage", "empty"])
+    def test_unusable_reflog_is_a_missing_time_not_zero(self, repo, capsys, monkeypatch, mode):
+        # z has NO usable time at all (None); a has a real, if ancient, commit time
+        # of 0. Missing must rank BELOW 0, so `a` is the newest and `z` superseded.
+        _attempt(repo, "worker-5-z", NOW - 10)
+        _attempt(repo, "worker-5-a", NOW - 10)
+        _rewrite_for_each_ref(monkeypatch, {"worker-5-a": "0"})
+        real = swc._git
+
+        def broken(root, *args, **kw):
+            if args[:2] == ("log", "-g"):
+                if mode == "fail":
+                    raise swc._GitFailure("no reflog")
+                return "garbage\n" if mode == "garbage" else ""
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(swc, "_git", broken)
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-z") is None
+        assert _stages(repo, [5]) == {}
+        err = capsys.readouterr().err
+        assert "INFO started-ignored n=2 stale=1 superseded=1 landed=0 branches=worker-5-z,worker-5-a" in err
+
+    def test_missing_time_is_stale_even_when_now_is_small(self, repo, monkeypatch):
+        # `now - 0` is under the grace window here, so a missing time that were
+        # coerced to 0 would read as fresh.
+        _attempt(repo, "worker-5-x", NOW - 10)
+        _rewrite_for_each_ref(monkeypatch, {})
+        assert _stages(repo, [5], now=1000) == {}
+
+    def test_non_numeric_committer_date_is_a_missing_time(self, repo, monkeypatch):
+        _attempt(repo, "worker-5-x", NOW - 10)
+        _rewrite_for_each_ref(monkeypatch, {"worker-5-x": "abc"})
+        assert _stages(repo, [5]) == {}
+
+
+class TestSelectionAndCounts:
+    def test_older_names_are_listed_in_ascending_order_before_the_newest(self, repo, capsys):
+        for tag, age in (("b", 5000), ("a", 6000), ("c", 4000)):
+            _attempt(repo, f"worker-5-{tag}-{_stamp(NOW - age)}-1", NOW - 10)
+        _attempt(repo, f"worker-5-new-{_stamp(NOW - 100)}-1", NOW - GRACE * 2)
+        assert _stages(repo, [5]) == {}
+        err = capsys.readouterr().err
+        names = err.split("branches=")[1].split()[0].split(",")
+        assert names == sorted(names[:3]) + [names[3]]
+        assert [n.split("-")[2] for n in names] == ["a", "b", "c", "new"]
+
+    def test_unwanted_issue_branches_are_not_inspected_or_reported(self, repo, capsys):
+        _attempt(repo, "worker-7-x", NOW - GRACE * 3)
+        _attempt(repo, "worker-5-x", NOW - 10)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+        assert "started-ignored" not in capsys.readouterr().err
+
+    def test_branch_with_no_activity_and_no_wanted_issue_is_silent(self, repo, capsys):
+        _attempt(repo, "worker-7-x", NOW - GRACE * 3)
+        assert _stages(repo, [5]) == {}
+        assert capsys.readouterr().err == ""
+
+    def test_counts_are_independent_per_issue(self, repo, capsys):
+        _attempt(repo, f"worker-5-old-{_stamp(NOW - 900)}-1", NOW - 10)
+        _attempt(repo, f"worker-5-new-{_stamp(NOW - 800)}-1", NOW - GRACE * 2)  # stale
+        landed = f"worker-6-x-{_stamp(NOW - 100)}-1"
+        _attempt(repo, landed, NOW - 10)
+        repo.squash_onto_main(landed)  # landed
+        _attempt(repo, "worker-8-x", NOW - GRACE * 2)  # stale
+        _stages(repo, [5, 6, 8])
+        err = capsys.readouterr().err
+        assert "INFO started-ignored n=4 stale=2 superseded=1 landed=1" in err
+
+
+class TestMergeTreeGate:
+    def test_exit_code_two_is_a_git_failure(self, repo, monkeypatch):
+        def fake_run(argv, *a, **k):
+            return types.SimpleNamespace(returncode=2, stdout="", stderr="bad")
+
+        monkeypatch.setattr(swc.subprocess, "run", fake_run)
+        with pytest.raises(swc._GitFailure):
+            swc._branch_has_unlanded_work(str(repo.root), "refs/heads/x", "tree")
+
+    def test_empty_merge_tree_output_counts_as_unlanded(self, repo, monkeypatch):
+        monkeypatch.setattr(swc, "_git", lambda *a, **k: "")
+        assert swc._branch_has_unlanded_work(str(repo.root), "refs/heads/x", "tree") is True
+
+    def test_tree_oid_is_compared_after_stripping_whitespace(self, repo, monkeypatch):
+        monkeypatch.setattr(swc, "_git", lambda *a, **k: "abc123  \nrest\n")
+        assert swc._branch_has_unlanded_work(str(repo.root), "refs/heads/x", "abc123") is False
+        assert swc._branch_has_unlanded_work(str(repo.root), "refs/heads/x", "abc124") is True
+
+
+class TestIgnoredLineCapAndMask:
+    @pytest.mark.parametrize(
+        "total,suffix",
+        [(10, ""), (11, "(+1 more)"), (12, "(+2 more)")],
+    )
+    def test_more_suffix_boundary(self, repo, capsys, total, suffix):
+        for i in range(total):
+            _attempt(repo, f"worker-5-a{i:02d}-{_stamp(NOW - GRACE * 3 + i)}-1", NOW - GRACE * 3)
+        _stages(repo, [5])
+        line = next(
+            ln for ln in capsys.readouterr().err.splitlines() if "INFO started-ignored" in ln
+        )
+        assert f"n={total} " in line
+        assert line.endswith(suffix) if suffix else not line.endswith(")")
+        assert "more" not in line if not suffix else True
+        assert len(line.split("branches=")[1].replace(suffix, "").split(",")) == 10
+
+    def test_unsafe_name_inside_the_first_ten_is_masked_in_the_ignored_line(self, repo, capsys):
+        _attempt(repo, "worker-5-café", NOW - GRACE * 3)  # unstamped: ranks last
+        _attempt(repo, f"worker-5-ok-{_stamp(NOW - 60)}-1", NOW - GRACE * 3)
+        _stages(repo, [5])
+        err = capsys.readouterr().err
+        assert "branches=<unsafe-name>,worker-5-ok-" in err
+        assert "é" not in err
+
+    def test_unsafe_newest_name_is_masked_in_the_started_line(self, repo, capsys):
+        _attempt(repo, "worker-5-café", NOW - 60)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+        err = capsys.readouterr().err
+        assert "INFO started issue=#5 branch=<unsafe-name> age_days=0" in err
+        assert "é" not in err
+
+    @pytest.mark.parametrize(
+        "name",
+        ["", "worker-5_x", "Worker-5-X", "a/b", "a.b", "a+b", "a@b", "a-b", "0123456789"],
+    )
+    def test_safe_branch_name_accepts_the_documented_set(self, name):
+        expected = name if name else "<unsafe-name>"
+        assert swc._safe_branch_name(name) == expected
+
+    @pytest.mark.parametrize("name", ["a b", "a\n", "a;b", "a$b", "a\x00b", "a'b", "aé"])
+    def test_safe_branch_name_masks_everything_else(self, name):
+        assert swc._safe_branch_name(name) == "<unsafe-name>"
+
+
+class TestAttemptStampTimezone:
+    def test_stamp_is_utc_regardless_of_the_local_timezone(self, monkeypatch):
+        import time as _time
+
+        monkeypatch.setenv("TZ", "America/New_York")
+        _time.tzset()
+        try:
+            assert bg.parse_attempt_stamp("worker-5-x-261211060501-1931762") == 1796969101
+        finally:
+            monkeypatch.undo()
+            _time.tzset()
+
+
+class TestFutureActivityAge:
+    def test_started_info_never_prints_a_negative_age_days(self, repo, capsys):
+        """EXPECTED TO FAIL until the coder clamps the age with max(0, ...) (#2629).
+
+        Activity 1..300 s ahead of `now` is accepted as usable (within the skew),
+        so `(now - activity) // 86400` is -1 and the INFO line would report
+        `age_days=-1`. Not xfail: the red result is the open defect."""
+        _attempt(repo, "worker-5-x", NOW + 120)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+        err = capsys.readouterr().err
+        assert "INFO started issue=#5" in err
+        assert "age_days=-" not in err
+        assert "age_days=0" in err
