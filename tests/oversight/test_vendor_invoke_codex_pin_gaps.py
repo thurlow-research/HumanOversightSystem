@@ -151,7 +151,10 @@ def test_reported_literal_unreported_is_a_mismatch(tmp_path, stderr, served):
 def test_reported_literal_unreported_matching_the_request_is_ok(tmp_path):
     r = _call_scriptable(
         tmp_path,
-        {"STUB_STDERR": "model: unreported\\nreasoning effort: high\\n", "HOS_CODEX_MODEL": "unreported"},
+        {
+            "STUB_STDERR": "model: unreported\\nreasoning effort: high\\n",
+            "HOS_CODEX_MODEL": "unreported",
+        },
     )
     assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
     assert "served=[unreported|high]" in r.stderr
