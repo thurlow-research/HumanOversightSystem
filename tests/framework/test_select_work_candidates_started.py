@@ -947,6 +947,56 @@ class TestRound5RefParsingAndBinding:
         monkeypatch.setattr(swc, "_git", noisy)
         assert _stages(repo, [5, 6]) == {6: swc._STAGE_BRANCH}
 
+    def _inject_rows(self, repo, monkeypatch, rows):
+        """Prepend raw for-each-ref rows to git's real output."""
+        real = swc._git
+
+        def noisy(root, *args, **kw):
+            out = real(root, *args, **kw)
+            if args[:1] == ("for-each-ref",):
+                return "".join(r + "\n" for r in rows) + out
+            return out
+
+        monkeypatch.setattr(swc, "_git", noisy)
+
+    def _good_row(self, repo, **over):
+        """A row for issue 5 that would be judged started were it accepted."""
+        oid = repo.git("rev-parse", "worker-6-ok")
+        f = {"ref": "refs/heads/worker-5-x", "time": str(NOW - 60), "oid": oid}
+        f.update(over)
+        return f
+
+    def test_a_well_formed_injected_row_is_accepted_control(self, repo, monkeypatch):
+        _attempt(repo, "worker-6-ok", NOW - 60)
+        g = self._good_row(repo)
+        self._inject_rows(repo, monkeypatch, ["\t".join((g["ref"], g["time"], g["oid"]))])
+        assert _stages(repo, [5, 6]) == {5: swc._STAGE_BRANCH, 6: swc._STAGE_BRANCH}
+
+    def test_row_with_four_fields_is_skipped(self, repo, monkeypatch):
+        _attempt(repo, "worker-6-ok", NOW - 60)
+        g = self._good_row(repo)
+        row = "\t".join((g["ref"], g["time"], g["oid"], "extra"))
+        self._inject_rows(repo, monkeypatch, [row])
+        assert _stages(repo, [5, 6]) == {6: swc._STAGE_BRANCH}
+
+    def test_row_with_two_fields_is_skipped(self, repo, monkeypatch):
+        _attempt(repo, "worker-6-ok", NOW - 60)
+        g = self._good_row(repo)
+        self._inject_rows(repo, monkeypatch, ["\t".join((g["ref"], g["time"]))])
+        assert _stages(repo, [5, 6]) == {6: swc._STAGE_BRANCH}
+
+    def test_valid_shape_row_outside_refs_heads_is_skipped(self, repo, monkeypatch):
+        _attempt(repo, "worker-6-ok", NOW - 60)
+        g = self._good_row(repo, ref="refs/remotes/origin/worker-5-x")
+        self._inject_rows(repo, monkeypatch, ["\t".join((g["ref"], g["time"], g["oid"]))])
+        assert _stages(repo, [5, 6]) == {6: swc._STAGE_BRANCH}
+
+    def test_row_with_empty_oid_is_skipped(self, repo, monkeypatch):
+        _attempt(repo, "worker-6-ok", NOW - 60)
+        g = self._good_row(repo, oid="")
+        self._inject_rows(repo, monkeypatch, ["\t".join((g["ref"], g["time"], g["oid"]))])
+        assert _stages(repo, [5, 6]) == {6: swc._STAGE_BRANCH}
+
     def test_merge_tree_judges_the_enumerated_commit_not_the_moved_ref(self, repo, monkeypatch):
         _attempt(repo, "worker-5-x", NOW - 60)
         enumerated = repo.git("rev-parse", "worker-5-x")
