@@ -225,3 +225,22 @@ effort:low` with pin high -> model_mismatch; `models: x` / ` model: x` -> unrepo
 "model:x is absent" test is rewritten to the new behaviour. New mismatch tests must fail against
 the r5 code. One commit, AI-Risk HIGH trailer block, no closing keywords.
 ```
+
+### r7 (2026-12-11) — security M1 (LC_ALL=C in the served-header parser) + unit-test r5 survivors
+
+```
+Security M1 (medium, CWE-20): _vendor_invoke_parse_served did not pin LC_ALL=C, unlike
+_vendor_invoke_codex_config_valid and the scrub helper. Under a UTF-8 locale `.` in
+`^model:(.*)$` skips an invalid multibyte byte, so a header `model:\xff` failed to match, was
+treated as absent (unreported) and accepted. Required: declare `local LC_ALL=C` at the top of
+the function so the key match and the value validation use byte semantics; a header value with
+an invalid byte is then reported-and-invalid (<invalid>, model_mismatch). Update the function
+doc comment to say so. Same for `reasoning effort:`.
+Tests (tests/oversight/test_vendor_invoke_codex_pin_gaps.py): run the parse with LC_ALL set to
+C.UTF-8 and en_US.UTF-8 for headers `model:\xff`, `model: \xffabc`, `reasoning effort:\xff`,
+`reasoning effort: \xffabc` -> model_mismatch, served <invalid>. They must fail against
+ccd435c36. Also append the unit-test round 5 killing tests: lookalike `reasoningeffort:` /
+`reasoning  effort:` are not the key; several leading blanks/tabs are all stripped; a leading
+\v or \f is not stripped (-> <invalid>, model_mismatch).
+One commit, AI-Risk HIGH trailer block, no closing keywords.
+```

@@ -618,3 +618,68 @@ def test_rejection_phrase_on_a_later_line_than_error_is_a_plain_nonzero_exit(tmp
         },
     )
     assert "rc=1 class=vendor detail=vendor_nonzero_exit" in r.stderr, r.stderr
+
+
+# kills G08: the key is `reasoning effort:` with exactly ONE blank between the words.
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "model: gpt-6.2-sol\\nreasoningeffort: low\\n",
+        "model: gpt-6.2-sol\\nreasoning  effort: low\\n",
+    ],
+)
+def test_effort_key_with_missing_or_extra_inner_blank_is_not_a_header_field(tmp_path, stderr):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|unreported]" in r.stderr
+
+
+# kills G12/G13: ALL leading blanks (several spaces, tabs) are stripped, not just one.
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "model:   gpt-6.2-sol\\nreasoning effort:   high\\n",
+        "model:\\t\\tgpt-6.2-sol\\nreasoning effort:\\t\\thigh\\n",
+        "model: \\t gpt-6.2-sol\\nreasoning effort: \\t high\\n",
+    ],
+)
+def test_multiple_leading_blanks_are_stripped_from_served_values(tmp_path, stderr):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+# kills G11: only blank/tab are stripped; a leading vertical tab / form feed is part of
+# the value, fails the charset check and is reported-and-invalid.
+@pytest.mark.parametrize(
+    "stderr, served",
+    [
+        ("model:\\vgpt-6.2-sol\\nreasoning effort: high\\n", "<invalid>|high"),
+        ("model: gpt-6.2-sol\\nreasoning effort:\\fhigh\\n", "gpt-6.2-sol|<invalid>"),
+    ],
+)
+def test_leading_non_blank_whitespace_is_not_stripped(tmp_path, stderr, served):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
+    assert f"served=[{served}]" in r.stderr
+
+
+# r7 (security M1, CWE-20): under a UTF-8 locale `.` skips an invalid multibyte byte, so
+# `model:\xff` would not match the key regex and be read as absent. LC_ALL=C is pinned in
+# the parser, so every byte matches and the invalid value reaches validation.
+@pytest.mark.parametrize(
+    "stderr, served",
+    [
+        ("model:\\xff\\nreasoning effort: high\\n", "<invalid>|high"),
+        ("model: \\xffabc\\nreasoning effort: high\\n", "<invalid>|high"),
+        ("model: gpt-6.2-sol\\nreasoning effort:\\xff\\n", "gpt-6.2-sol|<invalid>"),
+        ("model: gpt-6.2-sol\\nreasoning effort: \\xffabc\\n", "gpt-6.2-sol|<invalid>"),
+    ],
+)
+@pytest.mark.parametrize("loc", ["C.UTF-8", "en_US.UTF-8"])
+def test_invalid_multibyte_header_value_is_invalid_under_a_utf8_locale(
+    tmp_path, stderr, served, loc
+):
+    r = _call_scriptable(tmp_path, {"STUB_STDERR": stderr, "LC_ALL": loc})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stderr, r.stderr
+    assert f"served=[{served}]" in r.stderr

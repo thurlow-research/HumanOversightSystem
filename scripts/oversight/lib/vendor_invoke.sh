@@ -468,6 +468,9 @@ _vendor_invoke_codex_config_valid() {
 # the remainder are stripped. An explicitly empty value is reported-and-invalid, not
 # absent, and `model:x` is the reported value `x` (human ruling: a mismatch then fails
 # closed). `models: x`, `model : x`, ` model: x` and `Model: x` are not the key.
+# LC_ALL=C is pinned for the whole parse (#2616 r7, CWE-20): under a UTF-8 locale `.` in
+# `^model:(.*)$` skips an invalid multibyte byte, so `model:\xff` would fail to match and
+# be read as absent (accepted); byte semantics make every byte match and reach validation.
 #   not reported        -> "unreported", accepted (ruled acceptable residual)
 #   reported, valid     -> the value; mismatch iff it differs from the requested pin
 #   reported, invalid   -> the fixed sentinel "<invalid>" (outside the model charset,
@@ -475,6 +478,7 @@ _vendor_invoke_codex_config_valid() {
 # When the stderr has `--------` separator lines, only lines before the SECOND one are
 # candidates (0.177.0 echoes the prompt after the header); with none (stubs) all are.
 _vendor_invoke_parse_served() {
+    local LC_ALL=C
     local line m="" e="" seps=0 m_seen=0 e_seen=0
     VENDOR_INVOKE_SERVED_MODEL="unreported"
     VENDOR_INVOKE_SERVED_EFFORT="unreported"
