@@ -12,10 +12,15 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
+import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from scripts.automation import readopt
+from scripts.framework import branch_grace as bg
 from scripts.framework import requester_trust as rt
 from scripts.framework import select_work_candidates as swc
 
@@ -59,13 +64,13 @@ class _Repo:
         self.git("commit", "-q", "-m", "base")
         self.publish()
 
-    def git(self, *args: str) -> str:
+    def git(self, *args: str, env: "dict | None" = None) -> str:
         result = subprocess.run(
             ["git", "-C", str(self.root), *args],
             capture_output=True,
             text=True,
             check=True,
-            env={**os.environ, **_GIT_ENV},
+            env={**os.environ, **_GIT_ENV, **(env or {})},
         )
         return result.stdout.strip()
 
@@ -382,3 +387,303 @@ class TestWorkerPromptStatesTheOrdering:
 
 def test_module_docstring_documents_the_stage_key():
     assert "stage" in (swc.__doc__ or "") and "#2155" in swc.__doc__
+
+
+# ---------------------------------------------------------------------------
+# #2629: the started signal counts only the newest LIVE attempt
+# ---------------------------------------------------------------------------
+
+NOW = 1_800_000_000
+GRACE = bg.DEFAULT_GRACE_DAYS * 86400
+
+
+def _stamp(epoch: int) -> str:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%y%m%d%H%M%S")
+
+
+def _attempt(repo: _Repo, name: str, committed: int, *, content: str = "") -> str:
+    """A branch with one commit dated `committed`, its reflog emptied so the
+    commit date is the only activity signal."""
+    repo.git("checkout", "-q", "main")
+    repo.git("checkout", "-q", "-b", name)
+    repo.write(f"{name}.txt", content or f"{name}\n")
+    repo.git("add", "-A")
+    date = f"{committed} +0000"
+    repo.git("commit", "-q", "-m", f"work {name}", env={"GIT_COMMITTER_DATE": date})
+    repo.git("checkout", "-q", "main")
+    repo.git("reflog", "expire", "--expire=all", f"refs/heads/{name}")
+    return name
+
+
+def _stages(repo: _Repo, numbers, now: int = NOW):
+    return swc._started_stages(str(repo.root), list(numbers), now=now)
+
+
+class TestNewestLiveAttempt:
+    def test_stale_newest_is_not_started_and_counted_stale(self, repo, capsys):
+        _attempt(repo, f"worker-5-x-{_stamp(NOW - GRACE - 1)}-1", NOW - GRACE - 1)
+        assert _stages(repo, [5]) == {}
+        err = capsys.readouterr().err
+        assert "INFO started-ignored n=1 stale=1 superseded=0 landed=0 branches=worker-5-x-" in err
+        assert "INFO started issue=" not in err
+
+    def test_fresh_newest_is_started_with_info_line(self, repo, capsys):
+        name = _attempt(repo, f"worker-5-x-{_stamp(NOW - 86400)}-1", NOW - 86400 - 5)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+        err = capsys.readouterr().err
+        assert f"{PREFIX}INFO started issue=#5 branch={name} age_days=1\n" in err
+        assert "started-ignored" not in err
+
+    def test_activity_exactly_grace_old_is_stale_one_second_less_is_fresh(self, repo):
+        _attempt(repo, "worker-5-edge", NOW - GRACE)
+        _attempt(repo, "worker-6-edge", NOW - GRACE + 1)
+        assert _stages(repo, [5, 6]) == {6: swc._STAGE_BRANCH}
+
+    def test_older_fresh_with_newer_stale_is_not_started_older_counted_superseded(
+        self, repo, capsys
+    ):
+        _attempt(repo, f"worker-5-old-{_stamp(NOW - 7200)}-1", NOW - 60)
+        _attempt(repo, f"worker-5-new-{_stamp(NOW - 3600)}-1", NOW - GRACE - 10)
+        assert _stages(repo, [5]) == {}
+        err = capsys.readouterr().err
+        assert "INFO started-ignored n=2 stale=1 superseded=1 landed=0" in err
+
+    def test_newer_fresh_wins_over_older_stale(self, repo, capsys):
+        _attempt(repo, f"worker-5-old-{_stamp(NOW - GRACE * 3)}-1", NOW - GRACE * 3)
+        _attempt(repo, f"worker-5-new-{_stamp(NOW - 3600)}-1", NOW - 3600)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+        assert "superseded=1" in capsys.readouterr().err
+
+    def test_fresh_newest_already_on_main_is_landed(self, repo, capsys):
+        name = f"worker-5-x-{_stamp(NOW - 60)}-1"
+        _attempt(repo, name, NOW - 60)
+        repo.squash_onto_main(name)
+        assert _stages(repo, [5]) == {}
+        assert "INFO started-ignored n=1 stale=0 superseded=0 landed=1" in capsys.readouterr().err
+
+    def test_future_dates_cannot_keep_a_stale_branch_alive(self, repo):
+        future = NOW + 100_000
+        _attempt(repo, f"worker-5-x-{_stamp(future)}-1", future)
+        assert _stages(repo, [5]) == {}
+
+    def test_future_name_stamp_ranks_below_a_valid_one(self, repo):
+        _attempt(repo, f"worker-5-forged-{_stamp(NOW + 100_000)}-1", NOW - GRACE * 2)
+        _attempt(repo, f"worker-5-real-{_stamp(NOW - 100)}-1", NOW - 100)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+
+    @pytest.mark.parametrize("ahead,usable", [(300, True), (301, False)])
+    def test_committer_skew_boundary_is_300_seconds(self, repo, ahead, usable):
+        _attempt(repo, "worker-5-skew", NOW + ahead)
+        # Only the future-dated commit could make this live; NOW - GRACE would be stale.
+        expected = {5: swc._STAGE_BRANCH} if usable else {}
+        assert _stages(repo, [5]) == expected
+
+    @pytest.mark.parametrize("ahead,kept", [(300, True), (301, False)])
+    def test_name_stamp_skew_boundary_is_300_seconds(self, repo, ahead, kept):
+        _attempt(repo, f"worker-5-a-{_stamp(NOW + ahead)}-1", NOW - 10)
+        _attempt(repo, f"worker-5-b-{_stamp(NOW - 50)}-1", NOW - GRACE * 2)
+        # A kept future stamp makes branch `a` the newest (fresh); a rejected one
+        # makes the dated branch `b` the newest (stale).
+        expected = {5: swc._STAGE_BRANCH} if kept else {}
+        assert _stages(repo, [5]) == expected
+
+    def test_suffixed_beats_unsuffixed_even_when_unsuffixed_is_fresher(self, repo):
+        _attempt(repo, "worker-5-zzz", NOW - 10)
+        _attempt(repo, f"worker-5-aaa-{_stamp(NOW - 500)}-1", NOW - GRACE * 2)
+        assert _stages(repo, [5]) == {}
+
+    def test_full_tie_falls_to_greatest_refname(self, repo, capsys):
+        _attempt(repo, "worker-5-a", NOW - 10)
+        _attempt(repo, "worker-5-b", NOW - GRACE * 2)
+        # equal rank (no stamp): later activity wins
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+        capsys.readouterr()
+        _attempt(repo, "worker-6-a", NOW - 10)
+        _attempt(repo, "worker-6-b", NOW - 10)
+        _stages(repo, [6])
+        err = capsys.readouterr().err
+        assert "INFO started issue=#6 branch=worker-6-b " in err
+
+    def test_reflog_extends_activity(self, repo):
+        repo.branch_with_commit("worker-5-x")  # reflog stamped with the real clock
+        old_commit = int(repo.git("log", "-1", "--format=%ct", "worker-5-x"))
+        assert _stages(repo, [5], now=old_commit + GRACE * 2) == {}
+        assert _stages(repo, [5], now=old_commit + 10) == {5: swc._STAGE_BRANCH}
+
+    def test_reflog_failure_uses_committer_date_without_warn(
+        self, repo, capsys, monkeypatch
+    ):
+        _attempt(repo, "worker-5-x", NOW - 60)
+        real = swc._git
+
+        def flaky(root, *args, **kw):
+            if args[:2] == ("log", "-g"):
+                raise swc._GitFailure("no reflog")
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(swc, "_git", flaky)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+        assert "WARN" not in capsys.readouterr().err
+
+    def test_future_reflog_is_ignored(self, repo, monkeypatch):
+        _attempt(repo, "worker-5-x", NOW - GRACE * 2)
+        real = swc._git
+
+        def forged(root, *args, **kw):
+            if args[:2] == ("log", "-g"):
+                return f"worker-5-x@{{{NOW + 301}}}\n"
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(swc, "_git", forged)
+        assert _stages(repo, [5]) == {}
+
+    def test_no_usable_time_is_stale(self, repo, monkeypatch):
+        _attempt(repo, "worker-5-x", NOW - 10)
+        real = swc._git
+
+        def blank(root, *args, **kw):
+            out = real(root, *args, **kw)
+            if args[:1] == ("for-each-ref",):
+                return out.split("\t")[0] + "\t\n"
+            return out
+
+        monkeypatch.setattr(swc, "_git", blank)
+        assert _stages(repo, [5]) == {}
+
+    def test_merge_tree_runs_only_on_the_fresh_newest(self, repo, monkeypatch):
+        _attempt(repo, f"worker-5-old-{_stamp(NOW - 9000)}-1", NOW - 60)
+        _attempt(repo, f"worker-5-new-{_stamp(NOW - 100)}-1", NOW - 60)
+        _attempt(repo, f"worker-6-x-{_stamp(NOW - 100)}-1", NOW - GRACE * 2)
+        real = swc._git
+        merged: list = []
+
+        def spy(root, *args, **kw):
+            if args[:1] == ("merge-tree",):
+                merged.append(args[-1])
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(swc, "_git", spy)
+        _stages(repo, [5, 6])
+        assert merged == [f"refs/heads/worker-5-new-{_stamp(NOW - 100)}-1"]
+
+    def test_stage_computation_makes_no_gh_call(self, repo, monkeypatch):
+        _attempt(repo, "worker-5-x", NOW - 60)
+        real_run = subprocess.run
+
+        def only_git(argv, *a, **k):
+            assert argv[0] == "git", argv
+            return real_run(argv, *a, **k)
+
+        def no_gh(endpoint):
+            raise AssertionError("gh must not be called")
+
+        monkeypatch.setattr(swc.subprocess, "run", only_git)
+        monkeypatch.setattr(swc, "_run_gh", no_gh)
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+
+
+class TestStartedObservability:
+    def test_ignored_line_caps_at_ten_names_and_masks_unsafe_names(self, repo, capsys):
+        for i in range(11):
+            _attempt(repo, f"worker-5-a{i:02d}-{_stamp(NOW - GRACE * 3 + i)}-1", NOW - GRACE * 3)
+        _attempt(repo, "worker-5-caf\u00e9", NOW - GRACE * 3)  # unstamped: ranks last
+        assert _stages(repo, [5]) == {}
+        line = next(
+            ln for ln in capsys.readouterr().err.splitlines() if "INFO started-ignored" in ln
+        )
+        assert "n=12 stale=1 superseded=11 landed=0" in line
+        assert line.endswith("(+2 more)")
+        assert len(line.split("branches=")[1].rsplit("(", 1)[0].split(",")) == 10
+        assert "\u00e9" not in line
+
+    def test_unsafe_name_is_rendered_as_placeholder(self):
+        assert swc._safe_branch_name("worker-5-caf\u00e9") == "<unsafe-name>"
+        assert swc._safe_branch_name("worker-5-a b\x1b[31m") == "<unsafe-name>"
+        assert swc._safe_branch_name("worker-5-a.b/c@d+e-f") == "worker-5-a.b/c@d+e-f"
+
+    def test_started_info_goes_to_stderr_and_stdout_keeps_its_format(
+        self, repo, gh, capsys, monkeypatch
+    ):
+        _attempt(repo, f"worker-5-x-{_stamp(NOW - 60)}-1", NOW - 60)
+        monkeypatch.setattr(swc, "time", types.SimpleNamespace(time=lambda: NOW))
+        gh.issues = [_issue(5)]
+        rc, out, err = _run(capsys)
+        assert rc == 0
+        assert out == ["#5 [low] [started:branch] issue 5"]
+        assert any(ln.startswith(PREFIX + "INFO started issue=#5 branch=worker-5-x-") for ln in err)
+
+    def test_stale_attempt_leaves_issue_in_priority_order(self, repo, gh, capsys, monkeypatch):
+        _attempt(repo, f"worker-5-x-{_stamp(NOW - GRACE * 3)}-1", NOW - GRACE * 3)
+        monkeypatch.setattr(swc, "time", types.SimpleNamespace(time=lambda: NOW))
+        gh.issues = [_issue(5, "priority:low"), _issue(6, "priority:high")]
+        _, out, _ = _run(capsys)
+        assert out == ["#6 [high] issue 6", "#5 [low] issue 5"]
+
+
+class TestStartedFailSafeUnchanged:
+    @pytest.mark.parametrize("failing", ["for-each-ref", "merge-tree"])
+    def test_git_failure_keeps_all_unstarted_path(self, repo, gh, capsys, monkeypatch, failing):
+        _attempt(repo, f"worker-5-x-{_stamp(NOW - 60)}-1", NOW - 60)
+        monkeypatch.setattr(swc, "time", types.SimpleNamespace(time=lambda: NOW))
+        gh.issues = [_issue(5, "priority:low"), _issue(6, "priority:high")]
+        rc_ok, out_ok, _ = _run(capsys)
+        assert out_ok[0] == "#5 [low] [started:branch] issue 5"
+        real = swc._git
+
+        def fail(root, *args, **kw):
+            if args[:1] == (failing,):
+                raise swc._GitFailure("boom")
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(swc, "_git", fail)
+        rc, out, err = _run(capsys)
+        assert rc == rc_ok == 0
+        assert out == ["#6 [high] issue 6", "#5 [low] issue 5"]
+        assert err.count(PREFIX + "WARN started-signal-unavailable") == 1
+        assert not any("INFO started" in ln for ln in err)
+
+
+class TestBranchGrace:
+    def test_readopt_shares_the_constant(self):
+        assert readopt.DEFAULT_GRACE_DAYS is bg.DEFAULT_GRACE_DAYS
+        assert bg.DEFAULT_GRACE_DAYS == 7
+        source = (ROOT / "scripts" / "automation" / "readopt.py").read_text()
+        assert not re.search(r"^DEFAULT_GRACE_DAYS\s*=", source, re.M)
+
+    def test_selector_import_loads_no_automation_module(self):
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]);"
+            "import scripts.framework.select_work_candidates;"
+            "bad = sorted(m for m in sys.modules if m.startswith('scripts.automation'));"
+            "sys.exit(1 if bad else 0)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", code, str(ROOT)], capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+
+    def test_branch_grace_is_in_the_ship_set(self):
+        listed = (ROOT / "scripts" / "framework" / "framework_consumer_files.txt").read_text()
+        assert "scripts/framework/branch_grace.py" in listed.splitlines()
+
+    @pytest.mark.parametrize(
+        "name,expected",
+        [
+            ("worker-5-x-261211060501-1931762", 1796969101),
+            ("worker-5-x", None),
+            ("worker-5-x-26121106050-1", None),
+            ("worker-5-x-261311060501-1", None),
+            ("worker-5-x-261211060501-", None),
+            ("worker-5-x-261211060501-12-y", None),
+        ],
+    )
+    def test_parse_attempt_stamp(self, name, expected):
+        assert bg.parse_attempt_stamp(name) == expected
+
+    def test_newest_activity_skew_and_missing(self):
+        assert bg.newest_activity([None, None], 1000) is None
+        assert bg.newest_activity([], 1000) is None
+        assert bg.newest_activity([1300], 1000) == 1300
+        assert bg.newest_activity([1301], 1000) is None
+        assert bg.newest_activity([10, 1301, 500], 1000) == 500
+        assert bg.newest_activity([1250], 1000, skew=100) is None

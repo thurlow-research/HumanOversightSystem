@@ -34,17 +34,32 @@ Two orders, deliberately different (AM-29, TP-1):
           construction (issue numbers are unique; no tie-break needed).
   EMIT  = (stage, rank, number ASC)   -- #901's documented FIFO-within-band.
 
-`stage` is the "already started" key (#2155): 0 = a local `worker-<N>-*`
-branch whose content is not yet on origin/main (merging it into origin/main
-would change the tree, or conflict -- a content test, so squash, rebase and
-cherry-pick landings all count as landed), 1 = a TECHNICAL-DESIGN for N is
-merged on origin/main (an ADR alone leaves a spec still to write), 2 = neither.
-It sorts BEFORE priority so started work finishes before new work
-begins, and it leads the WALK order so the max-candidates clamp cannot drop a
-started low-priority issue. It costs zero API requests
-(local git against `_REPO_ROOT` only) and is fail-safe: if git cannot answer,
-every candidate is stage 2 and one WARN line is emitted -- it only reorders,
-never drops a candidate or changes an exit code.
+`stage` is the "already started" key (#2155, #2629): 0 = the issue's NEWEST
+local `worker-<N>-*` attempt branch is live and its content is not yet on
+origin/main (merging it into origin/main would change the tree, or conflict -- a
+content test, so squash, rebase and cherry-pick landings all count as landed),
+1 = a TECHNICAL-DESIGN for N is merged on origin/main (an ADR alone leaves a
+spec still to write), 2 = neither. "Newest" is ranked by the creation stamp in
+the name suffix (-YYMMDDHHMMSS-<n>); a missing, unparseable or future-dated
+(over 300 s ahead) stamp ranks below every valid one, ties go to the later
+activity time, then the greatest refname. Only the newest attempt is judged: if
+it is stale or landed the issue is not stage 0, with no fallback to an older
+branch (old unlanded attempts are kept on purpose by readopt reap-orphans and
+must not jump the queue). "Live" means activity within `DEFAULT_GRACE_DAYS`
+(strictly: exactly the grace is stale), where activity is the later of the
+committer date and the last reflog update, each ignored when over 300 s in the
+future; no usable time means stale. Deliberate deviation from #2629's "or has
+an open PR" condition (architect ruling, option (b)): no GitHub read is added,
+because a worker-authored open PR already blocks new work through the New-work
+directive, and the one case lost -- a stale-branch issue with an open PR --
+falls back to plain priority order, which is the pre-#2155 behaviour. Stage 0
+and the ignored attempts are reported on stderr as `INFO started` and
+`INFO started-ignored` lines (stdout is unchanged). Stage ordering sorts BEFORE
+priority so started work finishes before new work begins, and it leads the WALK
+order so the max-candidates clamp cannot drop a started low-priority issue. It
+costs zero API requests (local git against `_REPO_ROOT` only) and is fail-safe:
+if git cannot answer, every candidate is stage 2 and one WARN line is emitted --
+it only reorders, never drops a candidate or changes an exit code.
 
 Every bounded list fetch in this module issues ONE `gh api` invocation PER
 PAGE, with `page=` and `per_page=100` literally in the endpoint's query
@@ -104,6 +119,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 from collections import Counter
 from dataclasses import dataclass, field
@@ -111,6 +127,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
+from scripts.framework.branch_grace import (
+    DEFAULT_GRACE_DAYS,
+    newest_activity,
+    parse_attempt_stamp,
+)
 from scripts.framework.requester_trust import (
     COLLABORATOR_PAGE_BOUND,
     RequesterVerdict,
@@ -622,6 +643,9 @@ class _Candidate:
 # ---------------------------------------------------------------------------
 
 _BRANCH_RE = re.compile(r"^worker-([0-9]+)-")  # bootstrap/create_branch.sh naming
+_ATTEMPT_SKEW_SECONDS = 300  # a time further ahead of `now` than this is forged or skewed
+_IGNORED_NAMES_CAP = 10  # the started-ignored line names at most this many branches
+_SAFE_BRANCH_NAME_RE = re.compile(r"[A-Za-z0-9._/@+-]+")  # same set as readopt _SAFE_NAME_RE
 # Legacy low-numbered docs (e.g. TECHNICAL-DESIGN-63) can collide with old issue
 # numbers; harmless unless that issue is open and needs-ai.
 _DESIGN_DOC_RE = re.compile(r"^TECHNICAL-DESIGN-([0-9]+(?:-[0-9]+)*)(?=[-._]|$)")
@@ -680,34 +704,112 @@ def _design_numbers(doc_paths: Sequence[str]) -> set:
     return found
 
 
-def _started_stages(repo_root: str, numbers: Sequence[int]) -> Optional[dict]:
+@dataclass(frozen=True)
+class _Attempt:
+    name: str
+    refname: str
+    name_stamp: Optional[int]  # creation stamp from the name suffix; None ranks last
+    committed: Optional[int]
+
+
+def _reflog_time(repo_root: str, refname: str) -> Optional[int]:
+    """Last reflog update of a local branch, or None. A failed call is a missing
+    time, never a `_GitFailure` (an expired reflog must not blind the signal)."""
+    try:
+        out = _git(repo_root, "log", "-g", "-1", "--date=unix", "--format=%gd", refname)
+    except _GitFailure:
+        return None
+    match = re.search(r"@\{(\d+)\}$", out.strip())
+    return int(match.group(1)) if match else None
+
+
+def _safe_branch_name(name: str) -> str:
+    """CWE-117: a branch name is external text that reaches worker context."""
+    return name if _SAFE_BRANCH_NAME_RE.fullmatch(name) else "<unsafe-name>"
+
+
+def _started_stages(
+    repo_root: str, numbers: Sequence[int], now: Optional[int] = None
+) -> Optional[dict]:
     """{issue number: _STAGE_BRANCH | _STAGE_DESIGN} for started issues, or None
     when git cannot answer (the caller then treats every candidate as unstarted).
-    Always run against `_REPO_ROOT`, never a caller-supplied path (AD-13)."""
+    Always run against `_REPO_ROOT`, never a caller-supplied path (AD-13).
+
+    Only the NEWEST local `worker-<N>-*` attempt of an issue is judged (#2629):
+    it is stage 0 iff it is fresh (activity within `DEFAULT_GRACE_DAYS`) and holds
+    content not on origin/main. `now` is epoch seconds, injectable for tests."""
     wanted = set(numbers)
+    now = int(time.time()) if now is None else now
     try:
         main_tree = _git(
             repo_root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{tree}"
         ).strip()
-        stages: dict = {}
-        heads = _git(repo_root, "for-each-ref", "--format=%(refname)", "refs/heads/worker-*")
-        for refname in heads.split():
-            match = _BRANCH_RE.match(refname.removeprefix("refs/heads/"))
+        heads = _git(
+            repo_root,
+            "for-each-ref",
+            "--format=%(refname)\t%(committerdate:unix)",
+            "refs/heads/worker-*",
+        )
+        attempts: dict = {}
+        for line in heads.splitlines():
+            refname, _, committed = line.partition("\t")
+            name = refname.removeprefix("refs/heads/")
+            match = _BRANCH_RE.match(name)
             if not match or int(match.group(1)) not in wanted:
                 continue
-            number = int(match.group(1))
-            if number in stages:
-                continue
-            if _branch_has_unlanded_work(repo_root, refname, main_tree):
+            stamp = parse_attempt_stamp(name)
+            if stamp is not None and stamp > now + _ATTEMPT_SKEW_SECONDS:
+                stamp = None
+            attempts.setdefault(int(match.group(1)), []).append(
+                _Attempt(name, refname, stamp, int(committed) if committed.isdigit() else None)
+            )
+
+        stages: dict = {}
+        started_lines: list = []
+        ignored: list = []  # branch names, in report order
+        counts = {"stale": 0, "superseded": 0, "landed": 0}
+        for number in sorted(attempts):
+            group = attempts[number]
+            top = max((a.name_stamp is not None, a.name_stamp or 0) for a in group)
+            contenders = [a for a in group if (a.name_stamp is not None, a.name_stamp or 0) == top]
+            ranked = []
+            for a in contenders:
+                activity = newest_activity([a.committed, _reflog_time(repo_root, a.refname)], now)
+                ranked.append((-1 if activity is None else activity, a.refname, a, activity))
+            _, _, newest, activity = max(ranked, key=lambda r: (r[0], r[1]))
+            older = sorted(a.name for a in group if a is not newest)
+            counts["superseded"] += len(older)
+            ignored.extend(older)
+            if activity is None or now - activity >= DEFAULT_GRACE_DAYS * 86400:
+                counts["stale"] += 1
+                ignored.append(newest.name)
+            elif _branch_has_unlanded_work(repo_root, newest.refname, main_tree):
                 stages[number] = _STAGE_BRANCH
+                started_lines.append(
+                    f"INFO started issue=#{number} branch={_safe_branch_name(newest.name)} "
+                    f"age_days={(now - activity) // 86400}"
+                )
+            else:
+                counts["landed"] += 1
+                ignored.append(newest.name)
         docs = _git(
             repo_root, "ls-tree", "-r", "--name-only", "refs/remotes/origin/main", "--", "docs"
         )
         for number in _design_numbers(docs.splitlines()) & wanted:
             stages.setdefault(number, _STAGE_DESIGN)
-        return stages
     except _GitFailure:
         return None
+    for line in started_lines:
+        _emit(line)
+    if ignored:
+        shown = ",".join(_safe_branch_name(n) for n in ignored[:_IGNORED_NAMES_CAP])
+        more = len(ignored) - _IGNORED_NAMES_CAP
+        _emit(
+            f"INFO started-ignored n={len(ignored)} stale={counts['stale']} "
+            f"superseded={counts['superseded']} landed={counts['landed']} "
+            f"branches={shown}" + (f"(+{more} more)" if more > 0 else "")
+        )
+    return stages
 
 
 # ---------------------------------------------------------------------------
