@@ -294,3 +294,9 @@ verbatim (12 tests); add 50,000-escape post-header line (ok, <5 s); same density
 through a STUB_STDERR_FILE stub hook (env vars are capped at 128 KiB).
 One commit, AI-Risk HIGH trailer block, no closing keywords.
 ```
+
+### r10 (2026-12-11) — unit-test round 8 (test-only)
+
+Unit-test round 8 added 16 mutant-killer tests (the 33-escape cap boundary, per-line counter
+resets, skip-glob specificity, all-trailing-CR). Test-only; no behaviour change to
+scripts/oversight/lib/vendor_invoke.sh.

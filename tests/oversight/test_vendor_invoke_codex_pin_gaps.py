@@ -906,3 +906,121 @@ def test_post_header_rerouted_not_at_line_start_is_not_a_reroute(tmp_path):
     line = "see: model rerouted: a -> b\n"
     r, _ = _call_stderr_file(tmp_path, _HDR.replace("\\n", "\n") + line)
     assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+
+
+# ── r9 unit-test round 8: cap boundary, cap branches, CR glob, per-line reset ───
+_E = "\x1b[1m"
+
+
+def _hdr_nl() -> str:
+    return _HDR.replace("\\n", "\n")
+
+
+def test_header_line_with_one_escape_past_the_cap_is_a_mismatch(tmp_path):
+    stderr = "model: gpt-6.2-sol\n" + _E * 33 + "reasoning effort: high\n"
+    r, _ = _call_stderr_file(tmp_path, stderr)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+
+
+def test_capped_header_line_sets_the_flag_without_reading_or_echoing_the_field(tmp_path):
+    # The header path (not the reroute path) handled it: served model is not <invalid>
+    # and the over-capped `model:` line is not read as a value at all.
+    stderr = "model: gpt-6.2-sol" + _E * 33 + "\nreasoning effort: high\n"
+    r, _ = _call_stderr_file(tmp_path, stderr)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[unreported|high]" in r.stderr
+
+
+def test_capped_header_line_does_not_set_a_reroute(tmp_path):
+    stderr = "model: gpt-6.2-sol\nreasoning effort: high\n" + _E * 33 + "plain\n"
+    r, _ = _call_stderr_file(tmp_path, stderr)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+def test_sgr_escape_budget_is_per_line_not_cumulative(tmp_path):
+    filler = (_E + "filler\n") * 40
+    stderr = filler + f"{_E}model: gpt-6.2-sol\x1b[0m\n"
+    stderr += "reasoning effort: high\n"
+    r, _ = _call_stderr_file(tmp_path, stderr)
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+
+
+def test_post_header_rerouted_line_at_the_cap_is_still_parsed(tmp_path):
+    line = "model rerouted: a -> other-model" + _E * 32 + "\n"
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + line)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other-model|high]" in r.stderr
+
+
+def test_post_header_rerouted_line_one_escape_past_the_cap_is_a_reroute_with_invalid(tmp_path):
+    # Mismatch and <invalid> come from the post-header cap branch (the header branch
+    # would leave the served model as the pin).
+    line = "model rerouted: a -> other-model" + _E * 33 + "\n"
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + line)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+
+
+def test_capped_post_header_rerouted_line_does_not_overwrite_an_earlier_reroute(tmp_path):
+    lines = "model rerouted: a -> first-model\n" + "model rerouted: b -> c" + _E * 33 + "\n"
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + lines)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[first-model|high]" in r.stderr
+
+
+def test_post_header_line_without_rerouted_is_never_parsed_as_a_header_field(tmp_path):
+    stderr = _hdr_nl() + "model: other\nreasoning effort: low\n" + _E * 40 + "x\n"
+    r, _ = _call_stderr_file(tmp_path, stderr)
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+    assert "served=[gpt-6.2-sol|high]" in r.stderr
+
+
+def test_esc_heavy_stderr_without_separators_stays_fast_and_fails_closed(tmp_path):
+    stderr = _SGR_HEAVY + "\nmodel: gpt-6.2-sol\nreasoning effort: high\n"
+    r, took = _call_stderr_file(tmp_path, stderr)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert took < 5, took
+
+
+def test_only_one_trailing_carriage_return_is_stripped(tmp_path):
+    r = _call_scriptable(
+        tmp_path, {"STUB_STDERR": "model: gpt-6.2-sol\\r\\r\\nreasoning effort: high\\n"}
+    )
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+
+
+def test_interior_carriage_return_is_not_stripped(tmp_path):
+    r = _call_scriptable(
+        tmp_path, {"STUB_STDERR": "model: gpt-6.2-\\rsol\\nreasoning effort: high\\n"}
+    )
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
+
+
+def test_post_header_reroute_with_an_escape_between_word_and_colon_is_a_reroute(tmp_path):
+    # Skip glob is `*rerouted*` (not `*rerouted:*`): the strip must run first.
+    line = f"model rerouted{_E}: a -> other-model\n"
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + line)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[other-model|high]" in r.stderr
+
+
+def test_post_header_capped_line_naming_model_but_not_rerouted_is_skipped(tmp_path):
+    line = "model " + _E * 40 + "x\n"
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + line)
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+
+
+def test_post_header_capped_line_naming_reroute_but_not_rerouted_is_skipped(tmp_path):
+    line = "reroute " + _E * 40 + "x\n"
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + line)
+    assert "rc=0 class=ok detail=ok" in r.stderr, r.stderr
+
+
+def test_post_header_capped_line_naming_rerouted_without_model_fails_closed(tmp_path):
+    line = "rerouted " + _E * 40 + "x\n"
+    r, _ = _call_stderr_file(tmp_path, _hdr_nl() + line)
+    assert "detail=model_mismatch" in r.stderr, r.stderr
+    assert "served=[<invalid>|high]" in r.stderr
