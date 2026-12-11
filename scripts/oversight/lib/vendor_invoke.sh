@@ -101,18 +101,19 @@
 # HOS_OVERSEER_PEM, HOS_HUMAN_PEM, GIT_CONFIG_COUNT, GIT_CONFIG_PARAMETERS,
 # GIT_ASKPASS, SSH_ASKPASS, SSH_AUTH_SOCK) is passed to `env -u` on EVERY launch,
 # whatever the listing returned (`env -u` of an unset name is harmless). The git
-# credential-helper triple and askpass/agent names are D-8.
+# credential-helper triple and askpass names are D-8; SSH_AUTH_SOCK is D-10 (core).
 #
 # FAIL CLOSED: vendor_invoke refuses to launch (class `harness`, detail
 # `env_scrub_failed`, return 1, the vendor is never started) when the listing
 # cannot be trusted: no temp file; `env -0` or `sed` fails (PIPESTATUS, captured
 # on the very next statement; a platform without `env -0` refuses rather than
 # leaks; sed exits 3 on an entry lacking `=`); the listing is empty or missing;
-# any name is empty; or the output ends in an unterminated record (`env -0`
-# NUL-terminates every entry, and `sed -z` preserves a missing final NUL, so
-# newline-framed or truncated output is refused). The listing file is 0600 in the
-# 0700 helper dir and removed on every path. The allowlist and core comparisons are case-sensitive
-# even when the caller has `nocasematch` enabled (the caller's state is restored).
+# any name is empty; the listing's last byte is not NUL; or the output ends in
+# an unterminated record (`env -0` NUL-terminates every entry, and `sed -z`
+# preserves a missing final NUL, so newline-framed or truncated output is
+# refused). The listing file is 0600 in the 0700 helper dir and removed on every
+# path. The allowlist and core comparisons are case-sensitive even when the
+# caller has `nocasematch` enabled (the caller's state is restored).
 #
 # shellcheck disable=SC2034
 # The six VENDOR_INVOKE_* globals are this library's public output contract,
@@ -367,20 +368,33 @@ _vendor_invoke_scrub_names() {
 
 _vendor_invoke_scrub_names_impl() {
     _VENDOR_INVOKE_SCRUB_NAMES=()
-    local listing name=""
+    local listing name="" last
     local -a pst
     listing="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX")" || return 1
     # Names only (#2564 S2, ADR-1683 D-9): sed strips every value before it reaches
     # the file. LC_ALL=C is mandatory: under UTF-8 `.` skips invalid bytes and would
-    # leave value bytes behind. `/=/!Q 3` exits 3 on a record lacking `=`.
-    env -0 2>/dev/null | LC_ALL=C sed -z -e '/=/!Q 3' -e 's/=.*//' > "$listing"
+    # leave value bytes behind. `/=/!Q 3` exits 3 on a record lacking `=`. The `=`
+    # is kept (`s/=.*/=/`) so an unterminated final record such as `=leak` cannot
+    # shrink to zero bytes and hide its missing NUL; it is stripped when read below.
+    env -0 2>/dev/null | LC_ALL=C sed -z -e '/=/!Q 3' -e 's/=.*/=/' > "$listing"
     pst=("${PIPESTATUS[@]}")
     if [[ "${pst[0]:-1}" -ne 0 || "${pst[1]:-1}" -ne 0 || ! -s "$listing" ]]; then
         rm -f "$listing"
         return 1
     fi
-    # `env -0` NUL-terminates EVERY entry, so every record read here is complete.
+    # `env -0` NUL-terminates EVERY entry and `sed -z` preserves a missing final NUL,
+    # so the last byte must be NUL. This catches an unterminated record that sed
+    # reduced to an empty name (`A=1\0=leak`), which the remainder check cannot see.
+    # Any failure of tail/od yields a non-matching string and refuses.
+    last="$(tail -c 1 "$listing" 2>/dev/null | od -An -tx1 2>/dev/null)"
+    last="${last//[[:space:]]/}"
+    if [[ "$last" != "00" ]]; then
+        rm -f "$listing"
+        return 1
+    fi
+    # Every record read below is therefore complete.
     while IFS= read -r -d '' name; do
+        name="${name%=}"
         if [[ -z "$name" ]]; then
             rm -f "$listing"
             return 1

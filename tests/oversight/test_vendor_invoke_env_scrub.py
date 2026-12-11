@@ -852,8 +852,16 @@ def _sed_stub(tmp_path: Path, body: str) -> str:
         ("env", "printf 'PATH=/bin\\0NOEQUALS\\0'; exit 0"),
         ("env", "printf 'PATH=/bin\\0=novalue\\0'; exit 0"),
         ("env", "printf 'PATH=/bin\\0FOO_TOKEN=x'; exit 0"),
+        ("env", "printf 'PATH=/bin\\0=leak'; exit 0"),
     ],
-    ids=["env_fails", "sed_fails", "no_equals", "empty_name", "unterminated_record"],
+    ids=[
+        "env_fails",
+        "sed_fails",
+        "no_equals",
+        "empty_name",
+        "unterminated_record",
+        "unterminated_empty_name",
+    ],
 )
 @pytest.mark.parametrize("vendor", ["agy", "codex"])
 def test_s2_names_only_listing_refusals(tmp_path, vendor, stub):
@@ -888,4 +896,45 @@ def test_s2_listing_file_never_holds_a_value_byte(tmp_path):
     assert "scrub_rc=0" in r.stderr, r.stderr
     data = capture.read_bytes()
     assert b"VALUE_HOLDER" in data and b"OTHER_TOKEN" in data
-    assert b"SENTINEL" not in data and b"\xff" not in data and b"LINE" not in data
+    assert b"SENTINEL" not in data and b"\xff" not in data
+    assert b"LINE1" not in data and b"LINE2" not in data
+
+
+def test_s2_no_blanket_url_rule_ordinary_urls_are_kept(tmp_path):
+    """D-10: there is no blanket *_URL rule; only *DATABASE_URL is credential-shaped."""
+    fake_bin, dumps = _fake_vendors(tmp_path)
+    kept = {
+        "SERVICE_BASE_URL": "https://svc.invalid/",
+        "NPM_CONFIG_REGISTRY_URL": "https://r.invalid/",
+    }
+    body = "".join(f"export {k}={v}\n" for k, v in kept.items()) + _CALL.format(vendor="agy")
+    r = _run_snippet(tmp_path, fake_bin, body)
+    assert "rc=0" in r.stderr, r.stderr
+    seen = _parse_env(dumps["agy"])
+    for name, value in kept.items():
+        assert seen.get(name) == value, name
+
+
+@pytest.mark.parametrize(
+    "pre_fn",
+    [
+        lambda t: _env_stub(t, "exit 1"),
+        lambda t: _sed_stub(t, "cat >/dev/null; exit 1"),
+        lambda t: _env_stub(t, "printf 'PATH=/bin\\0=novalue\\0'; exit 0"),
+        lambda t: _env_stub(t, "printf 'PATH=/bin\\0=leak'; exit 0"),
+    ],
+    ids=["env_fails", "sed_fails", "empty_name", "unterminated"],
+)
+def test_s2_scrub_names_removes_listing_file_on_every_refusal_path(tmp_path, pre_fn):
+    """The listing file is removed in-process on refusal, not left for the exit trap."""
+    fake_bin, _ = _fake_vendors(tmp_path)
+    body = (
+        'before=$(ls "$_VENDOR_INVOKE_TMPDIR" | wc -l)\n'
+        + pre_fn(tmp_path)
+        + '_vendor_invoke_scrub_names; echo "scrub_rc=$?" >&2\n'
+        'after=$(ls "$_VENDOR_INVOKE_TMPDIR" | wc -l)\n'
+        'echo "LEFT=$((after - before))" >&2\n'
+    )
+    r = _run_snippet(tmp_path, fake_bin, body)
+    assert "scrub_rc=1" in r.stderr, r.stderr
+    assert "LEFT=0" in r.stderr, r.stderr
