@@ -300,3 +300,36 @@ One commit, AI-Risk HIGH trailer block, no closing keywords.
 Unit-test round 8 added 16 mutant-killer tests (the 33-escape cap boundary, per-line counter
 resets, skip-glob specificity, all-trailing-CR). Test-only; no behaviour change to
 scripts/oversight/lib/vendor_invoke.sh.
+
+### r11 (2026-12-11) — human-proxy substitute review send-back (PR #2633, 13:07Z, head 00f7846d8)
+
+```
+Two required fixes, both verified by the human-proxy by sourcing vendor_invoke.sh at 00f7846d8:
+
+1. Reroute-target extraction is quadratic (CWE-407). `rr="${line##* -> }"` runs on any post-header
+   line starting with `model rerouted:`; the echoed prompt is untrusted and the parse runs after
+   with_timeout. 128,000 bytes after `model rerouted: a -> ` took 7.2 s (x4 per doubling).
+   Fix: extraction must be linear. A reroute line longer than a small fixed bound (512 bytes) is a
+   reroute with served model `<invalid>` and is NOT expanded; otherwise take the text after the
+   last ` -> ` (bounded line, so any expansion is cheap). Mismatch is still always set.
+   Test: a 1 MiB `model rerouted: a -> xxxx...` line after an on-pin header finishes within a
+   stated bound (same style as the r9 timing tests) and gives model_mismatch / <invalid>.
+
+2. Colour escapes can still produce a false pass.
+   (a) Colon-form SGR (`\e[38:2::255:0:0m`) is not matched by `\e\[[0-9;]*m`, so a coloured
+       `model:` label reads as unreported and is accepted. Fix: SGR parameter class `[0-9;:]*`.
+   (b) An escape inside the word `rerouted` after the header (`model rerout\e[31med\e[0m: a -> x`)
+       skips the `*rerouted*` pre-check. Fix at the source: launch codex with NO_COLOR=1 and with
+       FORCE_COLOR and CLICOLOR_FORCE removed from its environment (codex only; env -u / NAME=VAL
+       on the existing `env` invocation; agy unchanged). Update the residual note in the comment
+       block accordingly (the source no longer colours; the parser still fails closed on what it
+       can see).
+   Tests: each of the two inputs above gives model_mismatch [for (b), assert the launch env
+   instead if the parser alone cannot see it — the stub must record its env: NO_COLOR=1 present,
+   FORCE_COLOR/CLICOLOR_FORCE absent even when set in the caller's env]; a test asserting the
+   codex launch environment; agy launch env unchanged.
+Everything else identical: LC_ALL=C, CR strip, SGR cap 32 with fail-closed, header scoping,
+first-wins, anchored reroute match, charset check, `<invalid>` sentinel, no raw copy.
+Not in scope: NUL bytes (#2631 item 6), structured output channel (follow-up), L1/L2 (#2631).
+One commit, AI-Risk HIGH trailer block, no closing keywords.
+```
