@@ -509,7 +509,7 @@ All matching below is case-insensitive in step 3, unless listed under core.
   General `*_URL` is **no**: proxy and endpoint URLs (`HTTPS_PROXY`, vendor base URLs) are needed
   for the vendor to reach its API at all. **Operator obligation:** `HTTPS_PROXY`, `HTTP_PROXY`,
   `ALL_PROXY` and their lowercase forms are passed to the vendor unchanged. Operators must not
-  put credentials in them (`http://user:pass@proxy`). A credential there reaches the vendor.
+  put credentials in them (in the URL's user-info part). A credential there reaches the vendor.
   This is an accepted residual, documented here and not detected.
 - `NPM_CONFIG_*`: **narrow yes**. Scrub names that start with `NPM_CONFIG_` and contain `_AUTH`
   after that prefix (glob `NPM_CONFIG_*_AUTH*`, case-insensitive; e.g. `NPM_CONFIG__AUTH`,
