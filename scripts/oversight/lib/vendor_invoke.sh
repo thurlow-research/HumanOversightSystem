@@ -72,8 +72,9 @@
 # world-readable /proc/<pid>/cmdline, CWE-214.) The caller's shell is unchanged.
 #
 # NAMES come from the FULL inherited environment, via `env -0` piped through
-# `LC_ALL=C sed -z -e '/=/!Q 3' -e 's/=.*//'` into a file in this helper's temp
-# dir (#2564 S2, ADR-1683 D-9): the file holds NAMES ONLY, never a value byte, and
+# `LC_ALL=C sed -z -e '/=/!Q 3' -e 's/=.*/=/'` into a file in this helper's temp
+# dir (#2564 S2, ADR-1683 D-9): the file holds `NAME=` records, never a value byte
+# (the reader strips one trailing `=`; an empty name is refused), and
 # is parsed NUL by NUL, so entries bash passes to children but `compgen -e` omits
 # (e.g. `OTHER-TOKEN`) are classified too. LC_ALL=C is mandatory: under UTF-8 `.`
 # does not match an invalid byte and value bytes would survive. The policy lives
