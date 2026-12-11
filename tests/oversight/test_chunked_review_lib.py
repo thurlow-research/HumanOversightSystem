@@ -674,7 +674,9 @@ def test_codex_lane_records_unverified_and_passes_vendor_flags_through(tmp_path)
     assert [r["outcome"] for r in lane.records] == ["ok"] * 3
     assert {r["consumption_status"] for r in lane.records} == {"unverified"}  # never "verified"
     assert {r["vendor"] for r in lane.records} == {"codex"}
-    assert (lane.state / "argv").read_text().splitlines()[0] == "exec --sandbox read-only"
+    assert (lane.state / "argv").read_text().splitlines()[0] == (
+        "exec -m gpt-6.2-sol -c model_reasoning_effort=high --sandbox read-only"
+    )
 
 
 def test_codex_prose_is_unparseable(tmp_path):

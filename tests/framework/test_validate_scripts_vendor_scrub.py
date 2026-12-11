@@ -147,13 +147,25 @@ def test_validate_scripts_prompt_is_on_stdin_for_both_vendors(tmp_path):
         assert "SECRET-REVIEW-BODY" in (tmp_path / f"stdin.{vendor}").read_text()
     # agy keeps its lens flag; the old `-p <prompt>` form is gone.
     assert (tmp_path / "argv.agy").read_text().split() == ["--sandbox"]
-    assert (tmp_path / "argv.codex").read_text().split() == ["exec"]
+    assert (tmp_path / "argv.codex").read_text().split() == [
+        "exec",
+        "-m",
+        "gpt-6.2-sol",
+        "-c",
+        "model_reasoning_effort=high",
+    ]
 
 
 def test_validate_agents_codex_prompt_on_stdin_agy_instruction_on_stdin(tmp_path):
     _run_agents(tmp_path, "ok")
     assert "SECRET-REVIEW-BODY" in (tmp_path / "stdin.codex").read_text()
-    assert (tmp_path / "argv.codex").read_text().split() == ["exec"]
+    assert (tmp_path / "argv.codex").read_text().split() == [
+        "exec",
+        "-m",
+        "gpt-6.2-sol",
+        "-c",
+        "model_reasoning_effort=high",
+    ]
     agy_stdin = (tmp_path / "stdin.agy").read_text()
     assert agy_stdin.startswith("Read the file at ")
     agy_argv = (tmp_path / "argv.agy").read_text().split()

@@ -877,8 +877,16 @@ def _detail_token(detail: Any, vendor: str) -> str:
         return f"vendor-timeout:{vendor}"
     if detail == "prompt_not_consumed":
         return f"prompt-not-consumed:{vendor}"
-    if detail in ("binary_not_found", "not_executable", "exec_failed", "env_scrub_failed"):
+    if detail in (
+        "binary_not_found",
+        "not_executable",
+        "exec_failed",
+        "env_scrub_failed",
+        "model_config_invalid",
+    ):
         return f"vendor-unavailable:{vendor}"
+    # model_rejected / model_mismatch (#2616) deliberately fall through to vendor-error:
+    # HOLD_REASONS whitelists the hold tokens, so a new token would be treated as inconsistent.
     return f"vendor-error:{vendor}"
 
 

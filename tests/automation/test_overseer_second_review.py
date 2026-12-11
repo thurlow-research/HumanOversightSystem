@@ -2420,7 +2420,15 @@ def test_s1_authority_codex_gets_a_read_only_sandbox_and_worker_mode_does_not(sh
     proc = sh.run(sh.auth_cmd(tier="HIGH"))
     assert proc.returncode == 0, proc.stderr
     argv = (sh.tmp_path / "argv-codex").read_text()
-    assert argv.split() == ["exec", "--sandbox", "read-only"]
+    assert argv.split() == [
+        "exec",
+        "-m",
+        "gpt-6.2-sol",
+        "-c",
+        "model_reasoning_effort=high",
+        "--sandbox",
+        "read-only",
+    ]
 
     (sh.tmp_path / "argv-codex").unlink()
     control = sh.run(
@@ -2438,7 +2446,13 @@ def test_s1_authority_codex_gets_a_read_only_sandbox_and_worker_mode_does_not(sh
         ]
     )
     assert control.returncode == 0, control.stderr
-    assert (sh.tmp_path / "argv-codex").read_text().split() == ["exec"]
+    assert (sh.tmp_path / "argv-codex").read_text().split() == [
+        "exec",
+        "-m",
+        "gpt-6.2-sol",
+        "-c",
+        "model_reasoning_effort=high",
+    ]
 
 
 def test_t30e_a_known_vendor_set_with_no_base_holds_at_that_vendor_set(h):
@@ -2716,6 +2730,11 @@ def test_serialize_findings_budget_is_inclusive_at_both_levels(monkeypatch):
         ("not_executable", "vendor-unavailable:agy"),
         ("exec_failed", "vendor-unavailable:agy"),
         ("env_scrub_failed", "vendor-unavailable:agy"),
+        ("model_config_invalid", "vendor-unavailable:agy"),
+        # model_rejected / model_mismatch (#2616) map to vendor-error: HOLD_REASONS
+        # whitelists the hold tokens, so a new token would read as inconsistent.
+        ("model_rejected", "vendor-error:agy"),
+        ("model_mismatch", "vendor-error:agy"),
         ("something-else", "vendor-error:agy"),
         (None, "vendor-error:agy"),
     ],
