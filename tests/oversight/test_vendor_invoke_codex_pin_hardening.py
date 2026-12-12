@@ -10,6 +10,7 @@ Items covered (from the #2616 second-review follow-ups):
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -260,3 +261,26 @@ def test_stderr_redaction_still_redacts_each_credential_pattern(tmp_path):
     for secret in (ghp, SK, AKIA, bearer):
         assert secret not in out
     assert out.count("[REDACTED]") >= 5
+
+
+def test_failing_nul_check_fails_closed(tmp_path):
+    """wc failing on both stderr size counts (empty == empty) must not pass the NUL check.
+
+    wc call order in vendor_invoke: 1 prompt size, 2 stderr size, 3 NUL-stripped stderr
+    size (then stdout size); calls 2 and 3 fail here, everything else runs the real wc.
+    """
+    real_wc = shutil.which("wc")
+    assert real_wc
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    counter = tmp_path / "wc.count"
+    _write_exec(
+        fake_bin / "wc",
+        "#!/bin/bash\n"
+        f'n=$(( $(cat "{counter}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "{counter}"\n'
+        "(( n == 2 || n == 3 )) && exit 1\n"
+        f'exec {real_wc} "$@"\n',
+    )
+    r = _call(tmp_path, {"STUB_STDERR": GOOD_HDR})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stdout, _all_output(r)
+    assert "served=[<invalid>|<invalid>]" in r.stdout

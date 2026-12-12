@@ -840,11 +840,13 @@ _vendor_invoke_impl() {
 
     # #2631 item 6 (CWE-158): command substitution silently drops NUL bytes, which could
     # splice a key (`mo\0del: x`) or hide a value. Detect a NUL by byte counts (tr/wc), read
-    # the stderr with NULs removed (no "ignored null byte" warning), and fail closed below.
+    # the stderr with NULs removed (no "ignored null byte" warning), and fail closed below. The
+    # check itself fails closed too: unless both counts are numeric and equal (a failed wc or
+    # tr leaves them empty), a NUL is assumed.
     local stderr_nul=0 sz_all sz_nonul
     sz_all="$(wc -c < "$stderr_file" 2>/dev/null | tr -d '[:space:]')"
     sz_nonul="$(tr -d '\000' < "$stderr_file" 2>/dev/null | wc -c | tr -d '[:space:]')"
-    [[ "$sz_all" != "$sz_nonul" ]] && stderr_nul=1
+    [[ "$sz_all" =~ ^[0-9]+$ && "$sz_all" == "$sz_nonul" ]] || stderr_nul=1
     raw_stderr="$(tr -d '\000' < "$stderr_file" 2>/dev/null || true)"
     rm -f "$stderr_file"
     if [[ "$vendor" == "codex" ]]; then
