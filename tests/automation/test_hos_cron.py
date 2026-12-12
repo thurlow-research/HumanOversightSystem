@@ -2533,6 +2533,35 @@ class TestBranchCounts:
         assert rec["local"] == 3 and "reason" not in rec
         assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
 
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            " keep_age_m=unknown keep_mode=on keep_total=7 keep=grace:7",
+            " keep_age_m=3 keep_mode=on keep_total=unknown keep=grace:7",
+            " keep_age_m=3 keep_mode=on keep_total=7 keep=unknown",
+        ],
+    )
+    def test_h13_each_single_unknown_keep_field_makes_all_unknown(self, cron, stub, suffix):
+        _, rec = self._suffix_run(cron, suffix)
+        assert rec["local"] == 3 and "reason" not in rec
+        assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
+
+    def test_h9_dry_run_keep_mode_is_audited(self, cron, stub):
+        _, rec = self._suffix_run(cron, " keep_age_m=2 keep_mode=dry-run keep_total=1 keep=none")
+        assert rec["keep_mode"] == "dry-run" and rec["keep"] == "none" and rec["keep_age_m"] == 2
+
+    def test_h12_keep_list_of_exactly_1024_chars_is_audited(self, cron, stub):
+        long_list = ",".join(["grace:1"] * 126 + ["grace:1" + "0" * 9])
+        assert len(long_list) == 1024
+        _, rec = self._suffix_run(cron, f" keep_age_m=1 keep_mode=on keep_total=1 keep={long_list}")
+        assert rec["keep"] == long_list and rec["keep_mode"] == "on"
+
+    def test_h12_keep_list_of_1025_chars_is_not_audited(self, cron, stub):
+        long_list = ",".join(["grace:1"] * 126 + ["grace:1" + "0" * 10])
+        assert len(long_list) == 1025
+        _, rec = self._suffix_run(cron, f" keep_age_m=1 keep_mode=on keep_total=1 keep={long_list}")
+        assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
+
     @pytest.mark.parametrize("mode", ["rc1", "garbage"])
     def test_h14_failure_paths_carry_unknown_keep_fields(self, cron, stub, mode):
         cron.run(env_overrides={"HOS_TEST_BC_MODE": mode})
