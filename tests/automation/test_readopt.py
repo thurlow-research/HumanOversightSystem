@@ -5149,22 +5149,13 @@ def test_prune_closed_default_lookup_gets_resolved_slug(repo, monkeypatch):
 # tmp_path; none touches the real clone's git directory.
 
 
-@pytest.fixture(autouse=True)
-def _private_umask_for_keep_state_tests(request):
-    """The reader rejects a state file readable by group/others (CWE-345), so the tests in
-    this section, which write state files directly, must create them private."""
-    func = getattr(request.node, "function", None)
-    if (
-        func is None
-        or func.__code__.co_firstlineno < test_k1_dry_run_tally_exact_line.__code__.co_firstlineno
-    ):
-        yield
-        return
-    old = os.umask(0o077)
-    try:
-        yield
-    finally:
-        os.umask(old)
+def _put_state(path: Path, text: "str | bytes") -> Path:
+    """Hand-write a keep-state file the way the writer does: private (0600) whatever the
+    process umask, because the reader rejects a file readable by group or others (CWE-345)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    path.chmod(0o600)
+    return path
 
 
 KEEP_AT = 1_800_000_000
@@ -5238,7 +5229,7 @@ def test_k4_delete_failure_is_tallied(repo, tmp_path, monkeypatch):
 def test_k5_aborted_runs_leave_previous_state(repo, tmp_path):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_text(KEEP_OK)
+    _put_state(state, KEEP_OK)
     make_old_branch(repo, "worker-3-a")
 
     def down(which):
@@ -5432,14 +5423,16 @@ def test_r1_no_state_is_all_unknown_and_silent(repo, tmp_path, capsys):
 def test_r2_valid_state_is_rendered_canonically(repo, tmp_path, capsys):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_text(KEEP_OK)
+    _put_state(state, KEEP_OK)
     line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT + 7260)
     assert line.endswith(" keep_age_m=121 keep_mode=on keep_total=3 keep=grace:2,open-pr:1")
     assert err == ""
-    state.write_text(f"REAP-KEEP v=1 at={KEEP_AT} mode=dry-run total=3 reasons=open-pr:1,grace:2\n")
+    _put_state(
+        state, f"REAP-KEEP v=1 at={KEEP_AT} mode=dry-run total=3 reasons=open-pr:1,grace:2\n"
+    )
     line, _, _ = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
     assert line.endswith(" keep_age_m=0 keep_mode=dry-run keep_total=3 keep=grace:2,open-pr:1")
-    state.write_text(f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=0 reasons=none\n")
+    _put_state(state, f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=0 reasons=none\n")
     line, _, _ = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
     assert line.endswith(" keep_total=0 keep=none")
 
@@ -5484,7 +5477,7 @@ def test_r3_garbled_state_is_ignored_with_one_closed_token_line(
 ):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_bytes(content)
+    _put_state(state, content)
     line, out, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
     assert line.endswith(KEEP_UNKNOWN)
     assert err == f"readopt: keep-state ignored reason={token}\n"
@@ -5494,7 +5487,7 @@ def test_r3_garbled_state_is_ignored_with_one_closed_token_line(
 def test_r3_future_slack_boundary(repo, tmp_path, capsys):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_bytes(_keep_line(at=str(KEEP_AT + 200)))
+    _put_state(state, _keep_line(at=str(KEEP_AT + 200)))
     line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
     assert " keep_age_m=0 keep_mode=on keep_total=1 keep=grace:1" in line and err == ""
 
@@ -5503,7 +5496,7 @@ def test_r3_special_files_are_ignored(repo, tmp_path, capsys):
     state = _ks(tmp_path)
     state.parent.mkdir()
     target = tmp_path / "real-state"
-    target.write_text(KEEP_OK)
+    _put_state(target, KEEP_OK)
     state.symlink_to(target)
     line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
     assert line.endswith(KEEP_UNKNOWN) and err == "readopt: keep-state ignored reason=unreadable\n"
@@ -5520,7 +5513,7 @@ def test_r3_special_files_are_ignored(repo, tmp_path, capsys):
 def test_r4_warn_line_carries_the_keep_fields(repo, tmp_path, capsys):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_text(KEEP_OK)
+    _put_state(state, KEEP_OK)
     bc_branches(repo, "a")
     _, out, _ = _bck(repo, capsys, keep_state=state, now=KEEP_AT, threshold=0)
     assert out[1].startswith("WARN: branch count above threshold role=worker local=1 ")
@@ -5569,8 +5562,8 @@ def test_r6_real_cli_keep_fields_reach_the_shell_groups(repo):
     assert groups is not None and groups[8] == "unknown"
     state = readopt.keep_state_path(readopt.make_git(repo), repo)
     state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(
-        f"REAP-KEEP v=1 at={int(time.time())} mode=on total=3 reasons=grace:2,open-pr:1\n"
+    _put_state(
+        state, f"REAP-KEEP v=1 at={int(time.time())} mode=on total=3 reasons=grace:2,open-pr:1\n"
     )
     second = _run_cli(repo, "branch-counts", "--role", "overseer", "--local-only")
     line = [ln for ln in second.stdout.splitlines() if ln.startswith("BRANCH-COUNTS")][0]
@@ -5684,7 +5677,7 @@ def test_k17_successful_write_replaces_atomically_with_private_mode(tmp_path):
 def test_r8_read_error_on_state_is_ignored_as_unreadable(tmp_path, capsys, monkeypatch):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_text(KEEP_OK)
+    _put_state(state, KEEP_OK)
 
     def broken_read(fd, n):
         raise OSError("io error")
@@ -5702,10 +5695,10 @@ def test_r9_absent_state_is_none_and_silent(tmp_path, capsys):
 def test_r10_exactly_max_size_boundary_is_read_not_too_large(tmp_path, capsys):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_bytes(b"x" * 4096)
+    _put_state(state, b"x" * 4096)
     assert readopt._read_keep_state(state, KEEP_AT) is None
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=malformed\n"
-    state.write_bytes(b"x" * 4097)
+    _put_state(state, b"x" * 4097)
     assert readopt._read_keep_state(state, KEEP_AT) is None
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=too-large\n"
 
@@ -5713,7 +5706,7 @@ def test_r10_exactly_max_size_boundary_is_read_not_too_large(tmp_path, capsys):
 def test_r11_age_is_floored_minutes_and_clamped_at_zero(tmp_path):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_text(KEEP_OK)
+    _put_state(state, KEEP_OK)
     assert readopt._read_keep_state(state, KEEP_AT + 59)[0] == 0
     assert readopt._read_keep_state(state, KEEP_AT + 60)[0] == 1
     assert readopt._read_keep_state(state, KEEP_AT - 100)[0] == 0
@@ -5756,8 +5749,9 @@ def test_k20_equal_counts_are_ordered_by_reason_name_in_writer_and_reader(tmp_pa
     state = _ks(tmp_path)
     readopt._write_keep_state(state, KEEP_AT, "on", {"open-pr": 1, "grace": 1, "audit-content": 1})
     assert state.read_text().endswith("reasons=audit-content:1,grace:1,open-pr:1\n")
-    state.write_text(
-        f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=3 reasons=open-pr:1,grace:1,audit-content:1\n"
+    _put_state(
+        state,
+        f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=3 reasons=open-pr:1,grace:1,audit-content:1\n",
     )
     pairs = readopt._read_keep_state(state, KEEP_AT)[3]
     assert pairs == [("audit-content", 1), ("grace", 1), ("open-pr", 1)]
@@ -5766,10 +5760,10 @@ def test_k20_equal_counts_are_ordered_by_reason_name_in_writer_and_reader(tmp_pa
 def test_r13_future_slack_is_inclusive_at_exactly_300_seconds(tmp_path, capsys):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_bytes(_keep_line(at=str(KEEP_AT + 300)))
+    _put_state(state, _keep_line(at=str(KEEP_AT + 300)))
     assert readopt._read_keep_state(state, KEEP_AT) is not None
     assert capsys.readouterr().err == ""
-    state.write_bytes(_keep_line(at=str(KEEP_AT + 301)))
+    _put_state(state, _keep_line(at=str(KEEP_AT + 301)))
     assert readopt._read_keep_state(state, KEEP_AT) is None
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=future-stamp\n"
 
@@ -5777,7 +5771,7 @@ def test_r13_future_slack_is_inclusive_at_exactly_300_seconds(tmp_path, capsys):
 def test_r14_unterminated_state_is_malformed_even_if_truncation_would_match(tmp_path, capsys):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_bytes(f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=0 reasons=nonex".encode())
+    _put_state(state, f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=0 reasons=nonex".encode())
     assert readopt._read_keep_state(state, KEEP_AT) is None
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=malformed\n"
 
@@ -5785,7 +5779,7 @@ def test_r14_unterminated_state_is_malformed_even_if_truncation_would_match(tmp_
 def test_r15_oversize_state_is_too_large_even_when_reads_are_short(tmp_path, capsys, monkeypatch):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_bytes(b"x" * 4097)
+    _put_state(state, b"x" * 4097)
     real_read = os.read
     monkeypatch.setattr(readopt.os, "read", lambda fd, n: real_read(fd, min(n, 1024)))
     assert readopt._read_keep_state(state, KEEP_AT) is None
@@ -5795,7 +5789,7 @@ def test_r15_oversize_state_is_too_large_even_when_reads_are_short(tmp_path, cap
 def test_r16_branch_counts_defaults_now_to_the_wall_clock(repo, tmp_path, capsys):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_text(f"REAP-KEEP v=1 at={int(time.time())} mode=on total=1 reasons=grace:1\n")
+    _put_state(state, f"REAP-KEEP v=1 at={int(time.time())} mode=on total=1 reasons=grace:1\n")
     line, _, err = _bck(repo, capsys, keep_state=state)
     assert line.endswith("keep_mode=on keep_total=1 keep=grace:1") and err == ""
 
@@ -5840,6 +5834,22 @@ def test_k21_tally_excludes_checked_out_audit_branch_and_unsafe_protected_ref(
     assert state.read_text().endswith(" total=1 reasons=grace:1\n")
 
 
+def test_k21b_old_merged_branch_in_linked_worktree_is_kept_and_not_tallied(repo, tmp_path):
+    """A reapable-looking branch held by a linked worktree is never counted or tallied
+    (branch-counts excludes it), so keep_total stays equal to what branch-counts counts."""
+    state = _ks(tmp_path)
+    landed = _merged(repo, "worker-6-landed")
+    git(repo, "worktree", "add", "-q", str(tmp_path / "wt6"), "worker-6-landed")
+    other = _merged(repo, "worker-7-landed")
+    now = time.time()
+    rc = reap(repo, now=now, dry_run=True, do_remote=False, keep_state=state, prs=[landed, other])
+    assert rc == 0
+    assert (
+        state.read_text()
+        == f"REAP-KEEP v=1 at={int(now)} mode=dry-run total=1 reasons=would-reap:1\n"
+    )
+
+
 def test_k22_worktree_listing_failure_writes_no_state(repo, tmp_path, capsys):
     state = _ks(tmp_path)
     make_branch(repo, "worker-1-young")
@@ -5876,7 +5886,7 @@ def test_k24_failed_or_zero_byte_write_keeps_previous_state(
     """CWE-252: a short write that then stalls (0 bytes) must not replace the old file."""
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_text(KEEP_OK)
+    _put_state(state, KEEP_OK)
     real_write = os.write
     seen = []
 
@@ -5896,7 +5906,7 @@ def test_k24_failed_or_zero_byte_write_keeps_previous_state(
 def test_r17_group_or_world_readable_state_is_ignored_as_bad_mode(tmp_path, capsys):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_text(KEEP_OK)
+    _put_state(state, KEEP_OK)
     state.chmod(0o644)
     assert readopt._read_keep_state(state, KEEP_AT) is None
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-mode\n"
@@ -5904,11 +5914,38 @@ def test_r17_group_or_world_readable_state_is_ignored_as_bad_mode(tmp_path, caps
     assert readopt._read_keep_state(state, KEEP_AT) is not None
 
 
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o610, 0o601, 0o660, 0o606, 0o666, 0o644])
+def test_r17_each_group_or_other_permission_bit_alone_is_bad_mode(tmp_path, capsys, mode):
+    """Pins the exact 0o077 mask: a group-only (0o640) or other-only (0o604) bit rejects."""
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    state.chmod(mode)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-mode\n"
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o400, 0o700, 0o500])
+def test_r17_owner_only_modes_are_accepted(tmp_path, capsys, mode):
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    state.chmod(mode)
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+    assert capsys.readouterr().err == ""
+
+
 def test_r18_foreign_owner_state_is_ignored_as_bad_owner(tmp_path, capsys, monkeypatch):
     state = _ks(tmp_path)
     state.parent.mkdir()
-    state.write_text(KEEP_OK)
+    _put_state(state, KEEP_OK)
     assert readopt._read_keep_state(state, KEEP_AT) is not None
     monkeypatch.setattr(readopt.os, "geteuid", lambda uid=os.geteuid(): uid + 1)
     assert readopt._read_keep_state(state, KEEP_AT) is None
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-owner\n"
+
+
+def test_k25_state_helper_is_private_regardless_of_umask(tmp_path):
+    old = os.umask(0o000)
+    try:
+        state = _put_state(_ks(tmp_path), KEEP_OK)
+    finally:
+        os.umask(old)
+    assert state.stat().st_mode & 0o777 == 0o600
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
