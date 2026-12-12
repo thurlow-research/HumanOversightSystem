@@ -6253,6 +6253,42 @@ def test_s13_foreign_gid_directory_that_is_not_group_writable_is_accepted(tmp_pa
     assert capsys.readouterr().err == "" and state.is_file()
 
 
+def _foreign_gid_hos(tmp_path: Path, mode: int) -> Path:
+    foreign = [g for g in os.getgroups() if g != os.getegid()]
+    if not foreign:
+        pytest.skip("no supplementary group to chown to")
+    hos = tmp_path / "hos"
+    state = _put_state(hos / "keep-state" / "reap-keep.state", KEEP_OK)
+    _chown_group_or_skip(hos, foreign[0])
+    hos.chmod(mode)
+    return state
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o775])
+def test_s16_foreign_group_writable_hos_is_refused_both_ways(tmp_path, capsys, mode):
+    state = _foreign_gid_hos(tmp_path, mode)
+    before = state.read_bytes()
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    readopt._write_keep_state(state, KEEP_AT + 5, "dry-run", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert state.read_bytes() == before
+
+
+def test_s16b_foreign_group_writable_hos_reads_unknown_at_branch_counts(repo, tmp_path, capsys):
+    state = _foreign_gid_hos(tmp_path, 0o775)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN)
+    assert err == "readopt: keep-state ignored reason=bad-dir\n"
+
+
+def test_s16c_foreign_group_not_writable_hos_is_accepted(tmp_path, capsys):
+    state = _foreign_gid_hos(tmp_path, 0o755)
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+    readopt._write_keep_state(state, KEEP_AT + 5, "on", {"grace": 1})
+    assert capsys.readouterr().err == ""
+
+
 def test_s14_writer_never_reuses_an_existing_temp_name(tmp_path, capsys, monkeypatch):
     # O_EXCL: a pre-planted file at the temp name is not opened or written through.
     state = _ks(tmp_path)

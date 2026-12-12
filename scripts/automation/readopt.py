@@ -1853,8 +1853,9 @@ def _open_keep_dir(directory: Path, create: bool = False) -> int:
     """Open the ``keep-state/`` directory as a dirfd and refuse it unless it is safe; used by
     both the writer (``create=True``) and the reader. ``hos/`` (its parent) is opened first
     with ``O_NOFOLLOW`` and must be a directory owned by the running user and not
-    other-writable (a group-writable ``hos/`` is branch_ownership.sh's 0775 directory and
-    stays acceptable; CWE-61). ``keep-state`` is then created (writer only, 0700) and opened
+    other-writable, and not group-writable unless its group is the running user's effective
+    gid (branch_ownership.sh's 0775 directory stays acceptable; CWE-61, CWE-732).
+    ``keep-state`` is then created (writer only, 0700) and opened
     relative to that ``hos/`` fd with ``O_NOFOLLOW``; it must be a directory owned by the
     running user with no group or other permission bit (CWE-732). The ``hos/`` fd is closed
     once the ``keep-state`` fd is held. Raises OSError (FileNotFoundError when a directory
@@ -1862,7 +1863,12 @@ def _open_keep_dir(directory: Path, create: bool = False) -> int:
     hos_fd = os.open(directory.parent, _KEEP_DIR_FLAGS)
     try:
         st = os.fstat(hos_fd)
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o002:
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or st.st_mode & 0o002
+            or (st.st_mode & 0o020 and st.st_gid != os.getegid())
+        ):
             raise PermissionError("bad-dir")
         if create:
             try:
@@ -1892,9 +1898,12 @@ def _write_keep_state(path: Path, at: int, mode: str, tally: "dict[str, int]") -
     nothing written, never repaired) unless ``_open_keep_dir`` accepts them. Every later
     operation is relative to that directory fd (CWE-61).
 
-    Residual: a member of a shared group can rename the whole ``keep-state/`` entry inside a
-    group-writable ``hos/`` and later restore it, replaying an older tally; the replay
-    carries its own true ``at=`` stamp, so ``keep_age_m`` exposes it."""
+    Residual: members of the running user's OWN effective group, when that group is shared
+    (a user-private group, the usual Linux default, has no other members), can rename the
+    whole ``keep-state/`` entry inside a group-writable ``hos/`` and later restore it,
+    replaying an older tally; the replay carries its own true ``at=`` stamp, so
+    ``keep_age_m`` exposes it. Closing it fully needs a parent no group can write, which
+    would change branch_ownership.sh's ``hos/`` layout; tracked on #2647."""
     pairs = sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))
     reasons = ",".join(f"{k}:{v}" for k, v in pairs) or "none"
     line = f"REAP-KEEP v=1 at={at} mode={mode} total={sum(tally.values())} reasons={reasons}\n"

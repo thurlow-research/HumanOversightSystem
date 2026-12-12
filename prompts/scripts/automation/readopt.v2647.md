@@ -185,3 +185,58 @@ a 1-3 line body, and the trailer block as the last lines, contiguous:
 Include the modified prompts/scripts/automation/readopt.v2647.md in that commit. Report
 files, test result, deviations, and self-flag.
 ```
+
+## Round 3 prompt (after the first full-range second review, Codex CWE-732)
+
+The worker dispatched the `coder` subagent again with this brief (verbatim):
+
+```
+Round 3 of #2647 S1 on the already-checked-out branch
+worker-2647-keep-state-hardening-s1-261212205001-1176305 (head 31668faea). Same rules as
+before: no git stash/checkout/reset, no branch changes, no edits under .claude/agents/ or
+bootstrap/, no issues/comments/labels.
+
+The first full-range Codex second review raised a valid medium CWE-732 at
+scripts/automation/readopt.py ~1865 (_open_keep_dir): the round-2 hos/ check accepts a
+group-writable hos/ whose group is NOT the running user's effective gid. The pre-#2647 code
+refused that case (group-writable only when st_gid == os.getegid()). Members of a foreign
+group with write+search on a non-sticky hos/ can rename keep-state/ to suppress the tally or
+restore an older one.
+
+Fix:
+1. In _open_keep_dir, the hos/ check refuses (PermissionError "bad-dir") when hos/ is not a
+   directory, not owned by the euid, other-writable (0o002), OR group-writable (0o020) with
+   st_gid != os.getegid(). Keep everything else as is (O_NOFOLLOW, relative keep-state open,
+   strict 0o077 keep-state check).
+2. Update the _open_keep_dir and _write_keep_state docstrings: the residual is now limited to
+   members of the running user's OWN effective group when that group is shared (a
+   user-private group, the usual Linux default and the live layout, has no other members);
+   they can rename keep-state/ inside a group-writable hos/ and restore it later, replaying
+   an older tally whose true at= stamp keep_age_m still shows. Closing it fully needs a
+   parent no group can write, which would change branch_ownership.sh's hos/ layout; it stays
+   tracked on #2647.
+3. docs/CRON-SETUP.md §5b bad-dir wording: hos/ is refused when it is a symlink, not owned by
+   the running user, other-writable, or group-writable with a group other than the running
+   user's. Minimal edit.
+4. Tests (tests/automation/test_readopt.py), using the existing chown-or-skip helper for any
+   foreign-gid setup:
+   - group-writable (0o770/0o775) hos/ with a foreign gid is refused by the writer (one
+     bad-dir line, nothing written) and the reader (reason=bad-dir; keep fields unknown at
+     branch-counts level);
+   - a foreign-gid hos/ that is NOT group-writable (0o755) is still accepted;
+   - the existing own-gid 0o775 hos/ acceptance (s5c) still passes.
+   The first test must fail on 31668faea.
+
+Run `scripts/oversight/.venv/bin/python -m pytest tests/automation/test_readopt.py -q -p
+no:cacheprovider > .claudetmp/coder2647-r3.log 2>&1` (single command, then Read the log)
+until green, run black via the venv on the two .py files. Then make ONE new commit (do not
+amend) with subject
+  fix(#2647): refuse a foreign-group-writable hos/ again (S1 r3, Codex CWE-732)
+a 1-3 line body, and this trailer block as the last lines, contiguous, nothing after it:
+  Prompt-Artifact: prompts/scripts/automation/readopt.v2647.md
+  AI-Model: claude-opus-5-5
+  AI-Risk: HIGH
+  Supervised-by: ScottThurlow
+Include the modified prompts/scripts/automation/readopt.v2647.md in that commit. Report
+files, test result, deviations, and self-flag.
+```
