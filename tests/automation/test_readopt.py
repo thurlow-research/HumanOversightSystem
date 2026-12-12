@@ -6183,3 +6183,16 @@ def test_s16_counted_helper_accepts_a_detached_head(repo):
     git(repo, "checkout", "-q", "--detach")
     assert readopt._counted_local_branches(readopt.make_git(repo)) == ["worker-1-young"]
     assert readopt._local_branch_count(readopt.make_git(repo), repo)[0] == 1
+
+
+def test_s17_failed_exclusive_open_leaves_a_planted_temp_file_alone(tmp_path, capsys, monkeypatch):
+    state = _ks(tmp_path)
+    state.parent.mkdir(mode=0o700)
+    monkeypatch.setattr(readopt.secrets, "token_hex", lambda n: "f" * 16)
+    planted = state.parent / f".reap-keep.{'f' * 16}.tmp"
+    planted.write_text("not ours\n")
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    err = capsys.readouterr().err
+    assert planted.read_text() == "not ours\n"
+    assert err.startswith("readopt: keep-state not written:") and len(err.splitlines()) == 1
+    assert not state.exists()

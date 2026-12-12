@@ -1888,13 +1888,14 @@ def _write_keep_state(path: Path, at: int, mode: str, tally: "dict[str, int]") -
         except OSError:
             print("readopt: keep-state not written: bad-dir", file=sys.stderr)
             return
-        tmp = f".reap-keep.{secrets.token_hex(8)}.tmp"
+        name = f".reap-keep.{secrets.token_hex(8)}.tmp"
         fd = os.open(
-            tmp,
+            name,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
             0o600,
             dir_fd=dfd,
         )
+        tmp = name  # only a file this writer created is ever cleaned up
         try:
             pending = memoryview(line.encode("ascii"))
             while pending:
