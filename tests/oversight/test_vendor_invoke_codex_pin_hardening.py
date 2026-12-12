@@ -516,3 +516,44 @@ def test_unavailable_credential_list_fails_closed(tmp_path):
     r = _run(tmp_path, body_empty, {})
     assert "detail=model_config_invalid" in r.stdout, _all_output(r)
     assert SK not in _all_output(r)
+
+
+def test_failed_nul_stripped_read_fails_closed(tmp_path):
+    """CWE-252: tr succeeds on the count call but fails on the read call."""
+    real_tr = shutil.which("tr")
+    assert real_tr
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    counter = tmp_path / "tr.count"
+    _write_exec(
+        fake_bin / "tr",
+        "#!/bin/bash\n"
+        'if [[ "$*" == *"\\000"* ]]; then\n'
+        f'  n=$(( $(cat "{counter}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "{counter}"\n'
+        "  (( n == 2 )) && exit 1\n"
+        "fi\n"
+        f'exec {real_tr} "$@"\n',
+    )
+    r = _call(tmp_path, {"STUB_STDERR": GOOD_HDR})
+    assert counter.read_text().strip() == "2", "stub did not see both NUL-stripping calls"
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stdout, _all_output(r)
+    assert "served=[<invalid>|<invalid>]" in r.stdout
+
+
+def test_agy_arg_parse_classification_survives_snapshot_failure(tmp_path):
+    """agy takes no snapshot: a failing `tail -c +1` must not blank its diagnostic."""
+    real_tail = shutil.which("tail")
+    assert real_tail
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    _write_exec(
+        fake_bin / "tail",
+        f'#!/bin/bash\n[[ "$*" == "-c +1 "* ]] && exit 1\nexec {real_tail} "$@"\n',
+    )
+    body = _CALL.replace("vendor_invoke codex", "vendor_invoke agy")
+    r = _run(
+        tmp_path,
+        body,
+        {"STUB_STDERR": "flag needs an argument: -p\n", "STUB_RC": "2", "STUB_STDOUT": ""},
+    )
+    assert "rc=1 class=harness detail=arg_parse_failed" in r.stdout, _all_output(r)

@@ -865,19 +865,36 @@ _vendor_invoke_impl() {
     # snapshot no child holds (CWE-367); the NUL check (byte counts via wc/tr) and the
     # NUL-stripped read (no "ignored null byte" warning) use that snapshot only. Every step
     # fails closed: no snapshot, or counts that are not both numeric and equal (a failed wc
-    # or tr leaves them empty), means a NUL is assumed.
+    # or tr leaves them empty), means a NUL is assumed. Codex only; agy is unchanged.
     local stderr_nul=0 sz_all sz_nonul snap
-    snap="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX" 2>/dev/null)" || snap=""
-    if [[ -n "$snap" ]] && tail -c +1 "$stderr_file" > "$snap" 2>/dev/null; then
-        sz_all="$(wc -c < "$snap" 2>/dev/null | tr -d '[:space:]')"
-        sz_nonul="$(tr -d '\000' < "$snap" 2>/dev/null | wc -c | tr -d '[:space:]')"
-        [[ "$sz_all" =~ ^[0-9]+$ && "$sz_all" == "$sz_nonul" ]] || stderr_nul=1
-        raw_stderr="$(tr -d '\000' < "$snap" 2>/dev/null || true)"
+    if [[ "$vendor" == "codex" ]]; then
+        snap="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX" 2>/dev/null)" || snap=""
+        if [[ -n "$snap" ]] && tail -c +1 "$stderr_file" > "$snap" 2>/dev/null; then
+            sz_all="$(wc -c < "$snap" 2>/dev/null | tr -d '[:space:]')"
+            sz_nonul="$(tr -d '\000' < "$snap" 2>/dev/null | wc -c | tr -d '[:space:]')"
+            [[ "$sz_all" =~ ^[0-9]+$ && "$sz_all" == "$sz_nonul" ]] || stderr_nul=1
+            # The read is bound to what was counted (CWE-252): a sentinel `x` appended only
+            # when tr succeeded survives command substitution's trailing-newline strip, so a
+            # failed read has no sentinel and the byte length (C locale) must equal sz_nonul.
+            raw_stderr="$(LC_ALL=C tr -d '\000' < "$snap" 2>/dev/null && printf x)" || raw_stderr=""
+            if [[ "$raw_stderr" == *x ]]; then
+                raw_stderr="${raw_stderr%x}"
+                [[ "$(LC_ALL=C; echo "${#raw_stderr}")" == "$sz_nonul" ]] || stderr_nul=1
+            else
+                stderr_nul=1
+                raw_stderr=""
+            fi
+        else
+            stderr_nul=1
+            raw_stderr=""
+        fi
+        rm -f "$stderr_file" ${snap:+"$snap"}
     else
-        stderr_nul=1
-        raw_stderr=""
+        # agy is unchanged (#2631): its stderr file is read directly, no snapshot, and a
+        # failed read is tolerated as before.
+        raw_stderr="$(tr -d '\000' < "$stderr_file" 2>/dev/null || true)"
+        rm -f "$stderr_file"
     fi
-    rm -f "$stderr_file" ${snap:+"$snap"}
     if [[ "$vendor" == "codex" ]]; then
         if [[ "$stderr_nul" -eq 1 ]]; then
             VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr" codex-nul)"
