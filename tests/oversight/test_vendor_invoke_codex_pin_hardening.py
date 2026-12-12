@@ -440,6 +440,7 @@ echo "mismatch=$_VENDOR_INVOKE_SERVED_MISMATCH served=$VENDOR_INVOKE_SERVED_MODE
 def test_inherited_cred_patterns_variable_cannot_inject_into_sed(tmp_path):
     """CWE-78: the redaction list is source literals, never an inheritable variable."""
     marker = tmp_path / "pwned.marker"
+    # The OLD variable name is pre-set deliberately, as an attack input: it must be ignored.
     payload = f"^/touch {marker} #/e;s/^"
     r = _call(
         tmp_path,
@@ -497,3 +498,21 @@ def test_nul_forces_header_lines_invalid_in_the_tail(tmp_path, extra):
     assert "gpt-6.2-sol" not in _all_output(r)
     assert "model: <invalid>" in r.stdout
     assert "reasoning effort: <invalid>" in r.stdout
+
+
+def test_unavailable_credential_list_fails_closed(tmp_path):
+    """CWE-754: a pattern list that cannot be produced refuses the model and withholds the tail."""
+    body = (
+        "_vendor_invoke_cred_patterns() { return 1; }\n"
+        + _CALL
+        + f'echo "ps=$(_vendor_invoke_process_stderr "boom {SK}" codex)"\n'
+    )
+    r = _run(tmp_path, body, {})
+    assert "rc=1 class=harness detail=model_config_invalid" in r.stdout, _all_output(r)
+    assert "ps=[stderr withheld: redaction list unavailable]" in r.stdout
+    assert SK not in _all_output(r)
+
+    body_empty = body.replace("{ return 1; }", "{ :; }")
+    r = _run(tmp_path, body_empty, {})
+    assert "detail=model_config_invalid" in r.stdout, _all_output(r)
+    assert SK not in _all_output(r)

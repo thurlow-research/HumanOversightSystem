@@ -89,7 +89,7 @@
 # ("model:x" is the reported value "x"), so a mismatch fails closed (#2616 r6, human ruling).
 #
 # HARDENING (#2631 S1). (1) A credential-shaped model value (a substring matching one of
-# _VENDOR_INVOKE_CRED_PATTERNS — the SAME list the stderr tail is redacted with) is
+# _vendor_invoke_cred_patterns — the SAME list the stderr tail is redacted with) is
 # invalid: HOS_CODEX_MODEL is refused as `model_config_invalid` (the message never echoes
 # it) and a served model or reroute target becomes `<invalid>` (a mismatch). (2) The whole
 # codex pin path (vendor_invoke, _vendor_invoke_codex_config_valid,
@@ -347,10 +347,13 @@ _vendor_invoke_cred_patterns() {
 # substring (same unanchored semantics as the redaction). The caller owns case
 # sensitivity (the codex pin path runs with nocasematch cleared).
 _vendor_invoke_is_credential() {
-    local p
+    local p pats
+    # Fail closed (CWE-754): a list that cannot be produced means "credential-shaped".
+    pats="$(_vendor_invoke_cred_patterns)" || return 0
+    [[ -n "$pats" ]] || return 0
     while IFS= read -r p; do
         [[ "$1" =~ $p ]] && return 0
-    done < <(_vendor_invoke_cred_patterns)
+    done <<< "$pats"
     return 1
 }
 
@@ -408,13 +411,19 @@ _vendor_invoke_sanitize_header_lines() {
 # _vendor_invoke_process_stderr RAW_TEXT [codex|codex-nul] — D-5: last 10 lines -> (codex only:
 # malformed model / effort header values replaced by `<invalid>`, #2631 item 7) ->
 # collapse all whitespace runs to single spaces -> redact known secret patterns
-# (_VENDOR_INVOKE_CRED_PATTERNS) -> truncate to 500 bytes with a trailing ellipsis.
+# (_vendor_invoke_cred_patterns) -> truncate to 500 bytes with a trailing ellipsis.
 # Order matters: truncating before redacting can split a token into something the
 # patterns no longer match.
 _vendor_invoke_process_stderr() {
-    local raw="$1" tail p force=""
+    local raw="$1" tail p pats force=""
     local -a sed_args=()
     [[ -z "$raw" ]] && return 0
+    # Fail safe (CWE-754): with no redaction list, withhold the tail rather than emit it raw.
+    pats="$(_vendor_invoke_cred_patterns)" || pats=""
+    if [[ -z "$pats" ]]; then
+        printf '%s' "[stderr withheld: redaction list unavailable]"
+        return 0
+    fi
     tail="$(printf '%s' "$raw" | tail -n 10)"
     if [[ "${2:-}" == "codex" || "${2:-}" == "codex-nul" ]]; then
         [[ "$2" == "codex-nul" ]] && force=force
@@ -423,7 +432,7 @@ _vendor_invoke_process_stderr() {
     tail="$(printf '%s' "$tail" | tr -s '[:space:]' ' ')"
     while IFS= read -r p; do
         sed_args+=(-e "s/${p}/[REDACTED]/g")
-    done < <(_vendor_invoke_cred_patterns)
+    done <<< "$pats"
     tail="$(printf '%s' "$tail" | sed -E "${sed_args[@]}")"
     tail="${tail//$HOME/~}"
     if [[ ${#tail} -gt 500 ]]; then
@@ -569,7 +578,7 @@ _vendor_invoke_nocase_isolated() {
 # _vendor_invoke_codex_config_valid MODEL EFFORT — the #2616 charset/length check.
 # LC_ALL=C so ranges are ASCII and ${#x} counts bytes. Bash builtins only. Return 1:
 # the model is invalid (empty, >128 bytes, outside the charset, or credential-shaped per
-# _VENDOR_INVOKE_CRED_PATTERNS, #2631 item 2); 2: the effort is invalid. Case-sensitive
+# _vendor_invoke_cred_patterns, #2631 item 2); 2: the effort is invalid. Case-sensitive
 # whatever the caller's nocasematch is.
 _vendor_invoke_codex_config_valid() {
     _vendor_invoke_nocase_isolated _vendor_invoke_codex_config_valid_impl "$@"
