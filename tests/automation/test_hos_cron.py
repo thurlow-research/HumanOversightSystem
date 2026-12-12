@@ -2562,6 +2562,14 @@ class TestBranchCounts:
         _, rec = self._suffix_run(cron, f" keep_age_m=1 keep_mode=on keep_total=1 keep={long_list}")
         assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
 
+    def test_h13_a_21_reason_keep_list_including_worktree_released_is_audited(self, cron, stub):
+        # 21 is the full vocabulary (#2644); _BC_RE has no pair bound of its own, the
+        # reader's regex caps the state line at 21 pairs.
+        names = [f"reason-{c}" for c in "abcdefghijklmnopqrst"] + ["worktree-released"]
+        listing = ",".join(f"{n}:1" for n in names)
+        _, rec = self._suffix_run(cron, f" keep_age_m=1 keep_mode=on keep_total=21 keep={listing}")
+        assert rec["keep"] == listing and rec["keep_total"] == 21
+
     @pytest.mark.parametrize("mode", ["rc1", "garbage"])
     def test_h14_failure_paths_carry_unknown_keep_fields(self, cron, stub, mode):
         cron.run(env_overrides={"HOS_TEST_BC_MODE": mode})

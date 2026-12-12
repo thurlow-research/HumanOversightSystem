@@ -5152,7 +5152,8 @@ def test_prune_closed_default_lookup_gets_resolved_slug(repo, monkeypatch):
 def _put_state(path: Path, text: "str | bytes") -> Path:
     """Hand-write a keep-state file the way the writer does: private (0600) whatever the
     process umask, because the reader rejects a file readable by group or others (CWE-345)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
     path.write_bytes(text if isinstance(text, bytes) else text.encode())
     path.chmod(0o600)
     return path
@@ -5340,6 +5341,9 @@ def test_k10_every_keep_reason_literal_is_in_the_vocabulary():
         "remote-tip-not-local",
     }
     assert found, "no reason literal found: the scan is broken"
+    # #2644: a tally-only key, derived from a worktree/current-branch KEEP released before
+    # publication; classification never emits it.
+    assert "worktree-released" in readopt.KEEP_STATE_REASONS and "worktree-released" not in found
     assert found <= allowed, sorted(found - allowed)
 
 
@@ -5633,7 +5637,7 @@ def test_k14_remote_delete_after_local_reap_does_not_corrupt_the_tally(repo, tmp
 def test_k15_failed_replace_leaves_no_temp_and_reports_once(tmp_path, capsys, monkeypatch):
     state = _ks(tmp_path)
 
-    def broken_replace(src, dst):
+    def broken_replace(src, dst, **kwargs):
         raise OSError("replace refused")
 
     monkeypatch.setattr(readopt.os, "replace", broken_replace)
@@ -5646,10 +5650,10 @@ def test_k15_failed_replace_leaves_no_temp_and_reports_once(tmp_path, capsys, mo
 def test_k16_unlink_failure_during_cleanup_is_swallowed(tmp_path, capsys, monkeypatch):
     state = _ks(tmp_path)
 
-    def broken_replace(src, dst):
+    def broken_replace(src, dst, **kwargs):
         raise OSError("replace refused")
 
-    def broken_unlink(p):
+    def broken_unlink(p, **kwargs):
         raise OSError("unlink refused")
 
     monkeypatch.setattr(readopt.os, "replace", broken_replace)
@@ -5936,6 +5940,10 @@ def test_r18_foreign_owner_state_is_ignored_as_bad_owner(tmp_path, capsys, monke
     state.parent.mkdir()
     _put_state(state, KEEP_OK)
     assert readopt._read_keep_state(state, KEEP_AT) is not None
+    # Isolate the FILE owner check: the directory check would otherwise refuse first.
+    monkeypatch.setattr(
+        readopt, "_open_keep_dir", lambda d: os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    )
     monkeypatch.setattr(readopt.os, "geteuid", lambda uid=os.geteuid(): uid + 1)
     assert readopt._read_keep_state(state, KEEP_AT) is None
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-owner\n"
@@ -5949,3 +5957,177 @@ def test_k25_state_helper_is_private_regardless_of_umask(tmp_path):
         os.umask(old)
     assert state.stat().st_mode & 0o777 == 0o600
     assert readopt._read_keep_state(state, KEEP_AT) is not None
+
+
+# =============================================================================
+# #2644 (#2629 S2 re-entry): CWE-61 symlinked state directory, CWE-362 one final snapshot
+# =============================================================================
+
+
+def _link_dir(tmp_path: Path) -> "tuple[Path, Path]":
+    """(state path under a symlinked ``hos`` dir, the real target directory)."""
+    target = tmp_path / "target"
+    target.mkdir(mode=0o700)
+    link = tmp_path / "hos"
+    link.symlink_to(target, target_is_directory=True)
+    return link / "reap-keep.state", target
+
+
+def test_s1_writer_refuses_a_symlinked_state_directory(repo, tmp_path, capsys):
+    make_branch(repo, "worker-1-young")
+    kw = dict(now=time.time(), dry_run=True, do_remote=False)
+    assert reap(repo, **kw) == 0
+    plain = capsys.readouterr()
+    state, target = _link_dir(tmp_path)
+    assert reap(repo, keep_state=state, **kw) == 0
+    out, err = capsys.readouterr()
+    assert out == plain.out
+    assert list(target.iterdir()) == []
+    assert err == "readopt: keep-state not written: bad-dir\n"
+
+
+def test_s2_reader_refuses_a_symlinked_state_directory(repo, tmp_path, capsys):
+    state, target = _link_dir(tmp_path)
+    _put_state(target / "reap-keep.state", KEEP_OK)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN)
+    assert err == "readopt: keep-state ignored reason=bad-dir\n"
+
+
+def test_s3_reader_treats_an_absent_directory_as_silent(repo, tmp_path, capsys):
+    line, _, err = _bck(repo, capsys, keep_state=tmp_path / "nope" / "reap-keep.state")
+    assert line.endswith(KEEP_UNKNOWN) and err == ""
+
+
+def test_s4_other_writable_directory_is_refused_both_ways(tmp_path, capsys):
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    state.parent.chmod(0o702)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    state.unlink()
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert not state.exists()
+
+
+def test_s5_group_writable_directory_with_own_gid_is_accepted(tmp_path, capsys):
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    state.parent.chmod(0o770)
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == "" and state.is_file()
+
+
+def test_s6_group_writable_directory_with_foreign_gid_is_refused(tmp_path, capsys):
+    foreign = [g for g in os.getgroups() if g != os.getegid()]
+    if not foreign:
+        pytest.skip("no supplementary group to chown to")
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    os.chown(state.parent, -1, foreign[0])
+    state.parent.chmod(0o770)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+
+
+def test_s7_foreign_owner_directory_is_refused(tmp_path, capsys, monkeypatch):
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    monkeypatch.setattr(readopt.os, "geteuid", lambda uid=os.geteuid(): uid + 1)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+
+
+def _release_hook(git_runner, hook):
+    """Wrap a git runner so ``hook`` runs once, just before the tally's final branch
+    listing (the only call with exactly this argument list)."""
+    done = []
+
+    def run(args, **kw):
+        if list(args) == ["for-each-ref", "--format=%(refname)", "refs/heads/"] and not done:
+            done.append(1)
+            hook()
+        return git_runner(args, **kw)
+
+    return run
+
+
+def test_s8_worktree_released_before_publication_is_counted(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    landed = _merged(repo, "worker-6-landed")
+    wt = tmp_path / "wt6"
+    git(repo, "worktree", "add", "-q", str(wt), "worker-6-landed")
+    runner = _release_hook(
+        readopt.make_git(repo), lambda: git(repo, "worktree", "remove", "--force", str(wt))
+    )
+    rc = reap(
+        repo, now=time.time(), dry_run=True, do_remote=False, keep_state=state, prs=[landed],
+        git=runner,
+    )  # fmt: skip
+    assert rc == 0
+    assert state.read_text().endswith(" total=1 reasons=worktree-released:1\n")
+    capsys.readouterr()
+    line, _, _ = _bck(repo, capsys, keep_state=state)
+    assert _local_of(line) == 1 and _keep_total_of(line) == _local_of(line)
+
+
+def test_s9_branch_created_after_classification_counts_as_other(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    make_branch(repo, "worker-1-young")
+    runner = _release_hook(readopt.make_git(repo), lambda: git(repo, "branch", "late", "main"))
+    rc = reap(
+        repo, now=time.time(), dry_run=True, do_remote=False, keep_state=state, git=runner
+    )  # fmt: skip
+    assert rc == 0
+    assert state.read_text().endswith(" total=2 reasons=grace:1,other:1\n")
+    capsys.readouterr()
+    line, _, _ = _bck(repo, capsys, keep_state=state)
+    assert _keep_total_of(line) == _local_of(line) == 2
+
+
+def test_s10_kept_branch_deleted_before_publication_is_not_counted(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    make_branch(repo, "worker-1-young")
+    make_branch(repo, "worker-2-young")
+    runner = _release_hook(
+        readopt.make_git(repo), lambda: git(repo, "branch", "-D", "worker-2-young")
+    )
+    rc = reap(
+        repo, now=time.time(), dry_run=True, do_remote=False, keep_state=state, git=runner
+    )  # fmt: skip
+    assert rc == 0
+    assert state.read_text().endswith(" total=1 reasons=grace:1\n")
+    capsys.readouterr()
+    line, _, _ = _bck(repo, capsys, keep_state=state)
+    assert _keep_total_of(line) == _local_of(line) == 1
+
+
+def test_s11_counted_helper_raises_on_symbolic_ref_failure(repo):
+    real = readopt.make_git(repo)
+
+    def bad(args, **kw):
+        if list(args[:1]) == ["symbolic-ref"]:
+            return 128, ""
+        return real(args, **kw)
+
+    with pytest.raises(readopt.GitError):
+        readopt._counted_local_branches(bad)
+    assert readopt._local_branch_count(bad, repo) == (None, None)
+
+
+def _pairs(n: int) -> str:
+    names = sorted(readopt.KEEP_STATE_REASONS)[:n]
+    return ",".join(f"{r}:1" for r in names)
+
+
+def test_s12_vocabulary_is_21_and_the_reader_bound_is_21_pairs(tmp_path, capsys):
+    assert (
+        len(readopt.KEEP_STATE_REASONS) == 21 and "worktree-released" in readopt.KEEP_STATE_REASONS
+    )
+    state = _ks(tmp_path)
+    text = f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=21 reasons={_pairs(21)}\n"
+    assert readopt._read_keep_state(_put_state(state, text), KEEP_AT) is not None
+    assert capsys.readouterr().err == ""
+    text22 = f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=22 reasons={_pairs(21)},grace:1\n"
+    assert readopt._read_keep_state(_put_state(state, text22), KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=malformed\n"
