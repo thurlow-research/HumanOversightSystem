@@ -1115,3 +1115,25 @@ class TestStartedSignalSnapshot2642:
         # an undecodable enumeration is the all-unstarted None.
         expected = {5: swc._STAGE_BRANCH} if failing == "log" else None
         assert _stages(repo, [5]) == expected
+
+
+class TestGitExitCodeContract2642:
+    """#2642 S1: the exit-code allowlist is honoured by `_git_rc` and `_git`."""
+
+    def test_git_exit_one_is_a_failure_by_default(self, repo):
+        with pytest.raises(swc._GitFailure):
+            swc._git(str(repo.root), "rev-parse", "--verify", "--quiet", "refs/heads/nope")
+        with pytest.raises(swc._GitFailure):
+            swc._git_rc(str(repo.root), "rev-parse", "--verify", "--quiet", "refs/heads/nope")
+
+    def test_git_passes_ok_codes_through_to_git_rc(self, repo):
+        args = ("rev-parse", "--verify", "--quiet", "refs/heads/nope")
+        assert swc._git(str(repo.root), *args, ok_codes=(0, 1)) == ""
+        assert swc._git_rc(str(repo.root), *args, ok_codes=(0, 1)) == (1, "")
+
+    def test_reflog_time_rejects_an_unterminated_selector(self, monkeypatch):
+        oid = "a" * 40
+        monkeypatch.setattr(swc, "_git", lambda *a, **k: f"{oid} refs/heads/x@{{12\n")
+        assert swc._reflog_time("/unused", "refs/heads/x", oid) is None
+        monkeypatch.setattr(swc, "_git", lambda *a, **k: f"{oid} refs/heads/x@{{12}}\n")
+        assert swc._reflog_time("/unused", "refs/heads/x", oid) == 12
