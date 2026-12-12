@@ -6131,3 +6131,55 @@ def test_s12_vocabulary_is_21_and_the_reader_bound_is_21_pairs(tmp_path, capsys)
     text22 = f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=22 reasons={_pairs(21)},grace:1\n"
     assert readopt._read_keep_state(_put_state(state, text22), KEEP_AT) is None
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=malformed\n"
+
+
+# --- #2629 S2 unit-test round 3: mutants that survived the first round-3 suite --------------
+
+
+def test_s13_foreign_gid_directory_that_is_not_group_writable_is_accepted(tmp_path, capsys):
+    # The gid test only applies to a group-writable directory (0o020); a foreign group on a
+    # 0o700/0o750 directory grants nothing and must not turn the tally permanently unknown.
+    foreign = [g for g in os.getgroups() if g != os.getegid()]
+    if not foreign:
+        pytest.skip("no supplementary group to chown to")
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    os.chown(state.parent, -1, foreign[0])
+    state.parent.chmod(0o750)
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == "" and state.is_file()
+
+
+def test_s14_writer_never_reuses_an_existing_temp_name(tmp_path, capsys, monkeypatch):
+    # O_EXCL: a pre-planted file at the temp name is not opened or written through.
+    state = _ks(tmp_path)
+    state.parent.mkdir(mode=0o700)
+    monkeypatch.setattr(readopt.secrets, "token_hex", lambda n=8: "0" * 16)
+    planted = state.parent / ".reap-keep.0000000000000000.tmp"
+    planted.write_text("planted\n" + "x" * 400)
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    err = capsys.readouterr().err
+    assert err.startswith("readopt: keep-state not written: ") and "bad-dir" not in err
+    assert not state.exists()
+
+
+def test_s15_current_branch_released_before_publication_is_counted(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    make_branch(repo, "worker-6-current")
+    git(repo, "checkout", "-q", "worker-6-current")
+    runner = _release_hook(readopt.make_git(repo), lambda: git(repo, "checkout", "-q", "main"))
+    rc = reap(
+        repo, now=time.time(), dry_run=True, do_remote=False, keep_state=state, git=runner
+    )  # fmt: skip
+    assert rc == 0
+    assert state.read_text().endswith(" total=1 reasons=worktree-released:1\n")
+    capsys.readouterr()
+    line, _, _ = _bck(repo, capsys, keep_state=state)
+    assert _local_of(line) == 1 and _keep_total_of(line) == _local_of(line)
+
+
+def test_s16_counted_helper_accepts_a_detached_head(repo):
+    make_branch(repo, "worker-1-young")
+    git(repo, "checkout", "-q", "--detach")
+    assert readopt._counted_local_branches(readopt.make_git(repo)) == ["worker-1-young"]
+    assert readopt._local_branch_count(readopt.make_git(repo), repo)[0] == 1
