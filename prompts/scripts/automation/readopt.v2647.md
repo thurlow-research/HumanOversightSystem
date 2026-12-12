@@ -131,3 +131,57 @@ prompts/scripts/automation/readopt.v2647.md in the commit. Report: files changed
 counts, every place you deviated from this brief and why, and your self-flag
 (RISK/CONFIDENCE/BLAST RADIUS per AGENTS.md).
 ```
+
+## Round 2 prompt (after code-review round 1, advisories 1 and 2)
+
+The worker dispatched the `coder` subagent again with this brief (verbatim):
+
+```
+Round 2 of #2647 S1 on the already-checked-out branch
+worker-2647-keep-state-hardening-s1-261212205001-1176305 (head 5bab0b2f7). Same rules as
+round 1: no git stash/checkout/reset, no branch changes, no edits under .claude/agents/ or
+bootstrap/, no issues/comments/labels.
+
+Code review round 1 APPROVED with two advisories to fix now:
+
+A. REGRESSION (CWE-61, re-opens part of #2644): the old _open_keep_dir opened `hos/` itself
+   with O_NOFOLLOW and refused a symlinked `hos/`. Now only `keep-state/` is opened with
+   O_NOFOLLOW, so a symlinked `hos/` is followed by path resolution. Fix in
+   scripts/automation/readopt.py so that BOTH writer and reader:
+   1. open `hos/` (path.parent.parent) with O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC and
+      refuse (bad-dir) unless it is a directory owned by the euid and NOT other-writable
+      (group-writable `hos/` stays acceptable: it is branch_ownership.sh's 0775 directory);
+      the writer creates `hos/` 0o700 first only when absent, as today;
+   2. create (writer only, os.mkdir(name, 0o700, dir_fd=hos_fd); FileExistsError ->
+      continue) and open `keep-state` RELATIVE to that hos dirfd (os.open(name, flags,
+      dir_fd=hos_fd)) with O_NOFOLLOW, applying the strict check (euid owner,
+      mode & 0o077 == 0);
+   3. close the hos dirfd once the keep-state dirfd is obtained; every later operation stays
+      relative to the keep-state dirfd as today.
+   An absent `hos/` or `keep-state/` on the reader side stays silent (returns None) as today.
+   Keep the docstrings and docs/CRON-SETUP.md accurate: the bad-dir conditions now name
+   both `hos/` (symlink, not owned by the user, other-writable) and `keep-state/` (symlink,
+   not owned by the user, any group or other bit).
+B. Tests (tests/automation/test_readopt.py), each must fail on head 5bab0b2f7:
+   - symlinked `hos/` (pointing at a 0o700 dir the user owns that contains a valid
+     keep-state/reap-keep.state) is refused by the writer (one bad-dir line, nothing
+     written through the link) and the reader (reason=bad-dir, keep fields unknown);
+   - other-writable `hos/` refused both ways;
+   - neither `hos/` nor `keep-state/` exists: the writer creates both 0o700 and writes the
+     state (kills a "drop the hos mkdir" mutant);
+   - reader refusal of a 0o770 own-gid keep-state dir asserted at the branch-counts level
+     (all four keep fields unknown and the bad-dir stderr line).
+
+Run `scripts/oversight/.venv/bin/python -m pytest tests/automation/test_readopt.py -q -p
+no:cacheprovider > .claudetmp/coder2647-r2.log 2>&1` (single command, then Read the log)
+until green, run black via the venv on the two .py files. Then make ONE new commit (do not
+amend) with subject
+  fix(#2647): refuse a symlinked hos/ again and open keep-state relative to it (S1 r2)
+a 1-3 line body, and the trailer block as the last lines, contiguous:
+  Prompt-Artifact: prompts/scripts/automation/readopt.v2647.md
+  AI-Model: claude-opus-5-5
+  AI-Risk: HIGH
+  Supervised-by: ScottThurlow
+Include the modified prompts/scripts/automation/readopt.v2647.md in that commit. Report
+files, test result, deviations, and self-flag.
+```

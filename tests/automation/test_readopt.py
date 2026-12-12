@@ -6080,6 +6080,64 @@ def test_s7_foreign_owner_directory_is_refused(tmp_path, capsys, monkeypatch):
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
 
 
+def _linked_hos(tmp_path: Path) -> "tuple[Path, Path]":
+    """(state path under a symlinked ``hos/``, the real target ``hos`` it points at). The
+    target holds a valid keep-state/reap-keep.state, so a followed link would be trusted."""
+    target = tmp_path / "real-hos"
+    target.mkdir(mode=0o700)
+    _put_state(target / "keep-state" / "reap-keep.state", KEEP_OK)
+    link = tmp_path / "hos"
+    link.symlink_to(target, target_is_directory=True)
+    return link / "keep-state" / "reap-keep.state", target
+
+
+def test_s8_symlinked_hos_is_refused_both_ways(tmp_path, capsys):
+    state, target = _linked_hos(tmp_path)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    before = (target / "keep-state" / "reap-keep.state").read_bytes()
+    readopt._write_keep_state(state, KEEP_AT + 5, "dry-run", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert (target / "keep-state" / "reap-keep.state").read_bytes() == before
+    assert sorted(p.name for p in (target / "keep-state").iterdir()) == ["reap-keep.state"]
+
+
+def test_s8b_symlinked_hos_reads_unknown_at_branch_counts(repo, tmp_path, capsys):
+    state, _ = _linked_hos(tmp_path)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN)
+    assert err == "readopt: keep-state ignored reason=bad-dir\n"
+
+
+def test_s9_other_writable_hos_is_refused_both_ways(tmp_path, capsys):
+    hos = tmp_path / "hos"
+    state = _put_state(hos / "keep-state" / "reap-keep.state", KEEP_OK)
+    hos.chmod(0o707)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    state.unlink()
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert not state.exists()
+
+
+def test_s10_writer_creates_both_directories_owner_only(tmp_path, capsys):
+    state = tmp_path / "hos" / "keep-state" / "reap-keep.state"
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == ""
+    assert (state.parent.parent.stat().st_mode & 0o777) == 0o700
+    assert (state.parent.stat().st_mode & 0o777) == 0o700
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+
+
+def test_s11_group_writable_keep_dir_reads_unknown_at_branch_counts(repo, tmp_path, capsys):
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    state.parent.chmod(0o770)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN)
+    assert err == "readopt: keep-state ignored reason=bad-dir\n"
+
+
 _FOR_EACH_REF = ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"]
 
 

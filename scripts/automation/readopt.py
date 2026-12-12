@@ -1849,12 +1849,29 @@ def _keep_tally(
 _KEEP_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
-def _open_keep_dir(directory: Path) -> int:
-    """Open the state directory as a dirfd without following a symlink (CWE-61) and refuse it
-    unless it is a directory owned by the running user with no group or other permission
-    bit (CWE-732). Used by both the writer and the reader. Raises OSError when it cannot
-    be opened or is refused; the caller closes the fd."""
-    fd = os.open(directory, _KEEP_DIR_FLAGS)
+def _open_keep_dir(directory: Path, create: bool = False) -> int:
+    """Open the ``keep-state/`` directory as a dirfd and refuse it unless it is safe; used by
+    both the writer (``create=True``) and the reader. ``hos/`` (its parent) is opened first
+    with ``O_NOFOLLOW`` and must be a directory owned by the running user and not
+    other-writable (a group-writable ``hos/`` is branch_ownership.sh's 0775 directory and
+    stays acceptable; CWE-61). ``keep-state`` is then created (writer only, 0700) and opened
+    relative to that ``hos/`` fd with ``O_NOFOLLOW``; it must be a directory owned by the
+    running user with no group or other permission bit (CWE-732). The ``hos/`` fd is closed
+    once the ``keep-state`` fd is held. Raises OSError (FileNotFoundError when a directory
+    is absent and not created) when refused; the caller closes the returned fd."""
+    hos_fd = os.open(directory.parent, _KEEP_DIR_FLAGS)
+    try:
+        st = os.fstat(hos_fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o002:
+            raise PermissionError("bad-dir")
+        if create:
+            try:
+                os.mkdir(directory.name, 0o700, dir_fd=hos_fd)
+            except FileExistsError:
+                pass
+        fd = os.open(directory.name, _KEEP_DIR_FLAGS, dir_fd=hos_fd)
+    finally:
+        os.close(hos_fd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
@@ -1870,9 +1887,9 @@ def _write_keep_state(path: Path, at: int, mode: str, tally: "dict[str, int]") -
     zero-byte write (CWE-252), prints one stderr line and returns without replacing the
     previous file; the exit code and stdout of the caller never change. The ``hos/``
     directory (when absent; an existing one is never chmod-ed, it belongs to
-    ``branch_ownership.sh``) and the ``keep-state/`` directory are made 0700; an existing
-    ``keep-state/`` is opened without following symlinks and refused (one ``bad-dir`` line,
-    nothing written, never repaired) unless ``_open_keep_dir`` accepts it. Every later
+    ``branch_ownership.sh``) and the ``keep-state/`` directory are made 0700; ``hos/`` and
+    ``keep-state/`` are opened without following symlinks and refused (one ``bad-dir`` line,
+    nothing written, never repaired) unless ``_open_keep_dir`` accepts them. Every later
     operation is relative to that directory fd (CWE-61).
 
     Residual: a member of a shared group can rename the whole ``keep-state/`` entry inside a
@@ -1884,13 +1901,12 @@ def _write_keep_state(path: Path, at: int, mode: str, tally: "dict[str, int]") -
     dfd: Optional[int] = None
     tmp: Optional[str] = None
     try:
-        for directory in (path.parent.parent, path.parent):
-            try:
-                os.mkdir(directory, 0o700)
-            except FileExistsError:
-                pass
         try:
-            dfd = _open_keep_dir(path.parent)
+            os.mkdir(path.parent.parent, 0o700)
+        except FileExistsError:
+            pass
+        try:
+            dfd = _open_keep_dir(path.parent, create=True)
         except OSError:
             print("readopt: keep-state not written: bad-dir", file=sys.stderr)
             return
@@ -1930,7 +1946,7 @@ def _read_keep_state(
     path: Path, now: float
 ) -> "Optional[tuple[int, str, int, list[tuple[str, int]]]]":
     """(age_minutes, mode, total, [(reason, count)...]) from a valid state file, else None.
-    The directory is opened without following symlinks and checked like the writer's
+    The directories are opened without following symlinks and checked like the writer's
     (``_open_keep_dir``); an absent directory or file is silent, any other rejection prints
     one stderr line carrying a closed token, never the file's content (CWE-117)."""
 
