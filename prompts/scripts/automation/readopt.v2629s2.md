@@ -78,5 +78,26 @@ defers head choice to the re-adoption protocol (including an escalation's `--kee
 the `docs/CRON-SETUP.md` dry-run text notes `would-reap` is a pre-recheck, pre-cap
 candidate count. Each fix needed a discriminating test.
 
+**Round 3 (2026-12-12, re-entry after the overseer bounce of PR #2645):** the bounce named
+the two Codex mediums that slice 2 had deferred to #2644. The worker folded #2644 into the
+slice and dispatched `coder` with this brief (summary; the full brief is kept with the
+step's working state):
+(1) CWE-61: one helper opens the state directory as a dirfd with
+`O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` and refuses it unless it is a directory owned by the
+effective uid, not other-writable, and, if group-writable, owned by the effective gid. The
+writer creates it 0700 when absent and does every create, write, replace and unlink relative
+to that dirfd. The reader opens the file relative to it. A refused directory gives the closed
+token `bad-dir`. The issue suggested rejecting any group-writable directory; the brief
+deliberately does not, because `branch_ownership.sh` creates `hos/` under the process umask
+(0775 on the live clone, umask 0002, user-private group) and the strict check would make the
+tally permanently `unknown`.
+(2) CWE-362: tally membership comes from one final snapshot. The set of names
+`_local_branch_count` counts is extracted into one shared helper that `record_keep_state` also
+uses. A counted branch kept for `worktree` or `current-branch` but no longer checked out is
+tallied under the new reason `worktree-released`. A counted name with no decision is tallied
+as `other`. The reader and `bin/hos-cron` pair bounds are widened for the 21-key vocabulary.
+There is no change to any reap decision, printed line, deletion order or budget. Each fix
+needs a discriminating test.
+
 At capture time there was no refinement iteration. Redaction: the brief's absolute clone path is shown as `<Worker clone
 root>` (portability gate); the coder received the literal path.
