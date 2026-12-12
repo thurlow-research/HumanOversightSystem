@@ -19,10 +19,12 @@ reap-orphans   #2286: delete orphaned local branches (recorded or not) and
                remote ``worker-*`` heads (``--remote-scope all``: every remote
                head, #2288) by PR, issue and content state, after
                a grace period. Never touches open-PR heads or unlanded work on
-               open issues.
+               open issues. Records its local outcome tally in
+               ``<git-common-dir>/hos/reap-keep.state`` (#2629).
 branch-counts  #2288: read-only. Print one ``BRANCH-COUNTS`` line with the local
-               branch count, its recorded sub-count and the remote stray-head count.
-               Never deletes anything.
+               branch count, its recorded sub-count and the remote stray-head count,
+               and the KEEP-reason breakdown of the last completed reap-orphans run
+               in this clone (#2629). Never deletes anything.
 
 Usage
 -----
@@ -37,7 +39,7 @@ Usage
   python3 -m scripts.automation.readopt reap-orphans --list-archives [--archive-age-days 90]
   python3 -m scripts.automation.readopt delete-head --pr <N>
   python3 -m scripts.automation.readopt branch-counts --role worker|overseer|human \\
-      [--threshold 5] [--local-only]
+      [--threshold 40] [--local-only]
 
 Exit codes
 ----------
@@ -103,6 +105,8 @@ import base64
 import os
 import random
 import re
+import secrets
+import stat
 import subprocess
 import sys
 import time
@@ -1279,6 +1283,7 @@ def reap_orphans(
     base: str = "origin/main",
     remote_scope: str = "worker",
     issue_closed: bool = True,
+    keep_state: Optional[Path] = None,
 ) -> int:
     """#2286: delete orphaned local branches and remote ``worker-*`` heads
     (``remote_scope="all"``: every remote head, #2288) by PR, issue and content
@@ -1329,7 +1334,11 @@ def reap_orphans(
     run would delete nothing) and previews as usual.
 
     SUMMARY ends with ``shallow=<0|1|->`` and ``abort_reason=<none|shallow-clone|git-error|
-    listing-failed>`` (#2405); ``shallow=-`` means the run aborted before the shallow check."""
+    listing-failed>`` (#2405); ``shallow=-`` means the run aborted before the shallow check.
+
+    ``keep_state`` (#2629): when set and the local phase ran, a successful completion (never an
+    abort) writes the local outcome tally to that file after the SUMMARY line, for
+    ``branch_counts``. The write never raises and never changes the exit code or stdout."""
     if remote_scope not in ("worker", "all"):
         raise ValueError(f"remote_scope must be 'worker' or 'all', got {remote_scope!r}")
     git = git or make_git(repo)
@@ -1347,6 +1356,7 @@ def reap_orphans(
     }
     remote_skipped = 0  # 1 when the remote phase could not run (WARN printed)
     recheck = "skipped" if dry_run else "none"  # "done" once the open-PR re-check ran
+    keep_outcome: "dict[int, str]" = {}  # id(decision) -> final real-run outcome (#2629 keep tally)
 
     shallow = "-"  # "0"/"1" once the shallow check has run
 
@@ -1628,6 +1638,17 @@ def reap_orphans(
             f" — first stderr: {cause}"
         )
 
+    def record_keep_state() -> None:
+        if keep_state is None or not do_local:
+            return
+        try:
+            # A listing failure raises here, so no state is written (never a skewed tally).
+            counted = _counted_local_branches(git)
+            tally = _keep_tally(ordered, keep_outcome, dry_run, counted)
+            _write_keep_state(keep_state, int(now), "dry-run" if dry_run else "on", tally)
+        except Exception as exc:  # the tally must never change rc, stdout or SUMMARY
+            print(f"readopt: keep-state not written: {_one_line(exc)}", file=sys.stderr)
+
     if dry_run:
         for d in ordered:
             if d.reap:
@@ -1637,6 +1658,7 @@ def reap_orphans(
             else:
                 print(_fmt("KEEP", d))
         summary(0)
+        record_keep_state()
         return 0
 
     attempted = 0
@@ -1647,6 +1669,7 @@ def reap_orphans(
         if budget is not None and attempted >= budget:
             print(_fmt("DEFERRED", d))
             counts["deferred"] += 1
+            keep_outcome[id(d)] = "deferred"
             continue
         needs_archive = d.reason in ARCHIVE_REASONS
         if d.ref.where == "remote":
@@ -1671,14 +1694,17 @@ def reap_orphans(
             else:
                 print(_fmt("KEEP", d, reason="archive-failed"))
                 counts["kept"] += 1
+                keep_outcome[id(d)] = "archive-failed"
                 continue
         attempted += 1
         if _delete_branch(git, d.ref.name, recs_by_branch.get(d.ref.name, []), d.ref.tip):
             print(_fmt("REAPED", d, with_pr=True))
             counts["reaped_local"] += 1
+            keep_outcome[id(d)] = "reaped"
         else:
             print(_fmt("REAP-FAILED", d, reason="delete-failed"))
             counts["failed"] += 1
+            keep_outcome[id(d)] = "reap-failed"
     archives: "dict[str, str]" = {}
     to_archive = [d for d in remote_batch if d.reason in ARCHIVE_REASONS]
     if to_archive:
@@ -1730,7 +1756,258 @@ def reap_orphans(
                 print(_fmt("REAP-FAILED", d, reason=why))
                 counts["failed"] += 1
     summary(0)
+    record_keep_state()
     return 0
+
+
+# ---------------------------------------------------------------------------
+# #2629 reap-keep state: the local outcome tally of the last completed reap-orphans run
+# ---------------------------------------------------------------------------
+
+# Closed vocabulary of tally keys; anything else is counted as "other" by the writer
+# and rejected by the reader. A test pins it against the reason literals in this module.
+KEEP_STATE_REASONS = frozenset(
+    {
+        "unsafe-name",
+        "audit-branch",
+        "git-error",
+        "grace",
+        "open-pr",
+        "audit-content",
+        "review-pr-unknown",
+        "review-pr-sha-mismatch",
+        "closed-pr-open-issue",
+        "unlanded-pr-sha-mismatch",
+        "issue-closed-batch-open",
+        "issue-closed-unlanded",
+        "issue-unknown",
+        "unlanded-open-issue",
+        "unlanded-no-pr",
+        "archive-failed",
+        "would-reap",
+        "deferred",
+        "reap-failed",
+        "worktree-released",
+        "other",
+    }
+)
+_KEEP_STATE_MAX_BYTES = 4096
+_KEEP_STATE_FUTURE_SLACK_SECS = 300
+_KEEP_STATE_RE = re.compile(
+    r"REAP-KEEP v=1 at=([0-9]{1,12}) mode=(on|dry-run) total=([0-9]{1,6})"
+    r" reasons=(none|[a-z-]{1,32}:[0-9]{1,6}(?:,[a-z-]{1,32}:[0-9]{1,6}){0,20})"
+)
+
+
+def keep_state_path(git: GitRunner, repo: Path) -> Path:
+    """``<git-common-dir>/hos/reap-keep.state``; raises GitError like ``store_dir``."""
+    return store_dir(git, repo).parent / "reap-keep.state"
+
+
+def _keep_tally(
+    ordered: "list[_Decision]",
+    outcome: "dict[int, str]",
+    dry_run: bool,
+    counted: "Sequence[str]",
+) -> "dict[str, int]":
+    """Final outcome per counted local branch, from ONE final snapshot (CWE-362).
+
+    ``counted`` is ``_counted_local_branches`` taken at publication, so ``keep_total`` equals
+    the ``local`` of a ``branch-counts`` run on the same snapshot. A counted name with no
+    local decision (created after classification) is ``other``; a branch kept as ``worktree``
+    or ``current-branch`` that is counted now was released before publication
+    (``worktree-released``); a real-run ``reaped`` outcome for a name that still exists is
+    ``other``. Decisions for names no longer counted (deleted, or now checked out) are
+    ignored."""
+    local = {d.ref.name: d for d in ordered if d.ref.where == "local"}
+    tally: "dict[str, int]" = {}
+    for name in counted:
+        d = local.get(name)
+        if d is None:
+            key = "other"
+        elif not d.reap:
+            key = "worktree-released" if d.reason in ("worktree", "current-branch") else d.reason
+        elif dry_run:
+            key = "would-reap"
+        else:
+            key = outcome.get(id(d), "other")
+            if key == "reaped":
+                key = "other"
+        if key not in KEEP_STATE_REASONS:
+            key = "other"
+        tally[key] = tally.get(key, 0) + 1
+    return tally
+
+
+_KEEP_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_keep_dir(directory: Path) -> int:
+    """Open the state directory as a dirfd without following a symlink (CWE-61) and refuse it
+    unless it is a directory owned by the running user, not other-writable, and, when
+    group-writable, owned by the running user's group. (The live ``hos/`` is made by
+    ``branch_ownership.sh`` under the process umask, 0775 with a user-private group, so a
+    blanket group-writable refusal would leave the tally permanently ``unknown``.) Raises
+    OSError when it cannot be opened or is refused; the caller closes the fd."""
+    fd = os.open(directory, _KEEP_DIR_FLAGS)
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or st.st_mode & 0o002
+            or (st.st_mode & 0o020 and st.st_gid != os.getegid())
+        ):
+            raise PermissionError("bad-dir")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _write_keep_state(path: Path, at: int, mode: str, tally: "dict[str, int]") -> None:
+    """Atomically replace ``path`` with the one-line tally. An OSError, or a short or
+    zero-byte write (CWE-252), prints one stderr line and returns without replacing the
+    previous file; the exit code and stdout of the caller never change. The ``hos/``
+    directory (its parents are not created) is made 0700 when absent; an existing one is
+    opened without following symlinks and refused (one ``bad-dir`` line, nothing written)
+    unless ``_open_keep_dir`` accepts it. Every later operation is relative to that
+    directory fd (CWE-61)."""
+    pairs = sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))
+    reasons = ",".join(f"{k}:{v}" for k, v in pairs) or "none"
+    line = f"REAP-KEEP v=1 at={at} mode={mode} total={sum(tally.values())} reasons={reasons}\n"
+    dfd: Optional[int] = None
+    tmp: Optional[str] = None
+    try:
+        try:
+            os.mkdir(path.parent, 0o700)
+        except FileExistsError:
+            pass
+        try:
+            dfd = _open_keep_dir(path.parent)
+        except OSError:
+            print("readopt: keep-state not written: bad-dir", file=sys.stderr)
+            return
+        name = f".reap-keep.{secrets.token_hex(8)}.tmp"
+        fd = os.open(
+            name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=dfd,
+        )
+        tmp = name  # only a file this writer created is ever cleaned up
+        try:
+            pending = memoryview(line.encode("ascii"))
+            while pending:
+                written = os.write(fd, pending)
+                if written <= 0:
+                    raise OSError("short write")
+                pending = pending[written:]
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        tmp = None
+    except OSError as exc:
+        print(f"readopt: keep-state not written: {_one_line(exc)}", file=sys.stderr)
+    finally:
+        if dfd is not None:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp, dir_fd=dfd)
+                except OSError:
+                    pass
+            os.close(dfd)
+
+
+def _read_keep_state(
+    path: Path, now: float
+) -> "Optional[tuple[int, str, int, list[tuple[str, int]]]]":
+    """(age_minutes, mode, total, [(reason, count)...]) from a valid state file, else None.
+    The directory is opened without following symlinks and checked like the writer's
+    (``_open_keep_dir``); an absent directory or file is silent, any other rejection prints
+    one stderr line carrying a closed token, never the file's content (CWE-117)."""
+
+    def reject(token: str) -> None:
+        print(f"readopt: keep-state ignored reason={token}", file=sys.stderr)
+
+    try:
+        dfd = _open_keep_dir(path.parent)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        reject("bad-dir")
+        return None
+    try:
+        try:
+            fd = os.open(
+                path.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                dir_fd=dfd,
+            )
+        except FileNotFoundError:
+            return None
+        except OSError:
+            reject("unreadable")
+            return None
+    finally:
+        os.close(dfd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            reject("not-regular")
+            return None
+        if st.st_uid != os.geteuid():
+            reject("bad-owner")
+            return None
+        if st.st_mode & 0o077:
+            reject("bad-mode")
+            return None
+        data = b""
+        while len(data) <= _KEEP_STATE_MAX_BYTES:
+            chunk = os.read(fd, _KEEP_STATE_MAX_BYTES + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        reject("unreadable")
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > _KEEP_STATE_MAX_BYTES:
+        reject("too-large")
+        return None
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        reject("malformed")
+        return None
+    if not text.endswith("\n") or "\n" in text[:-1] or "\r" in text:
+        reject("malformed")
+        return None
+    m = _KEEP_STATE_RE.fullmatch(text[:-1])
+    if not m:
+        reject("malformed")
+        return None
+    at, mode, total, reasons = int(m.group(1)), m.group(2), int(m.group(3)), m.group(4)
+    pairs: "list[tuple[str, int]]" = []
+    if reasons != "none":
+        for item in reasons.split(","):
+            reason, count = item.split(":")
+            pairs.append((reason, int(count)))
+    names = [r for r, _ in pairs]
+    if (
+        any(r not in KEEP_STATE_REASONS or c == 0 for r, c in pairs)
+        or len(set(names)) != len(names)
+        or total != sum(c for _, c in pairs)
+    ):
+        reject("malformed")
+        return None
+    if at > now + _KEEP_STATE_FUTURE_SLACK_SECS:
+        reject("future-stamp")
+        return None
+    pairs.sort(key=lambda rc: (-rc[1], rc[0]))
+    return max(0, (int(now) - at) // 60), mode, total, pairs
 
 
 def _decide_rest(
@@ -1955,26 +2232,34 @@ def delete_head(
 # #2288 S4 branch-counts (read-only)
 # ---------------------------------------------------------------------------
 
-DEFAULT_BRANCH_COUNT_THRESHOLD = 5
+DEFAULT_BRANCH_COUNT_THRESHOLD = 40
 
 
-def _local_branch_count(git: GitRunner, repo: Path) -> "tuple[Optional[int], Optional[int]]":
-    """(local, local_recorded); each None when unknown. Read-only."""
-    try:
-        out = _git_ok(git, "for-each-ref", "--format=%(refname)", "refs/heads/")
-        rc, current = git(["symbolic-ref", "--quiet", "--short", "HEAD"])
-        if rc not in (0, 1):  # rc 1 is a detached HEAD: normal, excludes nothing
-            return None, None
-        wt_out = _git_ok(git, "worktree", "list", "--porcelain")
-    except GitError:
-        return None, None
+def _counted_local_branches(git: GitRunner) -> "list[str]":
+    """The local branch names ``branch-counts`` counts as ``local``: every refs/heads name
+    except protected names, the current branch and every worktree-checked-out branch. One
+    definition shared with the reap-keep tally (#2629). Raises GitError on any listing
+    failure, including a ``symbolic-ref`` rc other than 0 or 1."""
+    out = _git_ok(git, "for-each-ref", "--format=%(refname)", "refs/heads/")
+    rc, current = git(["symbolic-ref", "--quiet", "--short", "HEAD"])
+    if rc not in (0, 1):  # rc 1 is a detached HEAD: normal, excludes nothing
+        raise GitError(f"git symbolic-ref HEAD failed (rc={rc})")
+    wt_out = _git_ok(git, "worktree", "list", "--porcelain")
     excluded = {current} if rc == 0 and current else set()
     prefix = "branch refs/heads/"
     for line in wt_out.splitlines():
         if line.startswith(prefix):
             excluded.add(line[len(prefix) :])
     names = [line[len("refs/heads/") :] for line in _lines(out) if line.startswith("refs/heads/")]
-    counted = [n for n in names if not is_protected_branch(n) and n not in excluded]
+    return [n for n in names if not is_protected_branch(n) and n not in excluded]
+
+
+def _local_branch_count(git: GitRunner, repo: Path) -> "tuple[Optional[int], Optional[int]]":
+    """(local, local_recorded); each None when unknown. Read-only."""
+    try:
+        counted = _counted_local_branches(git)
+    except GitError:
+        return None, None
     try:
         recorded = {b for b, _ in read_records(store_dir(git, repo))}
     except GitError:
@@ -2019,10 +2304,18 @@ def branch_counts(
     remote_heads: Optional[RemoteHeads] = None,
     pulls: Optional[PullsLookup] = None,
     slug: "Optional[tuple[str, str]]" = None,
+    keep_state: Optional[Path] = None,
+    now: Optional[float] = None,
 ) -> int:
     """#2288 S4: print one ``BRANCH-COUNTS`` line (counts only, never branch names)
-    and a WARN when a known count exceeds ``threshold``. Never deletes. Always 0."""
+    and a WARN when a known count exceeds ``threshold``. Never deletes. Always 0.
+
+    The line ends with four keep fields (#2629) read from the clone's reap-keep state
+    (``keep_state``, default ``keep_state_path``): the validated tally of the last completed
+    reap-orphans run, or ``unknown`` for all four when it is absent or invalid. They never
+    affect ``over``."""
     git = git or make_git(repo)
+    now = time.time() if now is None else now
     local, recorded = _local_branch_count(git, repo)
     remote = None if local_only else _remote_stray_count(git, repo, remote_heads, pulls, slug)
 
@@ -2035,9 +2328,20 @@ def branch_counts(
         f"role={role} local={show(local)} local_recorded={show(recorded)}"
         f" remote={remote_txt} threshold={threshold}"
     )
-    print(_redact(f"BRANCH-COUNTS {fields} over={over}"))
+    state = None
+    try:
+        state = _read_keep_state(keep_state or keep_state_path(git, repo), now)
+    except GitError:
+        pass
+    if state is None:
+        keep_fields = "keep_age_m=unknown keep_mode=unknown keep_total=unknown keep=unknown"
+    else:
+        age, mode, total, pairs = state
+        listing = ",".join(f"{r}:{c}" for r, c in pairs) or "none"
+        keep_fields = f"keep_age_m={age} keep_mode={mode} keep_total={total} keep={listing}"
+    print(_redact(f"BRANCH-COUNTS {fields} over={over} {keep_fields}"))
     if over:
-        print(_redact(f"WARN: branch count above threshold {fields} (#2288)"))
+        print(_redact(f"WARN: branch count above threshold {fields} {keep_fields} (#2288)"))
     return 0
 
 
@@ -2205,9 +2509,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.cmd == "reap-orphans" and args.list_archives:
             return list_archives(repo, git=git, age_days=args.archive_age_days)
         if args.cmd == "reap-orphans":
+            try:
+                state_path: Optional[Path] = keep_state_path(git, repo)
+            except GitError:
+                state_path = None
             return reap_orphans(
                 repo,
                 git=git,
+                keep_state=state_path,
                 grace_days=args.grace_days,
                 dry_run=args.dry_run,
                 do_local=not args.remote_only,
