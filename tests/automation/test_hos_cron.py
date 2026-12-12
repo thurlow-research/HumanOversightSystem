@@ -521,6 +521,7 @@ class CronEnv:
         for _rel in (
             "scripts/framework/select_work_candidates.py",
             "scripts/framework/requester_trust.py",
+            "scripts/framework/branch_grace.py",
             "scripts/framework/require_human_approval.py",
             "bootstrap/lib/hos_tmp_root.py",  # #2054: the launcher's temp-dir resolver
             "bootstrap/lib/agent_model.py",  # #2359: the launcher's per-role model resolver

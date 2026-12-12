@@ -104,6 +104,7 @@ scripts/framework/rerun_gate_checks.py
 # mean every HOS upgrade silently deletes every trusted contributor a
 # consumer added.
 scripts/framework/requester_trust.py
+scripts/framework/branch_grace.py
 scripts/framework/select_work_candidates.py
 scripts/framework/trusted-requesters.txt.example
 

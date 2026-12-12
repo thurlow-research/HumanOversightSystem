@@ -115,6 +115,7 @@ excluded.
 ## scripts/framework/
 
 - `scripts/framework/audit_predicate.py` — the single shared authority for "audit-only-and-well-formed" (ADR-035 AD-2, TECHNICAL-DESIGN-035 §3).
+- `scripts/framework/branch_grace.py` — the shared branch-grace constant and pure helpers (#2629).
 - `scripts/framework/check_agents_static.sh` — fast static consistency checker for the agent pipeline.
 - `scripts/framework/check_role_writability.py` — Static check: every role the risk-assessor can emit is writable by its mapped agent (#2276).
 - `scripts/framework/config.sh` — HumanOversightSystem framework source configuration.

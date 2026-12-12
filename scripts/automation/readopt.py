@@ -114,6 +114,7 @@ from urllib.parse import quote
 from scripts.automation import closing_keywords
 from scripts.automation.lib import github
 from scripts.automation.pre_pr_stale_check import parse_remote_url
+from scripts.framework.branch_grace import DEFAULT_GRACE_DAYS
 
 # Same grace window as bin/hos-cron's zero-commit reaper (#1498): a record
 # younger than this may belong to a concurrently-running cycle's new branch.
@@ -1070,7 +1071,6 @@ def _slug_from_origin(git: GitRunner) -> "tuple[str, str]":
 # #2286 reap-orphans
 # ---------------------------------------------------------------------------
 
-DEFAULT_GRACE_DAYS = 7
 PER_ISSUE_READ_LIMIT = 20  # at or below this many issue numbers, read them one by one
 
 _SAFE_NAME_RE = re.compile(r"[A-Za-z0-9._/@+-]+")
