@@ -651,8 +651,10 @@ class _GitFailure(Exception):
     """A local git query could not be answered."""
 
 
-def _git(repo_root: str, *args: str, ok_codes: Sequence[int] = (0,)) -> str:
-    """stdout of a git command; a return code outside `ok_codes` is a failure."""
+def _git_rc(repo_root: str, *args: str, ok_codes: Sequence[int] = (0,)) -> tuple:
+    """(returncode, stdout) of a git command; a return code outside `ok_codes` is
+    a failure. Output that does not decode is a failure too: it is a git answer
+    this selector cannot read, never an exception for the caller."""
     try:
         result = subprocess.run(
             ["git", "-C", repo_root, *args],
@@ -661,29 +663,29 @@ def _git(repo_root: str, *args: str, ok_codes: Sequence[int] = (0,)) -> str:
             check=False,
             timeout=_GIT_SUBPROCESS_TIMEOUT_SECONDS,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
         raise _GitFailure(str(exc)) from exc
     if result.returncode not in ok_codes:
         raise _GitFailure(result.stderr.strip())
-    return result.stdout
+    return result.returncode, result.stdout
 
 
-def _branch_has_unlanded_work(repo_root: str, commit: str, main_tree: str) -> bool:
-    """True iff merging `commit` (an OID, not a mutable ref: CWE-367) into
-    origin/main would conflict or change the tree. Content-level, so it is
+def _git(repo_root: str, *args: str, ok_codes: Sequence[int] = (0,)) -> str:
+    """stdout of a git command; a return code outside `ok_codes` is a failure."""
+    return _git_rc(repo_root, *args, ok_codes=ok_codes)[1]
+
+
+def _branch_has_unlanded_work(repo_root: str, commit: str, main_oid: str, main_tree: str) -> bool:
+    """True iff merging `commit` into `main_oid` (both OIDs, not mutable refs:
+    CWE-367) would conflict or change the tree. Content-level, so it is
     merge-mode agnostic: a branch whose changes are already on main (squash,
     rebase, cherry-pick or merge) merges to main's tree exactly. Exit 0/1 are
     answers; anything else is a failure."""
-    out = _git(
-        repo_root,
-        "merge-tree",
-        "--write-tree",
-        "refs/remotes/origin/main",
-        commit,
-        ok_codes=(0, 1),
-    )
-    # A conflict (exit 1) still prints a result tree OID, but that tree holds the
-    # conflict markers and so never equals main's: the comparison covers both.
+    code, out = _git_rc(repo_root, "merge-tree", "--write-tree", main_oid, commit, ok_codes=(0, 1))
+    # Exit 1 is a conflict. A modify/delete conflict can still print main's own
+    # tree as the result, so the tree comparison is only meaningful on exit 0.
+    if code == 1:
+        return True
     lines = out.splitlines()
     return not lines or lines[0].strip() != main_tree
 
@@ -710,17 +712,21 @@ class _Attempt:
     oid: str  # the commit whose committer date was read; merge-tree judges this one
 
 
-def _reflog_time(repo_root: str, refname: str) -> Optional[int]:
+def _reflog_time(repo_root: str, refname: str, oid: str) -> Optional[int]:
     """Last reflog update of a local branch, or None. A failed call is a missing
     time, never a `_GitFailure` (an expired reflog must not blind the signal).
-    Keyed by refname, not OID: a ref that moved can only make activity fresher.
-    `--` keeps a worktree file named like the ref from making the call ambiguous."""
+    Bound to the commit judged, not the mutable ref: the time counts only when the
+    newest reflog entry names `oid`, so a ref that moved after enumeration yields
+    None (CWE-367). `--` keeps a worktree file named like the ref from making the
+    call ambiguous."""
     try:
-        out = _git(repo_root, "log", "-g", "-1", "--date=unix", "--format=%gd", refname, "--")
+        out = _git(repo_root, "log", "-g", "-1", "--date=unix", "--format=%H %gd", refname, "--")
     except _GitFailure:
         return None
-    match = re.search(r"@\{(\d+)\}$", out.strip())
-    return int(match.group(1)) if match else None
+    match = re.fullmatch(r"([0-9a-f]+) .*@\{(\d+)\}", out.strip())
+    if not match or match.group(1) != oid:
+        return None
+    return int(match.group(2))
 
 
 def _safe_branch_name(name: str) -> str:
@@ -741,8 +747,13 @@ def _started_stages(
     wanted = set(numbers)
     now = int(time.time()) if now is None else now
     try:
+        # Resolved once: every later read uses this OID, so a fetch that moves
+        # origin/main mid-run cannot make the tree, merge base and docs disagree.
+        main_oid = _git(
+            repo_root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"
+        ).strip()
         main_tree = _git(
-            repo_root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{tree}"
+            repo_root, "rev-parse", "--verify", "--quiet", f"{main_oid}^{{tree}}"
         ).strip()
         heads = _git(
             repo_root,
@@ -780,7 +791,7 @@ def _started_stages(
             ranked = []
             for a in contenders:
                 activity = newest_activity(
-                    [a.committed, _reflog_time(repo_root, a.refname)],
+                    [a.committed, _reflog_time(repo_root, a.refname, a.oid)],
                     now,
                     skew=_ATTEMPT_SKEW_SECONDS,
                 )
@@ -792,7 +803,7 @@ def _started_stages(
             if activity is None or now - activity >= DEFAULT_GRACE_DAYS * 86400:
                 counts["stale"] += 1
                 ignored.append(newest.name)
-            elif _branch_has_unlanded_work(repo_root, newest.oid, main_tree):
+            elif _branch_has_unlanded_work(repo_root, newest.oid, main_oid, main_tree):
                 stages[number] = _STAGE_BRANCH
                 started_lines.append(
                     f"INFO started issue=#{number} branch={_safe_branch_name(newest.name)} "
@@ -801,9 +812,7 @@ def _started_stages(
             else:
                 counts["landed"] += 1
                 ignored.append(newest.name)
-        docs = _git(
-            repo_root, "ls-tree", "-r", "--name-only", "refs/remotes/origin/main", "--", "docs"
-        )
+        docs = _git(repo_root, "ls-tree", "-r", "--name-only", main_oid, "--", "docs")
         for number in _design_numbers(docs.splitlines()) & wanted:
             stages.setdefault(number, _STAGE_DESIGN)
     except _GitFailure:
