@@ -1642,7 +1642,12 @@ def reap_orphans(
         if keep_state is None or not do_local:
             return
         try:
-            tally = _keep_tally(ordered, keep_outcome, dry_run)
+            # A listing failure raises here, so no state is written (never a skewed tally).
+            checked_out = {current} if current else set()
+            for wt_line in _git_ok(git, "worktree", "list", "--porcelain").splitlines():
+                if wt_line.startswith("branch refs/heads/"):
+                    checked_out.add(wt_line[len("branch refs/heads/") :])
+            tally = _keep_tally(ordered, keep_outcome, dry_run, frozenset(checked_out))
             _write_keep_state(keep_state, int(now), "dry-run" if dry_run else "on", tally)
         except Exception as exc:  # the tally must never change rc, stdout or SUMMARY
             print(f"readopt: keep-state not written: {_one_line(exc)}", file=sys.stderr)
@@ -1804,12 +1809,25 @@ def keep_state_path(git: GitRunner, repo: Path) -> Path:
 
 
 def _keep_tally(
-    ordered: "list[_Decision]", outcome: "dict[int, str]", dry_run: bool
+    ordered: "list[_Decision]",
+    outcome: "dict[int, str]",
+    dry_run: bool,
+    checked_out: "frozenset[str]" = frozenset(),
 ) -> "dict[str, int]":
-    """Final outcome per counted local ref (what ``branch_counts`` calls ``local``)."""
+    """Final outcome per counted local ref (what ``branch_counts`` calls ``local``).
+
+    Exclusion is by name as well as by reason: reap assigns ``unsafe-name`` and
+    ``audit-branch`` before its protected-name and checked-out checks, so a protected or
+    checked-out ref can carry another reason yet ``_local_branch_count`` never counts it
+    (CWE-682). ``checked_out`` is the current branch plus every worktree branch."""
     tally: "dict[str, int]" = {}
     for d in ordered:
-        if d.ref.where != "local" or d.reason in _KEEP_STATE_EXCLUDED:
+        if (
+            d.ref.where != "local"
+            or d.reason in _KEEP_STATE_EXCLUDED
+            or is_protected_branch(d.ref.name)
+            or d.ref.name in checked_out
+        ):
             continue
         if not d.reap:
             key = d.reason
@@ -1826,8 +1844,10 @@ def _keep_tally(
 
 
 def _write_keep_state(path: Path, at: int, mode: str, tally: "dict[str, int]") -> None:
-    """Atomically replace ``path`` with the one-line tally. An OSError prints one stderr
-    line and returns; the exit code and stdout of the caller never change."""
+    """Atomically replace ``path`` with the one-line tally. An OSError, or a short or
+    zero-byte write (CWE-252), prints one stderr line and returns without replacing the
+    previous file; the exit code and stdout of the caller never change. The ``hos/``
+    directory is created 0700 when absent; an existing directory's mode is left alone."""
     pairs = sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))
     reasons = ",".join(f"{k}:{v}" for k, v in pairs) or "none"
     line = f"REAP-KEEP v=1 at={at} mode={mode} total={sum(tally.values())} reasons={reasons}\n"
@@ -1836,7 +1856,12 @@ def _write_keep_state(path: Path, at: int, mode: str, tally: "dict[str, int]") -
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".reap-keep.", suffix=".tmp")
         try:
-            os.write(fd, line.encode("ascii"))
+            pending = memoryview(line.encode("ascii"))
+            while pending:
+                written = os.write(fd, pending)
+                if written <= 0:
+                    raise OSError("short write")
+                pending = pending[written:]
             os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
@@ -1870,8 +1895,15 @@ def _read_keep_state(
         reject("unreadable")
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             reject("not-regular")
+            return None
+        if st.st_uid != os.geteuid():
+            reject("bad-owner")
+            return None
+        if st.st_mode & 0o077:
+            reject("bad-mode")
             return None
         data = b""
         while len(data) <= _KEEP_STATE_MAX_BYTES:

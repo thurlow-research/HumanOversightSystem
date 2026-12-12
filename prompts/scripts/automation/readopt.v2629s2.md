@@ -65,5 +65,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 ## Refinement iterations
 
-None at capture time. Redaction: the brief's absolute clone path is shown as `<Worker clone
+**Round 2 (2026-12-12, after the Codex-only second review step2629-20261212T022422):**
+the worker dispatched `coder` with a brief to fix four verified mediums in-scope:
+(1) CWE-682, `_keep_tally` must exclude exactly the refs `_local_branch_count` excludes
+(protected names, current branch, any worktree branch) by name, not by first KEEP reason,
+with no change to reap decision order; (2) CWE-252, the writer loops until every byte is
+written and treats a short or zero write as a failed publication that preserves the prior
+file; (3) CWE-345, the reader rejects a state file not owned by the effective uid or with
+any group/other permission bit (closed token), and the writer creates `hos/` 0700; (4)
+CWE-841, the F5 prompt sentence describes recency as the selector's ranking only and
+defers head choice to the re-adoption protocol (including an escalation's `--keep`), and
+the `docs/CRON-SETUP.md` dry-run text notes `would-reap` is a pre-recheck, pre-cap
+candidate count. Each fix needed a discriminating test.
+
+At capture time there was no refinement iteration. Redaction: the brief's absolute clone path is shown as `<Worker clone
 root>` (portability gate); the coder received the literal path.

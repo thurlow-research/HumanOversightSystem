@@ -5148,6 +5148,25 @@ def test_prune_closed_default_lookup_gets_resolved_slug(repo, monkeypatch):
 # Isolation (A4): every test uses a tmp repo or an explicit keep_state path under
 # tmp_path; none touches the real clone's git directory.
 
+
+@pytest.fixture(autouse=True)
+def _private_umask_for_keep_state_tests(request):
+    """The reader rejects a state file readable by group/others (CWE-345), so the tests in
+    this section, which write state files directly, must create them private."""
+    func = getattr(request.node, "function", None)
+    if (
+        func is None
+        or func.__code__.co_firstlineno < test_k1_dry_run_tally_exact_line.__code__.co_firstlineno
+    ):
+        yield
+        return
+    old = os.umask(0o077)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
 KEEP_AT = 1_800_000_000
 KEEP_OK = f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=3 reasons=grace:2,open-pr:1\n"
 KEEP_UNKNOWN = " keep_age_m=unknown keep_mode=unknown keep_total=unknown keep=unknown"
@@ -5779,3 +5798,117 @@ def test_r16_branch_counts_defaults_now_to_the_wall_clock(repo, tmp_path, capsys
     state.write_text(f"REAP-KEEP v=1 at={int(time.time())} mode=on total=1 reasons=grace:1\n")
     line, _, err = _bck(repo, capsys, keep_state=state)
     assert line.endswith("keep_mode=on keep_total=1 keep=grace:1") and err == ""
+
+
+def _field(pattern: str, line: str) -> str:
+    m = re.search(pattern, line)
+    assert m, line
+    return m.group(1)
+
+
+def _local_of(line: str) -> int:
+    return int(_field(r" local=(\d+) ", line))
+
+
+def _keep_total_of(line: str) -> int:
+    return int(_field(r" keep_total=(\d+)", line))
+
+
+def test_k21_tally_excludes_checked_out_audit_branch_and_unsafe_protected_ref(
+    repo, tmp_path, capsys
+):
+    """CWE-682: reap labels these `audit-branch` / `unsafe-name` before its protected and
+    checked-out checks, but branch-counts never counts them, so keep_total must equal local."""
+    state = _ks(tmp_path)
+    make_branch(repo, "worker-1-young")
+    git(
+        repo,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "chore/audit-overseer-cycle-1",
+        str(tmp_path / "wt"),
+        "main",
+    )
+    git(repo, "branch", "release/x#y", "main")
+    assert reap(repo, now=time.time(), dry_run=True, do_remote=False, keep_state=state) == 0
+    capsys.readouterr()
+    line, _, err = _bck(repo, capsys, keep_state=state)
+    assert err == ""
+    assert _local_of(line) == 1 and _keep_total_of(line) == _local_of(line)
+    assert state.read_text().endswith(" total=1 reasons=grace:1\n")
+
+
+def test_k22_worktree_listing_failure_writes_no_state(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    make_branch(repo, "worker-1-young")
+    real = readopt.make_git(repo)
+    calls = []
+
+    def flaky(args, **kw):
+        if list(args[:2]) == ["worktree", "list"]:
+            calls.append(args)
+            if len(calls) > 1:  # reap's own per-ref check passes; the tally's listing fails
+                return 1, "boom"
+        return real(args, **kw)
+
+    assert (
+        reap(repo, now=time.time(), dry_run=True, do_remote=False, keep_state=state, git=flaky) == 0
+    )
+    err = capsys.readouterr().err
+    assert not state.exists()
+    assert err.startswith("readopt: keep-state not written:") and len(err.splitlines()) == 1
+
+
+def test_k23_short_writes_are_completed(tmp_path, monkeypatch):
+    state = _ks(tmp_path)
+    real_write = os.write
+    monkeypatch.setattr(readopt.os, "write", lambda fd, data: real_write(fd, bytes(data[:5])))
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert state.read_text() == f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=1 reasons=grace:1\n"
+
+
+@pytest.mark.parametrize("zero_after", [0, 1])
+def test_k24_failed_or_zero_byte_write_keeps_previous_state(
+    tmp_path, capsys, monkeypatch, zero_after
+):
+    """CWE-252: a short write that then stalls (0 bytes) must not replace the old file."""
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    state.write_text(KEEP_OK)
+    real_write = os.write
+    seen = []
+
+    def stalling(fd, data):
+        seen.append(1)
+        if len(seen) > zero_after:
+            return 0
+        return real_write(fd, bytes(data[:5]))
+
+    monkeypatch.setattr(readopt.os, "write", stalling)
+    readopt._write_keep_state(state, KEEP_AT + 5, "dry-run", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: short write\n"
+    assert state.read_text() == KEEP_OK
+    assert [p.name for p in state.parent.iterdir()] == ["reap-keep.state"]
+
+
+def test_r17_group_or_world_readable_state_is_ignored_as_bad_mode(tmp_path, capsys):
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    state.write_text(KEEP_OK)
+    state.chmod(0o644)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-mode\n"
+    state.chmod(0o600)
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+
+
+def test_r18_foreign_owner_state_is_ignored_as_bad_owner(tmp_path, capsys, monkeypatch):
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    state.write_text(KEEP_OK)
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+    monkeypatch.setattr(readopt.os, "geteuid", lambda uid=os.geteuid(): uid + 1)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-owner\n"
