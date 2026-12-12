@@ -284,3 +284,153 @@ def test_failing_nul_check_fails_closed(tmp_path):
     r = _call(tmp_path, {"STUB_STDERR": GOOD_HDR})
     assert "rc=1 class=vendor detail=model_mismatch" in r.stdout, _all_output(r)
     assert "served=[<invalid>|<invalid>]" in r.stdout
+
+
+# ── Mutation-kill tests (unit-test authority, #2631 S1) ──────────────────────
+def _tail(r: subprocess.CompletedProcess) -> str:
+    """The `tail=` line of `_CALL` (the codex VENDOR_INVOKE_STDERR)."""
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith("tail=")]
+    assert lines, _all_output(r)
+    return lines[0]
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "ghp_" + "a" * 24,
+        "github_pat_" + "B" * 24,  # pragma: allowlist secret
+        SK,
+        AKIA,
+        JWT,
+        "Bearer abcdefghijklmnop12",
+    ],
+)
+def test_each_credential_pattern_is_redacted_on_its_own_and_context_kept(tmp_path, secret):
+    r = _call(tmp_path, {"STUB_STDERR": f"boom {secret} after\\n", "STUB_RC": "1"})
+    tail = _tail(r)
+    assert secret not in _all_output(r)
+    assert tail.startswith("tail=boom [REDACTED]") and tail.endswith(" after"), tail
+    assert "[REDACTED]" in tail
+
+
+def test_header_value_of_exactly_1024_bytes_is_still_validated_not_dropped(tmp_path):
+    value = " " * 1013 + "gpt-6.2-sol"
+    assert len(value) == 1024
+    r = _call(tmp_path, {"STUB_STDERR": f"model:{value}\\n", "STUB_RC": "1"})
+    assert _tail(r) == "tail=model: gpt-6.2-sol", _tail(r)
+
+
+def test_header_value_of_1025_bytes_is_invalid_even_if_it_would_trim_to_valid(tmp_path):
+    value = " " * 1014 + "gpt-6.2-sol"
+    assert len(value) == 1025
+    r = _call(tmp_path, {"STUB_STDERR": f"model:{value}\\n", "STUB_RC": "1"})
+    assert _tail(r) == "tail=model: <invalid>", _tail(r)
+
+
+def test_header_value_cap_counts_bytes_not_characters(tmp_path):
+    """The sanitizer pins LC_ALL=C: 400 three-byte blanks are 1200 bytes, over the cap."""
+    locales = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.lower()
+    if "c.utf8" not in locales and "c.utf-8" not in locales:
+        pytest.skip("C.UTF-8 locale unavailable")
+    value = "　" * 400 + "gpt-6.2-sol"
+    r = _call(
+        tmp_path,
+        {"STUB_STDERR": f"model:{value}\\n", "STUB_RC": "1", "LC_ALL": "C.UTF-8"},
+    )
+    assert _tail(r) == "tail=model: <invalid>", _tail(r)
+
+
+def _sgr(n: int) -> str:
+    return "\\0033[1m" * n
+
+
+def test_line_with_more_sgr_escapes_than_the_cap_is_replaced_whole(tmp_path):
+    hdr = f"{_sgr(33)}model: gpt-6.2-sol\\n"
+    r = _call(tmp_path, {"STUB_STDERR": hdr, "STUB_RC": "1"})
+    assert _tail(r) == "tail=<invalid>", _tail(r)
+
+
+def test_line_with_exactly_the_cap_of_sgr_escapes_is_still_parsed(tmp_path):
+    hdr = f"{_sgr(32)}model: gpt-6.2-sol\\n"
+    r = _call(tmp_path, {"STUB_STDERR": hdr, "STUB_RC": "1"})
+    assert "model: gpt-6.2-sol" in _tail(r), _tail(r)
+    assert "<invalid>" not in _tail(r)
+
+
+def test_sgr_wrapped_malformed_value_is_redacted(tmp_path):
+    hdr = "\\0033[1mmodel: LEAKY_VALUE!\\0033[0m\\n"
+    r = _call(tmp_path, {"STUB_STDERR": hdr, "STUB_RC": "1"})
+    assert "LEAKY_VALUE!" not in _all_output(r)
+    assert "model: <invalid>" in _tail(r)
+
+
+def test_sgr_wrapped_valid_line_is_left_untouched(tmp_path):
+    hdr = "\\0033[1mmodel: gpt-6.2-sol\\0033[0m\\n"
+    r = _call(tmp_path, {"STUB_STDERR": hdr, "STUB_RC": "1"})
+    assert "\x1b[1mmodel: gpt-6.2-sol\x1b[0m" in _tail(r), repr(_tail(r))
+
+
+def test_crlf_terminated_valid_header_line_is_not_marked_invalid(tmp_path):
+    hdr = "model: gpt-6.2-sol\\r\\nreasoning effort: high\\r\\n"
+    r = _call(tmp_path, {"STUB_STDERR": hdr, "STUB_RC": "1"})
+    assert _tail(r).rstrip() == "tail=model: gpt-6.2-sol reasoning effort: high", _tail(r)
+
+
+def test_crlf_terminated_malformed_header_line_is_redacted(tmp_path):
+    hdr = "model: LEAKY_VALUE!\\r\\n"
+    r = _call(tmp_path, {"STUB_STDERR": hdr, "STUB_RC": "1"})
+    assert "LEAKY_VALUE!" not in _all_output(r)
+    assert "model: <invalid>" in _tail(r)
+
+
+def test_effort_key_without_a_space_after_the_colon_is_still_a_key(tmp_path):
+    r = _call(tmp_path, {"STUB_STDERR": "reasoning effort:H1GH_LEAK\\n", "STUB_RC": "1"})
+    assert "H1GH_LEAK" not in _all_output(r)
+    assert "reasoning effort: <invalid>" in _tail(r)
+
+
+def test_trailing_blanks_after_a_valid_header_value_are_tolerated(tmp_path):
+    hdr = "model: gpt-6.2-sol \\t \\nreasoning effort: high  \\n"
+    r = _call(tmp_path, {"STUB_STDERR": hdr, "STUB_RC": "1"})
+    assert _tail(r).rstrip() == "tail=model: gpt-6.2-sol reasoning effort: high", _tail(r)
+
+
+def test_header_sanitizer_only_sees_the_bounded_last_ten_lines(tmp_path):
+    """Sanitize runs AFTER the tail -n 10 bound (linear cost on untrusted output)."""
+    counter = tmp_path / "is_cred.count"
+    body = f"""
+_vendor_invoke_is_credential() {{ echo x >> "{counter}"; return 1; }}
+raw=""
+for i in $(seq 1 50); do raw+="model: gpt-6.2-sol"$'\\n'; done
+out=$(_vendor_invoke_process_stderr "$raw" codex)
+echo "lines=$(wc -l < "{counter}" | tr -d '[:space:]')"
+"""
+    r = _run(tmp_path, body)
+    assert "lines=10" in r.stdout, _all_output(r)
+
+
+@pytest.mark.parametrize("state", ["on", "off"])
+def test_direct_parse_served_case_variant_model_is_a_mismatch_with_valid_effort(tmp_path, state):
+    prelude = "shopt -s nocasematch" if state == "on" else "shopt -u nocasematch"
+    body = """
+VENDOR_INVOKE_MODEL="gpt-6.2-sol"; VENDOR_INVOKE_EFFORT="high"
+_vendor_invoke_parse_served $'model: GPT-6.2-SOL\\nreasoning effort: high\\n'
+echo "mismatch=$_VENDOR_INVOKE_SERVED_MISMATCH served=$VENDOR_INVOKE_SERVED_MODEL|$VENDOR_INVOKE_SERVED_EFFORT"
+_vendor_invoke_parse_served $'model: gpt-6.2-sol\\nreasoning effort: high\\n'
+echo "exact_mismatch=$_VENDOR_INVOKE_SERVED_MISMATCH"
+"""
+    r = _run(tmp_path, body, None, prelude)
+    assert "mismatch=1 served=GPT-6.2-SOL|high" in r.stdout, _all_output(r)
+    assert "exact_mismatch=0" in r.stdout
+
+
+@pytest.mark.parametrize("state", ["on", "off"])
+def test_direct_parse_served_capitalised_key_is_not_a_key(tmp_path, state):
+    prelude = "shopt -s nocasematch" if state == "on" else "shopt -u nocasematch"
+    body = """
+VENDOR_INVOKE_MODEL="gpt-6.2-sol"; VENDOR_INVOKE_EFFORT="high"
+_vendor_invoke_parse_served $'Model: gpt-6.2-sol\\nREASONING EFFORT: high\\n'
+echo "mismatch=$_VENDOR_INVOKE_SERVED_MISMATCH served=$VENDOR_INVOKE_SERVED_MODEL|$VENDOR_INVOKE_SERVED_EFFORT"
+"""
+    r = _run(tmp_path, body, None, prelude)
+    assert "mismatch=0 served=unreported|unreported" in r.stdout, _all_output(r)
