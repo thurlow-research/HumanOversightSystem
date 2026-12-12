@@ -434,3 +434,66 @@ echo "mismatch=$_VENDOR_INVOKE_SERVED_MISMATCH served=$VENDOR_INVOKE_SERVED_MODE
 """
     r = _run(tmp_path, body, None, prelude)
     assert "mismatch=0 served=unreported|unreported" in r.stdout, _all_output(r)
+
+
+# ── review follow-ups: inherited state, snapshot, NUL-forced tail rewrite ────
+def test_inherited_cred_patterns_variable_cannot_inject_into_sed(tmp_path):
+    """CWE-78: the redaction list is source literals, never an inheritable variable."""
+    marker = tmp_path / "pwned.marker"
+    payload = f"^/touch {marker} #/e;s/^"
+    r = _call(
+        tmp_path,
+        {
+            "_VENDOR_INVOKE_CRED_PATTERNS": payload,
+            "STUB_STDERR": f"boom {SK}\\n",
+            "STUB_RC": "1",
+        },
+        prelude=f"_VENDOR_INVOKE_CRED_PATTERNS=({payload!r})",
+    )
+    assert "class=vendor detail=vendor_nonzero_exit" in r.stdout, _all_output(r)
+    assert not marker.exists(), "sed `e` flag executed an injected command"
+    assert SK not in _all_output(r)
+    assert "[REDACTED]" in r.stdout
+
+
+def test_inherited_core_scrub_variable_cannot_replace_the_core_set(tmp_path):
+    r = _call(
+        tmp_path,
+        {
+            "_VENDOR_INVOKE_CORE_SCRUB": "NOTHING",
+            "SSH_AUTH_SOCK": "/leak/sock",
+            "STUB_STDERR": GOOD_HDR,
+        },
+    )
+    assert "rc=0 class=ok detail=ok" in r.stdout, _all_output(r)
+    env_seen = (tmp_path / "env.codex.txt").read_text()
+    assert "SSH_AUTH_SOCK" not in env_seen
+
+
+def test_failed_snapshot_fails_closed(tmp_path):
+    """The one private snapshot (`tail -c +1`) failing is treated as a NUL (CWE-367)."""
+    real_tail = shutil.which("tail")
+    assert real_tail
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    _write_exec(
+        fake_bin / "tail",
+        f'#!/bin/bash\n[[ "$*" == "-c +1 "* ]] && exit 1\nexec {real_tail} "$@"\n',
+    )
+    r = _call(tmp_path, {"STUB_STDERR": GOOD_HDR})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stdout, _all_output(r)
+    assert "served=[<invalid>|<invalid>]" in r.stdout
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"STUB_RC": "1"}, {"STUB_STDOUT": ""}],
+)
+def test_nul_forces_header_lines_invalid_in_the_tail(tmp_path, extra):
+    """`model: gpt-6.2\\0-sol` is valid once stripped; it must still not reach the tail."""
+    hdr = "model: gpt-6.2\\0000-sol\\nreasoning effort: hi\\0000gh\\n"
+    r = _call(tmp_path, {"STUB_STDERR": hdr, **extra})
+    assert "class=vendor" in r.stdout, _all_output(r)
+    assert "gpt-6.2-sol" not in _all_output(r)
+    assert "model: <invalid>" in r.stdout
+    assert "reasoning effort: <invalid>" in r.stdout

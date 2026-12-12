@@ -97,7 +97,12 @@
 # and the caller's state is restored on every return path. (3) The `model_rejected`
 # condition spans blanks only, never a line break. (4) A NUL byte in codex's stderr (which
 # command substitution would silently drop) makes both served fields `<invalid>` and sets
-# the mismatch flag; stderr is read with NULs removed. (5) For codex only,
+# the mismatch flag; stderr is read with NULs removed, from ONE private snapshot (the
+# vendor's stderr file may still be written by a descendant, CWE-367), and a failed
+# snapshot, wc or tr is treated as a NUL; with a NUL every model / effort key line in
+# VENDOR_INVOKE_STDERR is replaced by `<key> <invalid>` whatever it holds. The credential
+# list is source literals printed by a function (never a variable an environment could
+# pre-set, CWE-78); `_VENDOR_INVOKE_CORE_SCRUB` is likewise assigned unconditionally. (5) For codex only,
 # VENDOR_INVOKE_STDERR replaces the value of a `model:` / `reasoning effort:` line that
 # fails validation with `<invalid>` on every exit path; valid values and agy are unchanged.
 #
@@ -324,36 +329,40 @@ vendor_invoke_tmpfile() {
 # The credential-shaped patterns (ERE), defined ONCE (#2631 item 2). They serve two
 # uses that must never drift apart: _vendor_invoke_process_stderr redacts every match
 # from the stderr tail, and _vendor_invoke_codex_config_valid treats a model value
-# containing a match as invalid. Declared once (a second `source` must not trip `readonly`).
-if ! declare -p _VENDOR_INVOKE_CRED_PATTERNS &>/dev/null; then
-    readonly _VENDOR_INVOKE_CRED_PATTERNS=(
-        'gh[pousr]_[A-Za-z0-9]{20,}'
-        'github_pat_[A-Za-z0-9_]{20,}'
-        'sk-[A-Za-z0-9_-]{20,}'
-        'AKIA[0-9A-Z]{16}'
-        'ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.'
+# containing a match as invalid. The list is printed (one pattern per line) from SOURCE
+# LITERALS on every call and is never held in a variable: an inherited or pre-set
+# variable of any name cannot alter it, and the redaction interpolates these into a sed
+# program, so a tampered list would be code execution (CWE-78, GNU sed `e` flag).
+_vendor_invoke_cred_patterns() {
+    printf '%s\n' \
+        'gh[pousr]_[A-Za-z0-9]{20,}' \
+        'github_pat_[A-Za-z0-9_]{20,}' \
+        'sk-[A-Za-z0-9_-]{20,}' \
+        'AKIA[0-9A-Z]{16}' \
+        'ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.' \
         '[Bb]earer +[A-Za-z0-9._-]{12,}'
-    )
-fi
+}
 
 # _vendor_invoke_is_credential TEXT — true iff TEXT contains a credential-shaped
 # substring (same unanchored semantics as the redaction). The caller owns case
 # sensitivity (the codex pin path runs with nocasematch cleared).
 _vendor_invoke_is_credential() {
     local p
-    for p in "${_VENDOR_INVOKE_CRED_PATTERNS[@]}"; do
+    while IFS= read -r p; do
         [[ "$1" =~ $p ]] && return 0
-    done
+    done < <(_vendor_invoke_cred_patterns)
     return 1
 }
 
-# _vendor_invoke_sanitize_header_lines TEXT — #2631 item 7 (CWE-532, codex only):
+# _vendor_invoke_sanitize_header_lines TEXT [force] — #2631 item 7 (CWE-532, codex only):
 # prints TEXT with the value of every `model:` / `reasoning effort:` key line (the
 # parser's key detection, after SGR strip and one trailing CR) replaced by `<invalid>`
 # when the value fails validation; valid lines are untouched. A line whose SGR escapes
 # exceed _VENDOR_INVOKE_SGR_CAP cannot be read and is replaced whole. A value longer
 # than 1024 bytes is invalid without being trimmed (linear cost). The raw value is
-# never copied. Callers pass the already-bounded last-10-lines text.
+# never copied. With a second argument `force` (a NUL was seen in the stderr, so no value
+# can be trusted even if it validates once stripped, #2631 CWE-532) EVERY key line is
+# replaced. Callers pass the already-bounded last-10-lines text.
 _vendor_invoke_sanitize_header_lines() {
     local LC_ALL=C
     local line plain n capped key v
@@ -385,7 +394,9 @@ _vendor_invoke_sanitize_header_lines() {
             v="${v#"${v%%[![:blank:]]*}"}"
             v="${v%"${v##*[![:blank:]]}"}"
         fi
-        if [[ "$key" == "model:" ]]; then
+        if [[ -n "${2:-}" ]]; then
+            :
+        elif [[ "$key" == "model:" ]]; then
             _vendor_invoke_codex_config_valid "$v" "x" && { printf '%s\n' "$line"; continue; }
         else
             _vendor_invoke_codex_config_valid "x" "$v" && { printf '%s\n' "$line"; continue; }
@@ -394,24 +405,25 @@ _vendor_invoke_sanitize_header_lines() {
     done <<< "$1"
 }
 
-# _vendor_invoke_process_stderr RAW_TEXT [codex] — D-5: last 10 lines -> (codex only:
+# _vendor_invoke_process_stderr RAW_TEXT [codex|codex-nul] — D-5: last 10 lines -> (codex only:
 # malformed model / effort header values replaced by `<invalid>`, #2631 item 7) ->
 # collapse all whitespace runs to single spaces -> redact known secret patterns
 # (_VENDOR_INVOKE_CRED_PATTERNS) -> truncate to 500 bytes with a trailing ellipsis.
 # Order matters: truncating before redacting can split a token into something the
 # patterns no longer match.
 _vendor_invoke_process_stderr() {
-    local raw="$1" tail p
+    local raw="$1" tail p force=""
     local -a sed_args=()
     [[ -z "$raw" ]] && return 0
     tail="$(printf '%s' "$raw" | tail -n 10)"
-    if [[ "${2:-}" == "codex" ]]; then
-        tail="$(_vendor_invoke_sanitize_header_lines "$tail")"
+    if [[ "${2:-}" == "codex" || "${2:-}" == "codex-nul" ]]; then
+        [[ "$2" == "codex-nul" ]] && force=force
+        tail="$(_vendor_invoke_sanitize_header_lines "$tail" "$force")"
     fi
     tail="$(printf '%s' "$tail" | tr -s '[:space:]' ' ')"
-    for p in "${_VENDOR_INVOKE_CRED_PATTERNS[@]}"; do
+    while IFS= read -r p; do
         sed_args+=(-e "s/${p}/[REDACTED]/g")
-    done
+    done < <(_vendor_invoke_cred_patterns)
     tail="$(printf '%s' "$tail" | sed -E "${sed_args[@]}")"
     tail="${tail//$HOME/~}"
     if [[ ${#tail} -gt 500 ]]; then
@@ -431,15 +443,15 @@ _vendor_invoke_is_arg_parse_error() {
 }
 
 # The fixed core of the scrub policy (#2429 item 4): always removed, independent of
-# the pattern pass. Declared once (a second `source` must not trip `readonly`).
-if ! declare -p _VENDOR_INVOKE_CORE_SCRUB &>/dev/null; then
-    readonly _VENDOR_INVOKE_CORE_SCRUB=(
-        GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-        CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
-        HOS_WORKER_PEM HOS_OVERSEER_PEM HOS_HUMAN_PEM
-        GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS SSH_ASKPASS SSH_AUTH_SOCK
-    )
-fi
+# the pattern pass. Assigned unconditionally from source literals on every `source` (no
+# `declare -p` guard): a guard would accept an inherited variable of this name and silently
+# replace the core set with caller-controlled text (#2631).
+_VENDOR_INVOKE_CORE_SCRUB=(
+    GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+    HOS_WORKER_PEM HOS_OVERSEER_PEM HOS_HUMAN_PEM
+    GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS SSH_ASKPASS SSH_AUTH_SOCK
+)
 
 # _vendor_invoke_is_core NAME — true iff NAME is in the fixed core scrub set.
 # Exact, case-sensitive compare whatever the caller's `nocasematch` is.
@@ -839,18 +851,30 @@ _vendor_invoke_impl() {
     VENDOR_INVOKE_RC="$rc"
 
     # #2631 item 6 (CWE-158): command substitution silently drops NUL bytes, which could
-    # splice a key (`mo\0del: x`) or hide a value. Detect a NUL by byte counts (tr/wc), read
-    # the stderr with NULs removed (no "ignored null byte" warning), and fail closed below. The
-    # check itself fails closed too: unless both counts are numeric and equal (a failed wc or
-    # tr leaves them empty), a NUL is assumed.
-    local stderr_nul=0 sz_all sz_nonul
-    sz_all="$(wc -c < "$stderr_file" 2>/dev/null | tr -d '[:space:]')"
-    sz_nonul="$(tr -d '\000' < "$stderr_file" 2>/dev/null | wc -c | tr -d '[:space:]')"
-    [[ "$sz_all" =~ ^[0-9]+$ && "$sz_all" == "$sz_nonul" ]] || stderr_nul=1
-    raw_stderr="$(tr -d '\000' < "$stderr_file" 2>/dev/null || true)"
-    rm -f "$stderr_file"
+    # splice a key (`mo\0del: x`) or hide a value. The stderr file may still be held (and
+    # written) by a descendant of the vendor, so it is read exactly ONCE, into a private
+    # snapshot no child holds (CWE-367); the NUL check (byte counts via wc/tr) and the
+    # NUL-stripped read (no "ignored null byte" warning) use that snapshot only. Every step
+    # fails closed: no snapshot, or counts that are not both numeric and equal (a failed wc
+    # or tr leaves them empty), means a NUL is assumed.
+    local stderr_nul=0 sz_all sz_nonul snap
+    snap="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX" 2>/dev/null)" || snap=""
+    if [[ -n "$snap" ]] && tail -c +1 "$stderr_file" > "$snap" 2>/dev/null; then
+        sz_all="$(wc -c < "$snap" 2>/dev/null | tr -d '[:space:]')"
+        sz_nonul="$(tr -d '\000' < "$snap" 2>/dev/null | wc -c | tr -d '[:space:]')"
+        [[ "$sz_all" =~ ^[0-9]+$ && "$sz_all" == "$sz_nonul" ]] || stderr_nul=1
+        raw_stderr="$(tr -d '\000' < "$snap" 2>/dev/null || true)"
+    else
+        stderr_nul=1
+        raw_stderr=""
+    fi
+    rm -f "$stderr_file" ${snap:+"$snap"}
     if [[ "$vendor" == "codex" ]]; then
-        VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr" codex)"
+        if [[ "$stderr_nul" -eq 1 ]]; then
+            VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr" codex-nul)"
+        else
+            VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr" codex)"
+        fi
         _vendor_invoke_parse_served "$raw_stderr"
         if [[ "$stderr_nul" -eq 1 ]]; then
             VENDOR_INVOKE_SERVED_MODEL="<invalid>"
