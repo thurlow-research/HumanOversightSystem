@@ -88,6 +88,19 @@
 # (and invalid), never as absent; so does one with no blank after the colon
 # ("model:x" is the reported value "x"), so a mismatch fails closed (#2616 r6, human ruling).
 #
+# HARDENING (#2631 S1). (1) A credential-shaped model value (a substring matching one of
+# _VENDOR_INVOKE_CRED_PATTERNS — the SAME list the stderr tail is redacted with) is
+# invalid: HOS_CODEX_MODEL is refused as `model_config_invalid` (the message never echoes
+# it) and a served model or reroute target becomes `<invalid>` (a mismatch). (2) The whole
+# codex pin path (vendor_invoke, _vendor_invoke_codex_config_valid,
+# _vendor_invoke_parse_served) is case-sensitive whatever the caller's `nocasematch` is,
+# and the caller's state is restored on every return path. (3) The `model_rejected`
+# condition spans blanks only, never a line break. (4) A NUL byte in codex's stderr (which
+# command substitution would silently drop) makes both served fields `<invalid>` and sets
+# the mismatch flag; stderr is read with NULs removed. (5) For codex only,
+# VENDOR_INVOKE_STDERR replaces the value of a `model:` / `reasoning effort:` line that
+# fails validation with `<invalid>` on every exit path; valid values and agy are unchanged.
+#
 # Lens flags (e.g. `--sandbox --output-format json`) are the CALLER's — this
 # helper owns only the base command and the stdin contract, never prompt content.
 #
@@ -308,21 +321,98 @@ vendor_invoke_tmpfile() {
     mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX"
 }
 
-# _vendor_invoke_process_stderr RAW_TEXT — D-5: last 10 lines -> collapse all
-# whitespace runs to single spaces -> redact known secret patterns -> truncate
-# to 500 bytes with a trailing ellipsis. Order matters: truncating before
-# redacting can split a token into something the patterns no longer match.
+# The credential-shaped patterns (ERE), defined ONCE (#2631 item 2). They serve two
+# uses that must never drift apart: _vendor_invoke_process_stderr redacts every match
+# from the stderr tail, and _vendor_invoke_codex_config_valid treats a model value
+# containing a match as invalid. Declared once (a second `source` must not trip `readonly`).
+if ! declare -p _VENDOR_INVOKE_CRED_PATTERNS &>/dev/null; then
+    readonly _VENDOR_INVOKE_CRED_PATTERNS=(
+        'gh[pousr]_[A-Za-z0-9]{20,}'
+        'github_pat_[A-Za-z0-9_]{20,}'
+        'sk-[A-Za-z0-9_-]{20,}'
+        'AKIA[0-9A-Z]{16}'
+        'ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.'
+        '[Bb]earer +[A-Za-z0-9._-]{12,}'
+    )
+fi
+
+# _vendor_invoke_is_credential TEXT — true iff TEXT contains a credential-shaped
+# substring (same unanchored semantics as the redaction). The caller owns case
+# sensitivity (the codex pin path runs with nocasematch cleared).
+_vendor_invoke_is_credential() {
+    local p
+    for p in "${_VENDOR_INVOKE_CRED_PATTERNS[@]}"; do
+        [[ "$1" =~ $p ]] && return 0
+    done
+    return 1
+}
+
+# _vendor_invoke_sanitize_header_lines TEXT — #2631 item 7 (CWE-532, codex only):
+# prints TEXT with the value of every `model:` / `reasoning effort:` key line (the
+# parser's key detection, after SGR strip and one trailing CR) replaced by `<invalid>`
+# when the value fails validation; valid lines are untouched. A line whose SGR escapes
+# exceed _VENDOR_INVOKE_SGR_CAP cannot be read and is replaced whole. A value longer
+# than 1024 bytes is invalid without being trimmed (linear cost). The raw value is
+# never copied. Callers pass the already-bounded last-10-lines text.
+_vendor_invoke_sanitize_header_lines() {
+    local LC_ALL=C
+    local line plain n capped key v
+    local sgr=$'\e\\[[0-9;:]*m'
+    while IFS= read -r line; do
+        plain="$line"
+        [[ "$plain" == *$'\r' ]] && plain="${plain:0:${#plain}-1}"
+        capped=0 n=0
+        while [[ "$plain" == *$'\e'* && "$plain" =~ $sgr ]]; do
+            if [[ "$n" -ge "$_VENDOR_INVOKE_SGR_CAP" ]]; then capped=1; break; fi
+            plain="${plain/"${BASH_REMATCH[0]}"/}"
+            n=$((n + 1))
+        done
+        if [[ "$capped" -eq 1 ]]; then
+            printf '%s\n' "<invalid>"
+            continue
+        fi
+        key=""
+        if [[ "$plain" == model:* ]]; then key="model:"
+        elif [[ "$plain" == "reasoning effort:"* ]]; then key="reasoning effort:"; fi
+        if [[ -z "$key" ]]; then
+            printf '%s\n' "$line"
+            continue
+        fi
+        v="${plain#"$key"}"
+        if [[ ${#v} -gt 1024 ]]; then
+            v=""
+        else
+            v="${v#"${v%%[![:blank:]]*}"}"
+            v="${v%"${v##*[![:blank:]]}"}"
+        fi
+        if [[ "$key" == "model:" ]]; then
+            _vendor_invoke_codex_config_valid "$v" "x" && { printf '%s\n' "$line"; continue; }
+        else
+            _vendor_invoke_codex_config_valid "x" "$v" && { printf '%s\n' "$line"; continue; }
+        fi
+        printf '%s\n' "${key} <invalid>"
+    done <<< "$1"
+}
+
+# _vendor_invoke_process_stderr RAW_TEXT [codex] — D-5: last 10 lines -> (codex only:
+# malformed model / effort header values replaced by `<invalid>`, #2631 item 7) ->
+# collapse all whitespace runs to single spaces -> redact known secret patterns
+# (_VENDOR_INVOKE_CRED_PATTERNS) -> truncate to 500 bytes with a trailing ellipsis.
+# Order matters: truncating before redacting can split a token into something the
+# patterns no longer match.
 _vendor_invoke_process_stderr() {
-    local raw="$1" tail
+    local raw="$1" tail p
+    local -a sed_args=()
     [[ -z "$raw" ]] && return 0
-    tail="$(printf '%s' "$raw" | tail -n 10 | tr -s '[:space:]' ' ')"
-    tail="$(printf '%s' "$tail" | sed -E \
-        -e 's/gh[pousr]_[A-Za-z0-9]{20,}/[REDACTED]/g' \
-        -e 's/github_pat_[A-Za-z0-9_]{20,}/[REDACTED]/g' \
-        -e 's/sk-[A-Za-z0-9_-]{20,}/[REDACTED]/g' \
-        -e 's/AKIA[0-9A-Z]{16}/[REDACTED]/g' \
-        -e 's/ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./[REDACTED]/g' \
-        -e 's/[Bb]earer +[A-Za-z0-9._-]{12,}/[REDACTED]/g')"
+    tail="$(printf '%s' "$raw" | tail -n 10)"
+    if [[ "${2:-}" == "codex" ]]; then
+        tail="$(_vendor_invoke_sanitize_header_lines "$tail")"
+    fi
+    tail="$(printf '%s' "$tail" | tr -s '[:space:]' ' ')"
+    for p in "${_VENDOR_INVOKE_CRED_PATTERNS[@]}"; do
+        sed_args+=(-e "s/${p}/[REDACTED]/g")
+    done
+    tail="$(printf '%s' "$tail" | sed -E "${sed_args[@]}")"
     tail="${tail//$HOME/~}"
     if [[ ${#tail} -gt 500 ]]; then
         tail="${tail:0:499}…"
@@ -450,11 +540,33 @@ _vendor_invoke_scrub_names_impl() {
     return 0
 }
 
+# _vendor_invoke_nocase_isolated FUNC ARGS... — runs FUNC with `nocasematch` cleared
+# and restores the caller's state on the one return path (#2631 item 3, CWE-178). Every
+# [[ =~ ]] / [[ == ]] / case on the codex pin path is case-sensitive whatever the
+# caller's shell option is; the public pin functions below are thin wrappers over
+# `_impl` bodies through this.
+_vendor_invoke_nocase_isolated() {
+    local had_nocase=0 rc=0
+    shopt -q nocasematch && had_nocase=1
+    shopt -u nocasematch
+    "$@" || rc=$?
+    if [[ "$had_nocase" -eq 1 ]]; then shopt -s nocasematch; fi
+    return "$rc"
+}
+
 # _vendor_invoke_codex_config_valid MODEL EFFORT — the #2616 charset/length check.
-# LC_ALL=C so ranges are ASCII and ${#x} counts bytes. Bash builtins only.
+# LC_ALL=C so ranges are ASCII and ${#x} counts bytes. Bash builtins only. Return 1:
+# the model is invalid (empty, >128 bytes, outside the charset, or credential-shaped per
+# _VENDOR_INVOKE_CRED_PATTERNS, #2631 item 2); 2: the effort is invalid. Case-sensitive
+# whatever the caller's nocasematch is.
 _vendor_invoke_codex_config_valid() {
+    _vendor_invoke_nocase_isolated _vendor_invoke_codex_config_valid_impl "$@"
+}
+
+_vendor_invoke_codex_config_valid_impl() {
     local LC_ALL=C
     [[ -n "$1" && ${#1} -le 128 && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || return 1
+    _vendor_invoke_is_credential "$1" && return 1
     [[ -n "$2" && ${#2} -le 32 && "$2" =~ ^[a-z]+$ ]] || return 2
     return 0
 }
@@ -494,12 +606,18 @@ _vendor_invoke_codex_config_valid() {
 # The reroute target is extracted linearly (#2616 r11, CWE-407): a `model rerouted:` line
 # longer than _VENDOR_INVOKE_REROUTE_MAX (512) bytes is a reroute with the `<invalid>`
 # served model and is never expanded; shorter lines take the text after the last ` -> `.
+# Case-sensitive whatever the caller's nocasematch is, caller state restored (#2631 item 3).
+# A credential-shaped model or reroute target is `<invalid>` (#2631 item 2).
 # (Residual: an escape spliced inside the word `rerouted` on a post-header line is not seen
 # by this parser. Codex is launched with NO_COLOR=1 and FORCE_COLOR / CLICOLOR_FORCE
 # removed, so the source does not colour; the parser still fails closed on what it sees.)
 _VENDOR_INVOKE_SGR_CAP=32
 _VENDOR_INVOKE_REROUTE_MAX=512
 _vendor_invoke_parse_served() {
+    _vendor_invoke_nocase_isolated _vendor_invoke_parse_served_impl "$@"
+}
+
+_vendor_invoke_parse_served_impl() {
     local LC_ALL=C
     local line m="" e="" capped=0 n=0 seps=0 m_seen=0 e_seen=0 in_header=1 rr_seen=0 rr=""
     local sgr=$'\e\\[[0-9;:]*m'
@@ -603,6 +721,10 @@ _vendor_invoke_parse_served() {
 # and, for #2616, DETAIL may also be model_config_invalid (class harness, never
 # launched), model_rejected or model_mismatch (class vendor).
 vendor_invoke() {
+    _vendor_invoke_nocase_isolated _vendor_invoke_impl "$@"
+}
+
+_vendor_invoke_impl() {
     local vendor="$1" timeout_sec="$2" prompt_file="$3" stdout_file="$4"
     shift 4
     local extra=("$@")
@@ -716,10 +838,26 @@ vendor_invoke() {
         < "$prompt_file" > "$stdout_file" 2> "$stderr_file" || rc=$?
     VENDOR_INVOKE_RC="$rc"
 
-    raw_stderr="$(cat "$stderr_file" 2>/dev/null || true)"
-    VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr")"
+    # #2631 item 6 (CWE-158): command substitution silently drops NUL bytes, which could
+    # splice a key (`mo\0del: x`) or hide a value. Detect a NUL by byte counts (tr/wc), read
+    # the stderr with NULs removed (no "ignored null byte" warning), and fail closed below.
+    local stderr_nul=0 sz_all sz_nonul
+    sz_all="$(wc -c < "$stderr_file" 2>/dev/null | tr -d '[:space:]')"
+    sz_nonul="$(tr -d '\000' < "$stderr_file" 2>/dev/null | wc -c | tr -d '[:space:]')"
+    [[ "$sz_all" != "$sz_nonul" ]] && stderr_nul=1
+    raw_stderr="$(tr -d '\000' < "$stderr_file" 2>/dev/null || true)"
     rm -f "$stderr_file"
-    [[ "$vendor" == "codex" ]] && _vendor_invoke_parse_served "$raw_stderr"
+    if [[ "$vendor" == "codex" ]]; then
+        VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr" codex)"
+        _vendor_invoke_parse_served "$raw_stderr"
+        if [[ "$stderr_nul" -eq 1 ]]; then
+            VENDOR_INVOKE_SERVED_MODEL="<invalid>"
+            VENDOR_INVOKE_SERVED_EFFORT="<invalid>"
+            _VENDOR_INVOKE_SERVED_MISMATCH=1
+        fi
+    else
+        VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr")"
+    fi
 
     [[ -s "$stdout_file" ]] && stdout_bytes="$(wc -c < "$stdout_file" | tr -d '[:space:]')"
 
@@ -742,7 +880,7 @@ vendor_invoke() {
         # would be exactly the misdiagnosis this ADR exists to remove.
         VENDOR_INVOKE_CLASS="harness"; VENDOR_INVOKE_DETAIL="arg_parse_failed"
         echo "vendor_invoke: '${base[0]}' rejected its own invocation flags (arg_parse_failed, rc=2) — fix the flags shipped in this repo; this is not a vendor-side failure" >&2
-    elif [[ "$rc" -ne 0 && "$vendor" == "codex" && "$raw_stderr" =~ (^|$'\n')ERROR:[^$'\n']*(model[[:space:]]+is[[:space:]]+not[[:space:]]+supported|model_not_found) ]]; then
+    elif [[ "$rc" -ne 0 && "$vendor" == "codex" && "$raw_stderr" =~ (^|$'\n')ERROR:[^$'\n']*(model[[:blank:]]+is[[:blank:]]+not[[:blank:]]+supported|model_not_found) ]]; then
         # #2616: the server refused the pinned model. Never retried with another.
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="model_rejected"
     elif [[ "$rc" -ne 0 ]]; then
