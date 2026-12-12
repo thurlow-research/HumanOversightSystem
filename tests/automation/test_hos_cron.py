@@ -2378,6 +2378,8 @@ class TestBranchCounts:
             "elif mode == 'forged':\n"
             "    print(valid + '; rm -rf /')\n"
             "    print('BRANCH-COUNTS role=worker local=1\\nlocal_recorded=1 remote=1 threshold=5 over=1')\n"
+            "elif mode == 'suffix':\n"
+            "    print(valid + os.environ['HOS_TEST_BC_SUFFIX'])\n"
             "elif mode == 'two':\n"
             "    print(valid)\n"
             "    print(valid.replace('local=3', 'local=9'))\n"
@@ -2400,7 +2402,7 @@ class TestBranchCounts:
         recs = cron.audit_records("cycle-branch-counts")
         assert len(recs) == 1
         assert (recs[0]["role"], recs[0]["local"], recs[0]["local_recorded"]) == ("worker", 3, 1)
-        assert (recs[0]["remote"], recs[0]["threshold"], recs[0]["over"]) == (2, 5, 0)
+        assert (recs[0]["remote"], recs[0]["threshold"], recs[0]["over"]) == (2, 40, 0)
         (call,) = self.bc_calls(stub)
         assert "--role worker" in call and "--local-only" not in call
 
@@ -2441,11 +2443,16 @@ class TestBranchCounts:
         assert self.bc_calls(stub) == []
         assert cron.audit_records("cycle-branch-counts") == []
 
-    def test_h5_invalid_threshold_falls_back_to_5(self, cron, stub):
+    def test_h5_invalid_threshold_falls_back_to_40(self, cron, stub):
         r = cron.run(env_overrides={"HOS_BRANCH_COUNT_WARN": "abc"})
-        assert "WARN: invalid HOS_BRANCH_COUNT_WARN — using 5 (#2288)" in r.stdout
+        assert "WARN: invalid HOS_BRANCH_COUNT_WARN — using 40 (#2288)" in r.stdout
         (call,) = self.bc_calls(stub)
-        assert "--threshold 5" in call
+        assert "--threshold 40" in call
+
+    def test_h5_unset_threshold_defaults_to_40(self, cron, stub):
+        cron.run()
+        (call,) = self.bc_calls(stub)
+        assert "--threshold 40" in call
 
     def test_h5_valid_threshold_is_passed(self, cron, stub):
         cron.run(env_overrides={"HOS_BRANCH_COUNT_WARN": "12"})
@@ -2478,6 +2485,114 @@ class TestBranchCounts:
         cron.install_cycle_log()
         cron.run()
         assert cron.audit_records("cycle-branch-counts") == []
+
+    # ---- #2629 S2: keep fields (TD H9-H14) ----
+    KEEP_FIELDS = ("keep_age_m", "keep_mode", "keep_total", "keep")
+
+    def _suffix_run(self, cron, suffix):
+        r = cron.run(env_overrides={"HOS_TEST_BC_MODE": "suffix", "HOS_TEST_BC_SUFFIX": suffix})
+        assert r.returncode == 0, r.stdout + r.stderr
+        (rec,) = cron.audit_records("cycle-branch-counts")
+        return r, rec
+
+    def test_h9_keep_fields_are_audited(self, cron, stub):
+        _, rec = self._suffix_run(
+            cron, " keep_age_m=42 keep_mode=on keep_total=7 keep=grace:5,unlanded-open-issue:2"
+        )
+        assert (rec["keep_age_m"], rec["keep_mode"], rec["keep_total"]) == (42, "on", 7)
+        assert rec["keep"] == "grace:5,unlanded-open-issue:2"
+        assert (rec["local"], rec["local_recorded"], rec["remote"]) == (3, 1, 2)
+        assert "reason" not in rec
+
+    def test_h10_old_format_line_still_audits_counts_with_unknown_keep(self, cron, stub):
+        r = cron.run()
+        assert r.returncode == 0, r.stdout + r.stderr
+        (rec,) = cron.audit_records("cycle-branch-counts")
+        assert rec["local"] == 3 and "reason" not in rec
+        assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
+
+    def test_h11_forged_keep_tail_is_no_report(self, cron, stub):
+        r, rec = self._suffix_run(
+            cron, " keep_age_m=1 keep_mode=on keep_total=1 keep=grace:1; rm -rf /"
+        )
+        assert rec["reason"] == "no-report"
+        assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
+        assert "rm -rf" not in json.dumps(cron.audit_records("cycle-branch-counts"))
+
+    def test_h12_oversize_keep_list_audits_counts_but_not_the_list(self, cron, stub):
+        long_list = ",".join(["grace:1"] * 160)
+        assert len(long_list) > 1024
+        _, rec = self._suffix_run(
+            cron, f" keep_age_m=1 keep_mode=on keep_total=160 keep={long_list}"
+        )
+        assert rec["local"] == 3 and "reason" not in rec
+        assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
+
+    def test_h13_partially_unknown_keep_is_all_unknown(self, cron, stub):
+        _, rec = self._suffix_run(cron, " keep_age_m=3 keep_mode=unknown keep_total=7 keep=grace:7")
+        assert rec["local"] == 3 and "reason" not in rec
+        assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
+
+    @pytest.mark.parametrize("mode", ["rc1", "garbage"])
+    def test_h14_failure_paths_carry_unknown_keep_fields(self, cron, stub, mode):
+        cron.run(env_overrides={"HOS_TEST_BC_MODE": mode})
+        (rec,) = cron.audit_records("cycle-branch-counts")
+        assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
+
+    @pytest.mark.skipif(shutil.which("timeout") is None, reason="needs timeout(1)")
+    def test_h14_timeout_path_carries_unknown_keep_fields(self, cron, stub):
+        launcher = cron.copy_launcher(with_lib=True)
+        launcher.write_text(
+            launcher.read_text().replace("timeout --kill-after=10 90", "timeout --kill-after=1 1")
+        )
+        launcher.chmod(0o755)
+        cron.run(launcher=launcher, env_overrides={"HOS_TEST_BC_MODE": "sleep"}, timeout=25)
+        (rec,) = cron.audit_records("cycle-branch-counts")
+        assert all(rec[k] == "unknown" for k in self.KEEP_FIELDS)
+
+
+# ── #2629 S2: the gated-marker grep is a whole-line match (pattern-level negatives) ──
+GATED_GREP_RE = re.compile(r'''grep -qxE '([^']+)' "\$_gate_err"''')
+GATED_PRIMARY = (
+    "select_work_candidates: ALL-CANDIDATES-GATED 3 of 4 in-milestone issues"
+    " are held for human authorization"
+)
+
+
+def _gated_pattern() -> str:
+    matches = GATED_GREP_RE.findall(HOS_CRON.read_text())
+    assert len(matches) == 1, "the gated-marker grep line was not found exactly once"
+    return matches[0]
+
+
+class TestGatedMarkerAnchor:
+    @staticmethod
+    def _grep_rc(tmp_path: Path, line: str) -> int:
+        f = tmp_path / "gate_err"
+        f.write_text(line + "\n")
+        return subprocess.run(
+            ["grep", "-qxE", _gated_pattern(), str(f)],
+            env={**os.environ, "LC_ALL": "C"},
+        ).returncode
+
+    def test_g2_exact_primary_line_matches(self, tmp_path):
+        assert self._grep_rc(tmp_path, GATED_PRIMARY) == 0
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "x" + GATED_PRIMARY,
+            GATED_PRIMARY + " extra",
+            " " + GATED_PRIMARY,
+            "select_work_candidates: ALL-CANDIDATES-GATED reasons: no-codeowner-actor=1",
+            "select_work_candidates: INFO started-ignored n=1 stale=1 superseded=0 landed=0"
+            " branches=ALL-CANDIDATES-GATED",
+            "select_work_candidates: INFO started issue=#7"
+            " branch=worker-7-ALL-CANDIDATES-GATED-x-261212000000-1 age_days=0",
+        ],
+    )
+    def test_g2_near_misses_do_not_match(self, tmp_path, line):
+        assert self._grep_rc(tmp_path, line) == 1
 
 
 # ───────────────────────────── Thin-env hardening ──────────────────────────
@@ -5380,7 +5495,7 @@ class TestWorkerBranchReap:
             "--kill-after=10 120 scripts.automation.readopt reap-landed --grace-secs 300",
             "--kill-after=10 300 scripts.automation.readopt reap-orphans --max-deletions 25",
             # #2288 S4: the read-only count is bounded at 90s.
-            "--kill-after=10 90 scripts.automation.readopt branch-counts --role worker --threshold 5",
+            "--kill-after=10 90 scripts.automation.readopt branch-counts --role worker --threshold 40",
         ]
 
     def test_w18_remote_skipped_field_must_be_exactly_1(self, cron):
@@ -6066,6 +6181,43 @@ class TestSelectionGateCallerContract:
         # AM-32's binding requirement is about the complete=NO arm below.
         assert "skipping before git sync (#1395)" in r.stdout
         assert not cron.claude_ran()
+
+    GATED_LINE = (
+        "select_work_candidates: ALL-CANDIDATES-GATED 1 of 1 in-milestone issues"
+        " are held for human authorization"
+    )
+
+    def _stub_selector(self, cron, stderr_line):
+        """#2629 S2: a committed selector stub that prints one stderr line and exits 0."""
+        _write_exec(
+            cron.repo / "scripts" / "framework" / "select_work_candidates.py",
+            f"import sys\nprint({stderr_line!r}, file=sys.stderr)\n",
+        )
+        cron.anchor_repo()
+        return cron.run(
+            env_overrides={
+                "HOS_TEST_MILESTONELESS_ISSUES": "",
+                "HOS_TEST_OPEN_PR_NUMS": "",
+                "HOS_TARGET_RELEASE": "v0.6.1",
+                "HOS_TARGET_MILESTONE_NUMBER": "7",
+            }
+        )
+
+    def test_g1_branch_name_holding_the_marker_does_not_fire_the_gated_line(self, cron):
+        """#2629 S2: an INFO started line whose branch name contains the marker is not the
+        gated line (whole-line anchor)."""
+        r = self._stub_selector(
+            cron,
+            "select_work_candidates: INFO started issue=#7"
+            " branch=worker-7-ALL-CANDIDATES-GATED-x-261212000000-1 age_days=0",
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "ALL WORK CANDIDATES GATED" not in r.stdout
+
+    def test_g2_exact_primary_line_fires_the_gated_line(self, cron):
+        r = self._stub_selector(cron, self.GATED_LINE)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "ALL WORK CANDIDATES GATED" in r.stdout
 
     def test_all_candidates_gated_incomplete_emits_both_log_lines_and_proceeds(self, cron):
         """F30, the complete=no arm (AM-32/RP4-2): a quarantined events query

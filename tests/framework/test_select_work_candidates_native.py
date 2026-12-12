@@ -482,6 +482,22 @@ class TestContractPreserved:
         assert not any("#91" in ln for ln in gated_lines)
         assert PREFIX + "EXCLUDED issues: #91(blocked-by-open-issue)" in err
 
+    def test_ex2c_emission_matches_the_launchers_whole_line_anchor(self, gate_repo, stub, capsys):
+        """#2629 S2: bin/hos-cron greps the gated marker as a whole line; the emission and the
+        anchor must not drift apart."""
+        src = (Path(__file__).resolve().parents[2] / "bin" / "hos-cron").read_text()
+        found = re.findall(r'''grep -qxE '([^']+)' "\$_gate_err"''', src)
+        assert len(found) == 1, "the launcher's gated-marker grep was not found exactly once"
+        stub.issue_pages[1] = [
+            _issue(90, user=_OUTSIDER["user"], user_type=_OUTSIDER["user_type"]),
+        ]
+        stub.events_pages[90] = {1: []}
+        rc, out, err = run_gate(capsys)
+        assert [ln for ln in err if re.fullmatch(found[0], ln)] == [
+            PREFIX
+            + "ALL-CANDIDATES-GATED 1 of 1 in-milestone issues are held for human authorization"
+        ]
+
     def test_ex3_all_excluded_is_a_complete_empty_determination(self, gate_repo, stub, capsys):
         stub.issue_pages[1] = [
             _issue(1, deps=_BLOCKED),

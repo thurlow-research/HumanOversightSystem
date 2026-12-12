@@ -384,6 +384,16 @@ class TestWorkerPromptStatesTheOrdering:
         assert "does not skip a level" in text
         assert "a merged spec is not done" in text.lower()
 
+    def test_p1_started_branch_bullet_states_the_newest_live_attempt_rule(self):
+        """#2629 S2: the prompt and worker.md describe the newest-attempt, 7-day rule."""
+        text = (ROOT / "bootstrap" / "worker-cron-prompt.md").read_text()
+        (bullet,) = [ln for ln in text.splitlines() if ln.startswith("- `[started:branch]`:")]
+        assert "The selector only marks a branch started when merging it into" not in text
+        assert "newest local `worker-<N>-*` attempt" in bullet
+        assert "in the last 7 days" in bullet
+        agent = (ROOT / ".claude" / "agents" / "worker.md").read_text()
+        assert "newest local attempt branch, active in the last 7 days" in agent
+
 
 def test_module_docstring_documents_the_stage_key():
     assert "stage" in (swc.__doc__ or "") and "#2155" in swc.__doc__

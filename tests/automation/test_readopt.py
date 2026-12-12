@@ -3034,7 +3034,9 @@ def test_dh19_open_pr_from_other_repo_does_not_block_delete(repo, capsys):
 BC_RE = re.compile(
     r"^BRANCH-COUNTS role=(worker|overseer) local=([0-9]+|unknown)"
     r" local_recorded=([0-9]+|unknown) remote=([0-9]+|unknown|skipped)"
-    r" threshold=([0-9]+) over=([01])$"
+    r" threshold=([0-9]+) over=([01])"
+    r"( keep_age_m=([0-9]+|unknown) keep_mode=(on|dry-run|unknown) keep_total=([0-9]+|unknown)"
+    r" keep=(none|unknown|[a-z-]+:[0-9]+(,[a-z-]+:[0-9]+)*))?$"
 )
 BC_SHA = "a" * 40
 
@@ -3063,7 +3065,7 @@ def test_c1_local_excludes_protected_and_current(repo, capsys):
     bc_branches(repo, "cur", "a", "b", "release/x", current="cur")
     rc, line, out = bc(repo, capsys, remote_heads=bc_heads("main"), pulls=fake_pulls([]))
     assert rc == 0
-    assert "local=2 " in line and "remote=0 " in line and line.endswith("over=0")
+    assert "local=2 " in line and "remote=0 " in line and " over=0 " in line
     assert out == [line]
 
 
@@ -3096,8 +3098,8 @@ def test_c5_remote_failures_give_unknown(repo, capsys, monkeypatch):
     def api_down(state):
         raise readopt.github.GitHubError("api down")
 
-    _, line, _ = bc(repo, capsys, remote_heads=bc_heads("main"), pulls=api_down)
-    assert "remote=unknown" in line and "local=7 " in line and line.endswith("over=1")
+    _, line, _ = bc(repo, capsys, remote_heads=bc_heads("main"), pulls=api_down, threshold=5)
+    assert "remote=unknown" in line and "local=7 " in line and " over=1 " in line
 
     def ls_fail(pat):
         raise readopt.GitError("ls-remote failed")
@@ -3117,7 +3119,7 @@ def test_c5_unknown_remote_alone_is_not_over(repo, capsys):
         raise readopt.github.GitHubError("api down")
 
     _, line, _ = bc(repo, capsys, remote_heads=bc_heads("main"), pulls=api_down)
-    assert "remote=unknown" in line and line.endswith("over=0")
+    assert "remote=unknown" in line and " over=0 " in line
 
 
 def test_c6_local_only_never_touches_remote(repo, capsys):
@@ -3138,24 +3140,24 @@ def test_c6_local_only_never_touches_remote(repo, capsys):
 def test_c7_threshold_boundaries(repo, capsys):
     bc_branches(repo, *[f"x{i}" for i in range(5)])
     _, line, out = bc(repo, capsys, local_only=True, threshold=5)
-    assert line.endswith("over=0") and out == [line]
+    assert " over=0 " in line and out == [line]
     bc_branches(repo, "x5")
     _, line, out = bc(repo, capsys, local_only=True, threshold=5)
-    assert line.endswith("over=1")
+    assert " over=1 " in line
     assert out[1].startswith("WARN: branch count above threshold role=worker local=6 ")
     assert out[1].endswith("(#2288)")
     _, line, _ = bc(repo, capsys, local_only=True, threshold=0)
-    assert line.endswith("over=1")
+    assert " over=1 " in line
 
 
 def test_c7_remote_count_alone_drives_over_at_threshold_boundary(repo, capsys):
     five = bc_heads("main", *[f"s{i}" for i in range(5)])
     _, line, out = bc(repo, capsys, remote_heads=five, pulls=fake_pulls([]), threshold=5)
-    assert "local=0 " in line and "remote=5 " in line and line.endswith("over=0")
+    assert "local=0 " in line and "remote=5 " in line and " over=0 " in line
     assert out == [line]
     six = bc_heads("main", *[f"s{i}" for i in range(6)])
     _, line, out = bc(repo, capsys, remote_heads=six, pulls=fake_pulls([]), threshold=5)
-    assert "local=0 " in line and "remote=6 " in line and line.endswith("over=1")
+    assert "local=0 " in line and "remote=6 " in line and " over=1 " in line
     assert out[1].startswith("WARN: branch count above threshold ")
 
 
@@ -3233,7 +3235,7 @@ def test_c12_recorded_branches_still_count_toward_over(repo, capsys):
     for n in names:
         write_record(repo, n)
     _, line, _ = bc(repo, capsys, local_only=True, threshold=5)
-    assert "local=6 local_recorded=6 " in line and line.endswith("over=1")
+    assert "local=6 local_recorded=6 " in line and " over=1 " in line
 
 
 def test_c13_detached_head_is_normal_and_rc128_is_unknown(repo, capsys):
@@ -3285,7 +3287,10 @@ def test_c9_unsafe_names_never_printed_exact_output(repo, capsys):
     _, line, out = bc(repo, capsys, remote_heads=heads, pulls=fake_pulls([]))
     # Exactly the one report line (counts only): no branch name fragment can appear.
     assert out == [line]
-    assert line == "BRANCH-COUNTS role=worker local=0 local_recorded=0 remote=3 threshold=5 over=0"
+    assert line == (
+        "BRANCH-COUNTS role=worker local=0 local_recorded=0 remote=3 threshold=40 over=0"
+        + KEEP_UNKNOWN
+    )
 
 
 def test_c8_never_calls_remote_delete(repo, capsys, monkeypatch):
@@ -5135,3 +5140,479 @@ def test_prune_closed_default_lookup_gets_resolved_slug(repo, monkeypatch):
     _msg_branch(repo, "worker-80-x", "S1 work\n\nCloses #81")
     assert readopt.prune_attempts(repo, 80, issue_closed=True, issue_state=closed) == []
     assert seen == [("o", "r")]
+
+
+# =============================================================================
+# #2629 S2 reap-keep state: writer (K*), reader and line (R*)
+# =============================================================================
+# Isolation (A4): every test uses a tmp repo or an explicit keep_state path under
+# tmp_path; none touches the real clone's git directory.
+
+KEEP_AT = 1_800_000_000
+KEEP_OK = f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=3 reasons=grace:2,open-pr:1\n"
+KEEP_UNKNOWN = " keep_age_m=unknown keep_mode=unknown keep_total=unknown keep=unknown"
+
+
+def _ks(tmp_path: Path) -> Path:
+    return tmp_path / "ks" / "reap-keep.state"
+
+
+def _merged(repo, name, issue_old=True):
+    tip = make_old_branch(repo, name) if issue_old else make_branch(repo, name)
+    return pr(name, tip, merged=True)
+
+
+def test_k1_dry_run_tally_exact_line(repo, tmp_path):
+    state = _ks(tmp_path)
+    make_branch(repo, "worker-1-young")
+    landed = _merged(repo, "worker-2-landed")
+    now = time.time()
+    rc = reap(repo, now=now, dry_run=True, do_remote=False, keep_state=state, prs=[landed])
+    assert rc == 0
+    assert state.read_text() == (
+        f"REAP-KEEP v=1 at={int(now)} mode=dry-run total=2 reasons=grace:1,would-reap:1\n"
+    )
+
+
+def test_k2_real_run_deferred_and_reaped_not_tallied(repo, tmp_path):
+    state = _ks(tmp_path)
+    prs = [_merged(repo, "worker-3-a"), _merged(repo, "worker-4-b")]
+    make_branch(repo, "worker-5-young")
+    now = time.time()
+    rc = reap(repo, now=now, max_deletions=1, do_remote=False, keep_state=state, prs=prs)
+    assert rc == 0
+    assert len(branches(repo) & {"worker-3-a", "worker-4-b"}) == 1
+    assert state.read_text() == (
+        f"REAP-KEEP v=1 at={int(now)} mode=on total=2 reasons=deferred:1,grace:1\n"
+    )
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_k3_archive_failure_is_tallied(repo, tmp_path, monkeypatch, raises):
+    state = _ks(tmp_path)
+    d2_branch(repo)
+
+    def bad(git_, branch, tip):
+        if raises:
+            raise OSError("boom")
+        return False
+
+    monkeypatch.setattr(readopt, "_write_local_archive", bad)
+    assert reap(repo, issues={30: "closed"}, do_remote=False, keep_state=state) == 0
+    assert (
+        state.read_text()
+        == f"REAP-KEEP v=1 at={int(FAR)} mode=on total=1 reasons=archive-failed:1\n"
+    )
+    assert "worker-30-x" in branches(repo)
+
+
+def test_k4_delete_failure_is_tallied(repo, tmp_path, monkeypatch):
+    state = _ks(tmp_path)
+    prs = [_merged(repo, "worker-3-a")]
+    monkeypatch.setattr(readopt, "_delete_branch", lambda *a, **k: False)
+    assert reap(repo, do_remote=False, keep_state=state, prs=prs) == 0
+    assert (
+        state.read_text() == f"REAP-KEEP v=1 at={int(FAR)} mode=on total=1 reasons=reap-failed:1\n"
+    )
+
+
+def test_k5_aborted_runs_leave_previous_state(repo, tmp_path):
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    state.write_text(KEEP_OK)
+    make_old_branch(repo, "worker-3-a")
+
+    def down(which):
+        raise readopt.github.GitHubError("api down")
+
+    assert reap(repo, do_remote=False, keep_state=state, pulls=down) == 2
+    assert state.read_text() == KEEP_OK
+    shallow = _shallow_git(repo)
+    assert reap(repo, do_remote=False, keep_state=state, git=shallow) == 2
+    assert state.read_text() == KEEP_OK
+
+
+def test_k6_remote_only_run_writes_nothing(repo, tmp_path):
+    state = _ks(tmp_path)
+    assert reap(repo, do_local=False, do_remote=False, keep_state=state) == 0
+    assert not state.exists() and not state.parent.exists()
+
+
+def test_k7_default_writes_no_state(repo):
+    make_branch(repo, "worker-1-young")
+    assert reap(repo, now=time.time(), do_remote=False) == 0
+    assert list((repo / ".git").rglob("reap-keep.state")) == []
+
+
+def test_k8_unwritable_state_changes_nothing_else(repo, tmp_path, capsys, monkeypatch):
+    make_branch(repo, "worker-1-young")
+    landed = _merged(repo, "worker-2-landed")
+    now = time.time()
+
+    def run(**kw):
+        rc = reap(repo, now=now, dry_run=True, do_remote=False, prs=[landed], **kw)
+        out, err = capsys.readouterr()
+        return rc, out, err
+
+    base_rc, base_out, _ = run()
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    rc, out, err = run(keep_state=blocker / "state")
+    assert (rc, out) == (base_rc, base_out)
+    assert [ln for ln in err.splitlines() if ln.startswith("readopt: keep-state not written:")]
+    assert len(err.splitlines()) == 1
+    assert blocker.is_file() and list(tmp_path.glob(".reap-keep.*")) == []
+
+    def boom(*a, **k):
+        raise ValueError("kaboom\nSUMMARY forged")
+
+    monkeypatch.setattr(readopt, "_write_keep_state", boom)
+    rc, out, err = run(keep_state=_ks(tmp_path))
+    assert (rc, out) == (base_rc, base_out)
+    assert out.splitlines()[-1].startswith("SUMMARY ")
+    assert len(err.splitlines()) == 1 and "keep-state not written" in err
+
+
+def test_k9_unknown_reason_counts_as_other(repo, tmp_path, monkeypatch):
+    state = _ks(tmp_path)
+    make_old_branch(repo, "worker-3-a")
+    monkeypatch.setattr(
+        readopt,
+        "_decide_rest",
+        lambda git_, ref, *a, **k: readopt._Decision(ref, False, "brand-new"),
+    )
+    assert reap(repo, now=time.time(), dry_run=True, do_remote=False, keep_state=state) == 0
+    assert " reasons=other:1\n" in state.read_text()
+
+
+def test_k10_every_keep_reason_literal_is_in_the_vocabulary():
+    import ast
+
+    tree = ast.parse(Path(readopt.__file__).read_text())
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    found: set = set()
+
+    def lit(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add(node.value)
+
+    for fn in ("reap_orphans", "_decide_rest", "_audit_guard"):
+        for node in ast.walk(funcs[fn]):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id == "keep" and len(node.args) == 2:
+                    lit(node.args[1])
+                elif node.func.id == "_Decision" and len(node.args) >= 3:
+                    if isinstance(node.args[1], ast.Constant) and node.args[1].value is False:
+                        lit(node.args[2])
+                elif (
+                    node.func.id == "_fmt" and node.args and isinstance(node.args[0], ast.Constant)
+                ):
+                    if node.args[0].value == "KEEP":
+                        for kw in node.keywords:
+                            if kw.arg == "reason":
+                                lit(kw.value)
+            elif isinstance(node, ast.Assign):
+                pairs = [(t, node.value) for t in node.targets]
+                if isinstance(node.targets[0], ast.Tuple) and isinstance(node.value, ast.Tuple):
+                    pairs = list(zip(node.targets[0].elts, node.value.elts))
+                for tgt, val in pairs:
+                    if (isinstance(tgt, ast.Name) and tgt.id == "reason") or (
+                        isinstance(tgt, ast.Attribute) and tgt.attr == "reason"
+                    ):
+                        lit(val)
+            elif fn == "_audit_guard" and isinstance(node, ast.Return) and node.value is not None:
+                for sub in ast.walk(node.value):
+                    lit(sub)
+    allowed = readopt.KEEP_STATE_REASONS | {
+        "current-branch",
+        "worktree",
+        "protected-name",
+        "remote-tip-not-local",
+    }
+    assert found, "no reason literal found: the scan is broken"
+    assert found <= allowed, sorted(found - allowed)
+
+
+def test_k11_state_file_is_0600_atomic_and_replaces_symlinks(repo, tmp_path):
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_text("precious\n")
+    state.symlink_to(outside)
+    make_branch(repo, "worker-1-young")
+    assert reap(repo, now=time.time(), dry_run=True, do_remote=False, keep_state=state) == 0
+    assert outside.read_text() == "precious\n"
+    assert state.is_file() and not state.is_symlink()
+    assert (state.stat().st_mode & 0o777) == 0o600
+    assert [p.name for p in state.parent.iterdir()] == ["reap-keep.state"]
+
+
+def test_k12_cli_writes_state_in_the_common_dir(repo, tmp_path):
+    make_branch(repo, "worker-1-young")
+    state = repo / ".git" / "hos" / "reap-keep.state"
+    r = _run_cli(repo, "reap-orphans", "--dry-run", "--local-only")
+    assert r.returncode == 0, r.stderr
+    assert state.read_text().endswith(" mode=dry-run total=1 reasons=grace:1\n")
+    state.unlink()
+    wt = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "wt-branch", str(wt), "main")
+    r = _run_cli(wt, "reap-orphans", "--dry-run", "--local-only")
+    assert r.returncode == 0, r.stderr
+    assert state.is_file()
+
+
+def test_k13_printed_lines_identical_with_and_without_state(repo, tmp_path, capsys):
+    import shutil
+
+    d2_branch(repo, "worker-30-a")
+    make_branch(repo, "worker-30-b", "b.txt", "two\n")
+    make_branch(repo, "worker-30-d", "d.txt", "four\n")
+    git(
+        repo,
+        "update-ref",
+        archive_name("worker-30-a", git(repo, "rev-parse", "worker-30-a")),
+        "main",
+    )
+    prs = [_merged(repo, "worker-31-c", issue_old=False)]
+    twin = tmp_path / "twin"
+    shutil.copytree(repo, twin, symlinks=True)
+
+    def run(path, **kw):
+        rc = reap(path, issues={30: "closed"}, max_deletions=2, do_remote=False, prs=prs, **kw)
+        return rc, capsys.readouterr().out
+
+    for dry in (True, False):
+        state = tmp_path / f"ks-{dry}" / "reap-keep.state"
+        without = run(twin, dry_run=dry)
+        with_state = run(repo, dry_run=dry, keep_state=state)
+        assert with_state == without
+        assert state.is_file()
+        if not dry:
+            text = without[1]
+            assert "DEFERRED" in text and "reason=archive-failed" in text and "REAPED" in text
+            assert state.read_text().endswith(
+                " mode=on total=2 reasons=archive-failed:1,deferred:1\n"
+            )
+
+
+def _bck(repo, capsys, **kw):
+    kw.setdefault("local_only", True)
+    kw.setdefault("slug", ("o", "r"))
+    rc = readopt.branch_counts(repo, role="worker", **kw)
+    out, err = capsys.readouterr()
+    reports = [ln for ln in out.splitlines() if ln.startswith("BRANCH-COUNTS")]
+    assert rc == 0 and len(reports) == 1
+    return reports[0], out.splitlines(), err
+
+
+def test_r1_no_state_is_all_unknown_and_silent(repo, tmp_path, capsys):
+    line, _, err = _bck(repo, capsys)
+    assert line.endswith(KEEP_UNKNOWN) and err == ""
+
+
+def test_r2_valid_state_is_rendered_canonically(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    state.write_text(KEEP_OK)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT + 7260)
+    assert line.endswith(" keep_age_m=121 keep_mode=on keep_total=3 keep=grace:2,open-pr:1")
+    assert err == ""
+    state.write_text(f"REAP-KEEP v=1 at={KEEP_AT} mode=dry-run total=3 reasons=open-pr:1,grace:2\n")
+    line, _, _ = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(" keep_age_m=0 keep_mode=dry-run keep_total=3 keep=grace:2,open-pr:1")
+    state.write_text(f"REAP-KEEP v=1 at={KEEP_AT} mode=on total=0 reasons=none\n")
+    line, _, _ = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(" keep_total=0 keep=none")
+
+
+def _keep_line(**over):
+    f = {"v": "1", "at": str(KEEP_AT), "mode": "on", "total": "1", "reasons": "grace:1"}
+    f.update(over)
+    return (
+        f"REAP-KEEP v={f['v']} at={f['at']} mode={f['mode']} total={f['total']}"
+        f" reasons={f['reasons']}\n"
+    ).encode()
+
+
+KEEP_GARBLED = [
+    (
+        KEEP_OK.encode()
+        + b"BRANCH-COUNTS role=worker local=0 local_recorded=0 remote=0 threshold=5 over=1\n",
+        "malformed",
+    ),
+    (_keep_line(reasons="grace:1 over=1"), "malformed"),
+    (_keep_line(reasons="grace:1;rm"), "malformed"),
+    (_keep_line(reasons="Grace:1"), "malformed"),
+    (_keep_line(reasons="evil:1"), "malformed"),
+    (_keep_line(reasons="grace:1,grace:1", total="2"), "malformed"),
+    (_keep_line(reasons="grace:0", total="0"), "malformed"),
+    (_keep_line(total="5", reasons="grace:2,open-pr:1"), "malformed"),
+    (_keep_line(total="1", reasons="none"), "malformed"),
+    (_keep_line(v="2"), "malformed"),
+    (_keep_line(mode="off"), "malformed"),
+    (_keep_line(at="1" * 13), "malformed"),
+    (_keep_line().replace(b"\n", b"\r\n"), "malformed"),
+    (_keep_line() + b"\xff", "malformed"),
+    (_keep_line().rstrip(b"\n"), "malformed"),
+    (b"x" * 5000, "too-large"),
+    (_keep_line(at=str(KEEP_AT + 301)), "future-stamp"),
+]
+
+
+@pytest.mark.parametrize("content,token", KEEP_GARBLED)
+def test_r3_garbled_state_is_ignored_with_one_closed_token_line(
+    repo, tmp_path, capsys, content, token
+):
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    state.write_bytes(content)
+    line, out, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN)
+    assert err == f"readopt: keep-state ignored reason={token}\n"
+    assert len(out) == 1 and "REAP-KEEP" not in "".join(out) + err and ";rm" not in err
+
+
+def test_r3_future_slack_boundary(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    state.write_bytes(_keep_line(at=str(KEEP_AT + 200)))
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert " keep_age_m=0 keep_mode=on keep_total=1 keep=grace:1" in line and err == ""
+
+
+def test_r3_special_files_are_ignored(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    target = tmp_path / "real-state"
+    target.write_text(KEEP_OK)
+    state.symlink_to(target)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN) and err == "readopt: keep-state ignored reason=unreadable\n"
+    state.unlink()
+    os.mkfifo(state)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN) and err == "readopt: keep-state ignored reason=not-regular\n"
+    state.unlink()
+    state.mkdir()
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN) and err == "readopt: keep-state ignored reason=not-regular\n"
+
+
+def test_r4_warn_line_carries_the_keep_fields(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    state.parent.mkdir()
+    state.write_text(KEEP_OK)
+    bc_branches(repo, "a")
+    _, out, _ = _bck(repo, capsys, keep_state=state, now=KEEP_AT, threshold=0)
+    assert out[1].startswith("WARN: branch count above threshold role=worker local=1 ")
+    assert out[1].endswith(" keep_age_m=0 keep_mode=on keep_total=3 keep=grace:2,open-pr:1 (#2288)")
+
+
+def test_r5_default_threshold_is_40(repo, capsys):
+    assert readopt.DEFAULT_BRANCH_COUNT_THRESHOLD == 40
+    for i in range(40):
+        git(repo, "branch", f"x{i}", "main")
+    line, _, _ = _bck(repo, capsys)
+    assert " local=40 " in line and " threshold=40 over=0 " in line
+    git(repo, "branch", "x40", "main")
+    line, _, _ = _bck(repo, capsys)
+    assert " local=41 " in line and " over=1 " in line
+
+
+def _bc_re() -> str:
+    src = (Path(readopt.__file__).resolve().parents[2] / "bin" / "hos-cron").read_text()
+    m = re.search(r"^\s*_BC_RE='([^']+)'$", src, re.M)
+    assert m, "_BC_RE not found in bin/hos-cron"
+    return m.group(1)
+
+
+def _bash_groups(line: str):
+    """BASH_REMATCH of ``line`` against bin/hos-cron's _BC_RE, or None on no match."""
+    r = subprocess.run(
+        [
+            "bash",
+            "-c",
+            '[[ "$1" =~ $2 ]] || exit 7; printf "%s\\n" "${BASH_REMATCH[@]}"',
+            "_",
+            line,
+            _bc_re(),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return None if r.returncode == 7 else r.stdout.split("\n")
+
+
+def test_r6_real_cli_keep_fields_reach_the_shell_groups(repo):
+    first = _run_cli(repo, "branch-counts", "--role", "overseer", "--local-only")
+    line = [ln for ln in first.stdout.splitlines() if ln.startswith("BRANCH-COUNTS")][0]
+    groups = _bash_groups(line)
+    assert groups is not None and groups[8] == "unknown"
+    state = readopt.keep_state_path(readopt.make_git(repo), repo)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(
+        f"REAP-KEEP v=1 at={int(time.time())} mode=on total=3 reasons=grace:2,open-pr:1\n"
+    )
+    second = _run_cli(repo, "branch-counts", "--role", "overseer", "--local-only")
+    line = [ln for ln in second.stdout.splitlines() if ln.startswith("BRANCH-COUNTS")][0]
+    groups = _bash_groups(line)
+    assert groups is not None and groups[11] == "grace:2,open-pr:1" and groups[9] == "on"
+
+
+KEEP_BASE = "BRANCH-COUNTS role=worker local=1 local_recorded=0 remote=skipped threshold=40 over=0"
+KEEP_TAIL = " keep_age_m=1 keep_mode=on keep_total=1 keep=grace:1"
+
+
+def test_r6_old_format_line_still_matches_without_a_keep_group():
+    groups = _bash_groups(KEEP_BASE)
+    assert groups is not None and groups[7] == ""
+    assert _bash_groups(KEEP_BASE + KEEP_TAIL) is not None
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        " keep_age_m=1 keep_mode=on keep_total=1 keep=grace:1; rm -rf /",
+        " keep_age_m=1 keep_mode=on keep_total=1 keep=grace:1 over=1",
+        " keep_age_m=1 keep_mode=on keep_total=1 keep=Grace:1",
+        " keep_age_m=1 keep_mode=on keep_total=1 keep=grace:1,",
+        " keep_age_m=1 keep_mode=off keep_total=1 keep=grace:1",
+        " keep_age_m=1 keep_mode=on keep_total=1",
+    ],
+)
+def test_r6_forged_keep_tails_do_not_match_the_shell_regex(tail):
+    assert _bash_groups(KEEP_BASE + tail) is None
+
+
+def test_r7_reap_then_counts_reconcile(repo, tmp_path):
+    for i in range(3):
+        make_branch(repo, f"worker-{i + 1}-young")
+    r = _run_cli(repo, "reap-orphans", "--dry-run", "--local-only")
+    assert r.returncode == 0, r.stderr
+    r = _run_cli(repo, "branch-counts", "--role", "overseer", "--local-only")
+    line = [ln for ln in r.stdout.splitlines() if ln.startswith("BRANCH-COUNTS")][0]
+    assert " local=3 " in line and " keep_total=3 " in line and " keep_mode=dry-run " in line
+
+
+def test_k14_remote_delete_after_local_reap_does_not_corrupt_the_tally(repo, tmp_path, capsys):
+    """The local tally must survive the remote phase's own per-ref result variable."""
+    state = _ks(tmp_path)
+    make_branch(repo, "worker-1-young")
+    landed = _merged(repo, "worker-2-landed")
+    tip = make_old_branch(repo, "worker-30-x")
+    push_branch(repo, "worker-30-x")
+    git(repo, "branch", "-D", "worker-30-x")
+    now = time.time()
+    rc = reap(
+        repo,
+        now=now,
+        issues={30: "closed"},
+        prs=[landed],
+        remote_heads=lambda pat: [("worker-30-x", tip)],
+        remote_delete=lambda items: {b: True for b, _ in items},
+        remote_archive=lambda items: {b: True for b, _ in items},
+        keep_state=state,
+    )
+    out = capsys.readouterr().out
+    assert rc == 0 and "REAPED branch=worker-30-x" in out and "REAPED branch=worker-2-landed" in out
+    assert state.read_text() == f"REAP-KEEP v=1 at={int(now)} mode=on total=1 reasons=grace:1\n"
