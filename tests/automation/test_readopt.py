@@ -6289,6 +6289,17 @@ def test_s16c_foreign_group_not_writable_hos_is_accepted(tmp_path, capsys):
     assert capsys.readouterr().err == ""
 
 
+def test_s16d_group_writable_hos_is_judged_against_the_effective_gid(tmp_path, capsys, monkeypatch):
+    # A group-writable hos/ whose group is the *effective* gid is accepted even when the
+    # real gid differs (setgid process); the check must use getegid, not getgid.
+    state = _foreign_gid_hos(tmp_path, 0o775)
+    foreign_gid = state.parent.parent.stat().st_gid
+    monkeypatch.setattr(readopt.os, "getegid", lambda: foreign_gid)
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+    readopt._write_keep_state(state, KEEP_AT + 5, "on", {"grace": 1})
+    assert capsys.readouterr().err == ""
+
+
 def test_s14_writer_never_reuses_an_existing_temp_name(tmp_path, capsys, monkeypatch):
     # O_EXCL: a pre-planted file at the temp name is not opened or written through.
     state = _ks(tmp_path)
