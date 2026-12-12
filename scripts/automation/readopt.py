@@ -20,7 +20,7 @@ reap-orphans   #2286: delete orphaned local branches (recorded or not) and
                head, #2288) by PR, issue and content state, after
                a grace period. Never touches open-PR heads or unlanded work on
                open issues. Records its local outcome tally in
-               ``<git-common-dir>/hos/reap-keep.state`` (#2629).
+               ``<git-common-dir>/hos/keep-state/reap-keep.state`` (#2629).
 branch-counts  #2288: read-only. Print one ``BRANCH-COUNTS`` line with the local
                branch count, its recorded sub-count and the remote stray-head count,
                and the KEEP-reason breakdown of the last completed reap-orphans run
@@ -1643,7 +1643,7 @@ def reap_orphans(
             return
         try:
             # A listing failure raises here, so no state is written (never a skewed tally).
-            counted = _counted_local_branches(git)
+            counted = _local_branch_snapshot(git)
             tally = _keep_tally(ordered, keep_outcome, dry_run, counted)
             _write_keep_state(keep_state, int(now), "dry-run" if dry_run else "on", tally)
         except Exception as exc:  # the tally must never change rc, stdout or SUMMARY
@@ -1800,30 +1800,37 @@ _KEEP_STATE_RE = re.compile(
 
 
 def keep_state_path(git: GitRunner, repo: Path) -> Path:
-    """``<git-common-dir>/hos/reap-keep.state``; raises GitError like ``store_dir``."""
-    return store_dir(git, repo).parent / "reap-keep.state"
+    """``<git-common-dir>/hos/keep-state/reap-keep.state``; raises GitError like
+    ``store_dir``. The tally lives in its own owner-only directory because ``hos/`` is made
+    by ``branch_ownership.sh`` and may be group-writable (CWE-732). The legacy
+    ``hos/reap-keep.state`` is neither read, migrated nor deleted: every reap-orphans run
+    recomputes the whole tally, so the next run repopulates this location, and reading the
+    legacy file would trust the group-writable directory this path stops trusting."""
+    return store_dir(git, repo).parent / "keep-state" / "reap-keep.state"
 
 
 def _keep_tally(
     ordered: "list[_Decision]",
     outcome: "dict[int, str]",
     dry_run: bool,
-    counted: "Sequence[str]",
+    counted: "Sequence[tuple[str, str]]",
 ) -> "dict[str, int]":
-    """Final outcome per counted local branch, from ONE final snapshot (CWE-362).
+    """Final outcome per counted local branch, from ONE coherent snapshot (CWE-362).
 
-    ``counted`` is ``_counted_local_branches`` taken at publication, so ``keep_total`` equals
-    the ``local`` of a ``branch-counts`` run on the same snapshot. A counted name with no
-    local decision (created after classification) is ``other``; a branch kept as ``worktree``
+    ``counted`` is ``_local_branch_snapshot`` taken at publication as (name, tip) pairs, so
+    ``keep_total`` equals the ``local`` of a ``branch-counts`` run on the same snapshot. A
+    counted name with no local decision (created after classification), or whose decision
+    was made on a different tip (advanced or recreated since; CWE-367), is ``other``; a
+    branch kept as ``worktree``
     or ``current-branch`` that is counted now was released before publication
     (``worktree-released``); a real-run ``reaped`` outcome for a name that still exists is
     ``other``. Decisions for names no longer counted (deleted, or now checked out) are
     ignored."""
     local = {d.ref.name: d for d in ordered if d.ref.where == "local"}
     tally: "dict[str, int]" = {}
-    for name in counted:
+    for name, tip in counted:
         d = local.get(name)
-        if d is None:
+        if d is None or d.ref.tip != tip:
             key = "other"
         elif not d.reap:
             key = "worktree-released" if d.reason in ("worktree", "current-branch") else d.reason
@@ -1844,20 +1851,13 @@ _KEEP_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 def _open_keep_dir(directory: Path) -> int:
     """Open the state directory as a dirfd without following a symlink (CWE-61) and refuse it
-    unless it is a directory owned by the running user, not other-writable, and, when
-    group-writable, owned by the running user's group. (The live ``hos/`` is made by
-    ``branch_ownership.sh`` under the process umask, 0775 with a user-private group, so a
-    blanket group-writable refusal would leave the tally permanently ``unknown``.) Raises
-    OSError when it cannot be opened or is refused; the caller closes the fd."""
+    unless it is a directory owned by the running user with no group or other permission
+    bit (CWE-732). Used by both the writer and the reader. Raises OSError when it cannot
+    be opened or is refused; the caller closes the fd."""
     fd = os.open(directory, _KEEP_DIR_FLAGS)
     try:
         st = os.fstat(fd)
-        if (
-            not stat.S_ISDIR(st.st_mode)
-            or st.st_uid != os.geteuid()
-            or st.st_mode & 0o002
-            or (st.st_mode & 0o020 and st.st_gid != os.getegid())
-        ):
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
             raise PermissionError("bad-dir")
     except BaseException:
         os.close(fd)
@@ -1869,20 +1869,26 @@ def _write_keep_state(path: Path, at: int, mode: str, tally: "dict[str, int]") -
     """Atomically replace ``path`` with the one-line tally. An OSError, or a short or
     zero-byte write (CWE-252), prints one stderr line and returns without replacing the
     previous file; the exit code and stdout of the caller never change. The ``hos/``
-    directory (its parents are not created) is made 0700 when absent; an existing one is
-    opened without following symlinks and refused (one ``bad-dir`` line, nothing written)
-    unless ``_open_keep_dir`` accepts it. Every later operation is relative to that
-    directory fd (CWE-61)."""
+    directory (when absent; an existing one is never chmod-ed, it belongs to
+    ``branch_ownership.sh``) and the ``keep-state/`` directory are made 0700; an existing
+    ``keep-state/`` is opened without following symlinks and refused (one ``bad-dir`` line,
+    nothing written, never repaired) unless ``_open_keep_dir`` accepts it. Every later
+    operation is relative to that directory fd (CWE-61).
+
+    Residual: a member of a shared group can rename the whole ``keep-state/`` entry inside a
+    group-writable ``hos/`` and later restore it, replaying an older tally; the replay
+    carries its own true ``at=`` stamp, so ``keep_age_m`` exposes it."""
     pairs = sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))
     reasons = ",".join(f"{k}:{v}" for k, v in pairs) or "none"
     line = f"REAP-KEEP v=1 at={at} mode={mode} total={sum(tally.values())} reasons={reasons}\n"
     dfd: Optional[int] = None
     tmp: Optional[str] = None
     try:
-        try:
-            os.mkdir(path.parent, 0o700)
-        except FileExistsError:
-            pass
+        for directory in (path.parent.parent, path.parent):
+            try:
+                os.mkdir(directory, 0o700)
+            except FileExistsError:
+                pass
         try:
             dfd = _open_keep_dir(path.parent)
         except OSError:
@@ -2235,23 +2241,51 @@ def delete_head(
 DEFAULT_BRANCH_COUNT_THRESHOLD = 40
 
 
-def _counted_local_branches(git: GitRunner) -> "list[str]":
-    """The local branch names ``branch-counts`` counts as ``local``: every refs/heads name
-    except protected names, the current branch and every worktree-checked-out branch. One
-    definition shared with the reap-keep tally (#2629). Raises GitError on any listing
-    failure, including a ``symbolic-ref`` rc other than 0 or 1."""
-    out = _git_ok(git, "for-each-ref", "--format=%(refname)", "refs/heads/")
+_SNAPSHOT_ATTEMPTS = 3
+
+
+def _raw_branch_view(git: GitRunner) -> "tuple[tuple[tuple[str, str], ...], str, frozenset[str]]":
+    """One read of refs with tips, the current branch and the worktree-checked-out set."""
+    out = _git_ok(git, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
     rc, current = git(["symbolic-ref", "--quiet", "--short", "HEAD"])
     if rc not in (0, 1):  # rc 1 is a detached HEAD: normal, excludes nothing
         raise GitError(f"git symbolic-ref HEAD failed (rc={rc})")
     wt_out = _git_ok(git, "worktree", "list", "--porcelain")
-    excluded = {current} if rc == 0 and current else set()
+    checked_out = set()
     prefix = "branch refs/heads/"
     for line in wt_out.splitlines():
         if line.startswith(prefix):
-            excluded.add(line[len(prefix) :])
-    names = [line[len("refs/heads/") :] for line in _lines(out) if line.startswith("refs/heads/")]
-    return [n for n in names if not is_protected_branch(n) and n not in excluded]
+            checked_out.add(line[len(prefix) :])
+    refs = []
+    for line in _lines(out):
+        refname, _, tip = line.partition(" ")
+        if refname.startswith("refs/heads/"):
+            refs.append((refname[len("refs/heads/") :], tip))
+    return tuple(refs), (current if rc == 0 and current else ""), frozenset(checked_out)
+
+
+def _local_branch_snapshot(git: GitRunner) -> "list[tuple[str, str]]":
+    """The (name, tip) pairs ``branch-counts`` counts as ``local``: every refs/heads name
+    except protected names, the current branch and every worktree-checked-out branch. One
+    definition shared with the reap-keep tally (#2629). The three reads are taken twice in
+    a row and accepted only when both views are identical (CWE-362), at most
+    ``_SNAPSHOT_ATTEMPTS`` times; otherwise raises GitError("unstable branch snapshot").
+    Raises GitError on any listing failure, including a ``symbolic-ref`` rc other than 0
+    or 1."""
+    for _ in range(_SNAPSHOT_ATTEMPTS):
+        first = _raw_branch_view(git)
+        if first == _raw_branch_view(git):
+            refs, current, checked_out = first
+            excluded = checked_out | {current}
+            return [(n, t) for n, t in refs if not is_protected_branch(n) and n not in excluded]
+    raise GitError("unstable branch snapshot")
+
+
+def _counted_local_branches(git: GitRunner) -> "list[str]":
+    """The local branch names ``branch-counts`` counts as ``local``: the names of one
+    coherent ``_local_branch_snapshot`` (two identical consecutive views of refs, current
+    branch and worktrees). Raises GitError like the snapshot."""
+    return [name for name, _ in _local_branch_snapshot(git)]
 
 
 def _local_branch_count(git: GitRunner, repo: Path) -> "tuple[Optional[int], Optional[int]]":

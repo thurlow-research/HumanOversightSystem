@@ -1,0 +1,133 @@
+# Prompt Artifact — readopt.py (#2647 S1: owner-only keep-state dir, coherent snapshot, tip-matched tally, test setup skips)
+
+| Field | Value |
+|---|---|
+| **Generated file** | `scripts/automation/readopt.py` (`keep_state_path`, `_open_keep_dir`, `_write_keep_state`, `_read_keep_state`, `_counted_local_branches` + new snapshot helper, `_keep_tally`, `record_keep_state`), `tests/automation/test_readopt.py`, `docs/CRON-SETUP.md` §5b keep-state wording |
+| **Description** | Issue #2647 slice 1: findings 1 (CWE-732), 2 (CWE-362), 3 (CWE-367) and the s6/s13 chown setup skip. Findings 4 (CWE-345 `--keep` provenance) and comment item 5 (split thresholds) are a later slice. |
+| **Date** | 2026-12-12 |
+| **Model** | claude-opus-5-5 |
+| **Risk level** | HIGH (validated: composite 0.5174 MEDIUM, `diff_size` tier floor HIGH; the brief below was written at the MEDIUM `.py` floor and its trailer block was raised to HIGH on amend) |
+| **Human review status** | Pending |
+
+---
+
+## Prompt
+
+The worker (top-level session) dispatched the `coder` subagent with this brief (verbatim):
+
+```
+You are implementing GitHub issue #2647 SLICE 1 in the HOS repo (cwd = the Worker clone
+root), on the already-checked-out branch
+worker-2647-keep-state-hardening-s1-261212205001-1176305. Do NOT create, switch, stash or
+reset branches; do NOT run `git stash`, `git checkout` or `git reset`. Do NOT edit any file
+under .claude/agents/ or bootstrap/. Do not file issues, post comments or change labels.
+
+CONTEXT. scripts/automation/readopt.py `reap-orphans` writes an informational one-line
+tally (`REAP-KEEP v=1 ...`) that `branch-counts` reads and appends as four keep_* fields.
+The tally NEVER feeds a reap decision, deletion, the deletion order, the reap budget, a
+printed reap line (KEEP/WOULD-REAP/REAPED/SUMMARY) or an exit code. HARD CONSTRAINT: none of
+those may change in this slice (a change would re-tier the work CRITICAL). The BRANCH-COUNTS
+line format and the REAP-KEEP file line format are also unchanged.
+
+IMPLEMENT (all in scripts/automation/readopt.py unless noted):
+
+1. CWE-732 — owner-only state directory.
+   a. `keep_state_path` returns `<git-common-dir>/hos/keep-state/reap-keep.state`
+      (i.e. store_dir(...).parent / "keep-state" / "reap-keep.state"). Update the module
+      docstring line ~23 and the comment/docstrings that name the old path.
+   b. `_open_keep_dir` becomes STRICT: refuse (PermissionError "bad-dir") unless the fd is a
+      directory, st_uid == os.geteuid(), and (st_mode & 0o077) == 0. Drop the
+      "group-writable but own gid" allowance entirely. Keep O_NOFOLLOW|O_DIRECTORY|O_CLOEXEC.
+      The same function is used by both the writer and the reader (validate on both).
+   c. Writer: create the state directory (path.parent) with mode 0o700 when absent
+      (FileExistsError -> continue to the strict open). Do not create its parents beyond
+      what the writer does today for `hos/` itself: if `hos/` (path.parent.parent) is
+      absent, create it 0o700 as today's writer did for its directory; never chmod an
+      existing `hos/` (it belongs to branch_ownership.sh and may legitimately be 0775).
+      An existing state dir with any group/other bit set -> one
+      `readopt: keep-state not written: bad-dir` stderr line, nothing written (do NOT chmod
+      it to repair; refusal is the safe behaviour).
+   d. Migration: the legacy file `<git-common-dir>/hos/reap-keep.state` is NOT read and NOT
+      migrated (the tally is fully recomputed by every reap-orphans run, so the next run
+      repopulates the new location; reading the legacy file would trust the very
+      group-writable directory this fix stops trusting). Do not delete it either. State
+      this in the keep_state_path docstring.
+   e. Residual to state in a comment: a member of a shared group can still rename the whole
+      `keep-state/` entry inside a group-writable `hos/` and later restore it, replaying an
+      older tally; the replay carries its own true `at=` stamp, so `keep_age_m` exposes it.
+
+2. CWE-362 — one coherent snapshot.
+   Add a helper (e.g. `_local_branch_snapshot(git)`) that performs the three reads
+   (`for-each-ref --format=%(refname) %(objectname) refs/heads/`, `symbolic-ref --quiet
+   --short HEAD` with the existing rc 0/1 handling, `worktree list --porcelain`) and returns
+   the counted branches as an ordered list of (name, tip) pairs, applying exactly today's
+   exclusions (protected names, current branch, worktree-checked-out branches). To make it
+   coherent: take the full raw view (refs+tips, current, worktree set) twice in a row and
+   accept only if both views are identical; otherwise retry, at most 3 attempts total. If no
+   two consecutive views agree, raise GitError("unstable branch snapshot"). Any listing
+   failure still raises GitError as today. `_counted_local_branches` keeps its name and
+   contract (list of names) and is implemented on top of the helper, so `branch-counts`
+   (`_local_branch_count`) gets the same coherence (an unstable view -> local=unknown via the
+   existing GitError path). Update its docstring.
+
+3. CWE-367 — match decisions on name AND tip.
+   `_keep_tally` takes the snapshot as (name, tip) pairs. A counted ref whose local decision
+   exists but whose `d.ref.tip` differs from the snapshot tip is counted as `other` (it was
+   advanced or recreated after classification). Everything else keeps today's mapping. Update
+   the docstring. `record_keep_state` passes the snapshot from the new helper. The
+   KEEP_STATE_REASONS vocabulary does not change.
+
+4. Tests (tests/automation/test_readopt.py):
+   a. Update existing keep-state tests to the new path/layout and the strict mode policy
+      (fixtures that make the state dir must make it 0o700; tests that asserted a
+      group-writable own-gid directory is ACCEPTED must now assert it is REFUSED with the
+      bad-dir line). Keep test names stable where the behaviour is unchanged.
+   b. `test_s6_group_writable_directory_with_foreign_gid_is_refused` and
+      `test_s13_foreign_gid_directory_that_is_not_group_writable_is_accepted`: wrap the
+      setup `os.chown(..., -1, gid)` so that PermissionError/OSError -> pytest.skip with a
+      reason naming the unmapped-gid user-namespace case. (s13's expectation under the strict
+      policy: a 0o700 dir with a foreign gid is still ACCEPTED, since no group bit is set.)
+   c. New discriminating tests, each of which must FAIL on the pre-change code:
+      - group-writable state dir with own gid is refused by writer (nothing written,
+        one bad-dir line) and by reader (keep fields unknown, reason=bad-dir);
+      - group-readable/executable (0o750) state dir refused (any 0o077 bit);
+      - writer creates `keep-state/` 0o700 under an existing 0o775 `hos/` and does not
+        chmod `hos/`;
+      - a legacy `hos/reap-keep.state` is ignored by branch-counts (keep fields unknown when
+        only the legacy file exists);
+      - snapshot coherence: a fake GitRunner whose for-each-ref output changes between the
+        first and second read but is stable afterwards yields the stable view; one that
+        changes on every read raises GitError and, through record_keep_state, writes no
+        state and changes neither rc nor stdout of reap-orphans;
+      - tip mismatch: a local branch classified (e.g. would-reap in dry-run, and a KEEP
+        reason in a real run) whose tip changes before publication is tallied `other`.
+   d. Pin that stdout of reap-orphans (dry-run and real) is byte-identical with and without
+      keep_state set, if an equivalent test does not already exist.
+
+5. docs/CRON-SETUP.md §5b (lines ~306, ~404, ~633): update the path to
+   `<git-common-dir>/hos/keep-state/reap-keep.state` and the bad-dir conditions (the
+   `keep-state/` directory must be owned by the running user with no group or other
+   permission bits; the old "group-writable with a foreign group" wording goes). Mention that
+   the legacy `hos/reap-keep.state` is ignored and is repopulated in the new location by the
+   next reap. Keep the edit minimal.
+
+PROCESS. Read the code first (keep-state block ~lines 1764-2020, record_keep_state ~1641,
+_counted_local_branches ~2238, branch_counts ~2302, and the tests from ~5146). Run
+`scripts/oversight/.venv/bin/python -m pytest tests/automation/test_readopt.py -q` until
+green, and `black`/`ruff` via that venv if present. Then commit ONCE with message:
+
+  fix(#2647): owner-only keep-state dir, coherent branch snapshot, tip-matched keep tally (S1)
+
+  <2-4 line body>
+
+  Prompt-Artifact: prompts/scripts/automation/readopt.v2647.md
+  AI-Model: claude-opus-5-5
+  AI-Risk: MEDIUM
+  Supervised-by: ScottThurlow
+
+(the trailers must be ONE contiguous block at the very end, no blank lines inside it; do
+not use a closing keyword like "closes #2647"). Include the already-present untracked file
+prompts/scripts/automation/readopt.v2647.md in the commit. Report: files changed, test
+counts, every place you deviated from this brief and why, and your self-flag
+(RISK/CONFIDENCE/BLAST RADIUS per AGENTS.md).
+```
