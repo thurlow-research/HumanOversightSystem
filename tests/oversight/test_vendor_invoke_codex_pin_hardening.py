@@ -557,3 +557,123 @@ def test_agy_arg_parse_classification_survives_snapshot_failure(tmp_path):
         {"STUB_STDERR": "flag needs an argument: -p\n", "STUB_RC": "2", "STUB_STDOUT": ""},
     )
     assert "rc=1 class=harness detail=arg_parse_failed" in r.stdout, _all_output(r)
+
+
+# ── Round 3/4 mutation-kill tests (unit-test authority, #2631 S1) ────────────
+def test_partially_printing_failing_pattern_list_fails_closed(tmp_path):
+    """CWE-754: a list that prints some patterns and THEN fails is as untrusted as none."""
+    body = (
+        "_vendor_invoke_cred_patterns() { printf '%s\\n' 'zzzz[0-9]{3}'; return 1; }\n"
+        '_vendor_invoke_is_credential "gpt-6.2-sol"; echo "isc=$?"\n'
+        'echo "ps=$(_vendor_invoke_process_stderr "boom" codex)"\n'
+    )
+    r = _run(tmp_path, body)
+    assert "isc=0" in r.stdout, _all_output(r)
+    assert "ps=[stderr withheld: redaction list unavailable]" in r.stdout
+
+
+def test_working_pattern_list_does_not_flag_ordinary_text(tmp_path):
+    """Positive counterpart: with the real list a clean value is not credential-shaped."""
+    body = (
+        '_vendor_invoke_is_credential "gpt-6.2-sol"; echo "isc=$?"\n'
+        'echo "ps=$(_vendor_invoke_process_stderr "boom" codex)"\n'
+    )
+    r = _run(tmp_path, body)
+    assert "isc=1" in r.stdout, _all_output(r)
+    assert "ps=boom" in r.stdout
+
+
+def test_nul_count_and_read_use_the_private_snapshot_not_the_original_file(tmp_path):
+    """CWE-367: a descendant writing to the original stderr file after the copy is ignored."""
+    real_tail = shutil.which("tail")
+    assert real_tail
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    _write_exec(
+        fake_bin / "tail",
+        "#!/bin/bash\n"
+        'if [[ "$1" == "-c" && "$2" == "+1" ]]; then\n'
+        f'  {real_tail} "$@"; rc=$?\n'
+        "  printf '\\0model: leak\\n' >> \"$3\"\n"
+        "  exit $rc\n"
+        "fi\n"
+        f'exec {real_tail} "$@"\n',
+    )
+    r = _call(tmp_path, {"STUB_STDERR": GOOD_HDR})
+    assert "rc=0 class=ok detail=ok" in r.stdout, _all_output(r)
+    assert "served=[gpt-6.2-sol|high]" in r.stdout
+    assert "leak" not in _all_output(r)
+
+
+@pytest.mark.parametrize("vendor", ["codex", "agy"])
+def test_no_stray_files_are_left_in_the_vendor_invoke_tmpdir(tmp_path, vendor):
+    body = f"""
+prompt=$(vendor_invoke_tmpfile); printf hello > "$prompt"
+out=$(vendor_invoke_tmpfile)
+before=$(ls -A "$_VENDOR_INVOKE_TMPDIR" | wc -l | tr -d '[:space:]')
+vendor_invoke {vendor} 30 "$prompt" "$out" --flag
+echo "rc=$?"
+after=$(ls -A "$_VENDOR_INVOKE_TMPDIR" | wc -l | tr -d '[:space:]')
+echo "files=$before/$after"
+"""
+    r = _run(tmp_path, body, {"STUB_STDERR": GOOD_HDR})
+    assert "rc=0" in r.stdout, _all_output(r)
+    assert r.stdout.count("files=") == 1, r.stdout
+    before, after = r.stdout.split("files=")[1].split()[0].split("/")
+    assert before == after, r.stdout
+
+
+def _tr_stub(tmp_path: Path, mutate: str) -> None:
+    """tr stub: the 2nd NUL-stripping call (the read) exits 0 with altered output."""
+    real_tr = shutil.which("tr")
+    assert real_tr
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    counter = tmp_path / "tr.count"
+    _write_exec(
+        fake_bin / "tr",
+        "#!/bin/bash\n"
+        'if [[ "$*" == *"\\000"* ]]; then\n'
+        f'  n=$(( $(cat "{counter}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "{counter}"\n'
+        f'  if (( n == 2 )); then {real_tr} "$@" | {mutate}; exit 0; fi\n'
+        "fi\n"
+        f'exec {real_tr} "$@"\n',
+    )
+
+
+@pytest.mark.parametrize(
+    "mutate", ["head -c 10", "{ cat; printf AAAA; }"], ids=["truncated", "extended"]
+)
+def test_nul_stripped_read_that_differs_in_length_from_the_count_fails_closed(tmp_path, mutate):
+    _tr_stub(tmp_path, mutate)
+    r = _call(tmp_path, {"STUB_STDERR": GOOD_HDR})
+    assert "rc=1 class=vendor detail=model_mismatch" in r.stdout, _all_output(r)
+    assert "served=[<invalid>|<invalid>]" in r.stdout
+
+
+def test_unaltered_nul_stripped_read_is_accepted(tmp_path):
+    """Positive counterpart: an intact read of the same size passes the binding."""
+    _tr_stub(tmp_path, "cat")
+    r = _call(tmp_path, {"STUB_STDERR": GOOD_HDR})
+    assert "rc=0 class=ok detail=ok" in r.stdout, _all_output(r)
+    assert "served=[gpt-6.2-sol|high]" in r.stdout
+
+
+def test_multibyte_stderr_under_a_utf8_caller_locale_is_not_mistaken_for_a_nul(tmp_path):
+    """The length binding counts BYTES (C locale), not characters."""
+    locales = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.lower()
+    if "c.utf8" not in locales and "c.utf-8" not in locales:
+        pytest.skip("C.UTF-8 locale unavailable")
+    r = _call(
+        tmp_path,
+        {"STUB_STDERR": GOOD_HDR + "note: café éé\\n", "LC_ALL": "C.UTF-8"},
+    )
+    assert "rc=0 class=ok detail=ok" in r.stdout, _all_output(r)
+    assert "served=[gpt-6.2-sol|high]" in r.stdout
+
+
+def test_agy_nul_in_stderr_is_stripped_silently_in_the_tail(tmp_path):
+    body = _CALL.replace("vendor_invoke codex", "vendor_invoke agy")
+    r = _run(tmp_path, body, {"STUB_STDERR": "warn\\0000ing\\n", "STUB_RC": "1"})
+    assert "tail=warning" in r.stdout, _all_output(r)
+    assert "ignored null byte" not in _all_output(r)
