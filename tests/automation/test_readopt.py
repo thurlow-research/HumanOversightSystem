@@ -6375,3 +6375,128 @@ def test_t6_kept_branch_whose_tip_moved_is_tallied_other(repo, tmp_path, capsys)
     rc = reap(repo, now=time.time(), do_remote=False, keep_state=state, git=runner)
     assert rc == 0
     assert state.read_text().endswith(" mode=on total=1 reasons=other:1\n")
+
+
+# --- #2647 S1 unit-test round 1: mutants that survived the first suite ---------------------
+
+
+def _fstat_for(monkeypatch, target: Path, *, uid_shift: int = 0, as_regular: bool = False):
+    """Make ``os.fstat`` lie about ONE directory (found by inode): another owner, or a
+    non-directory type. Lets each ownership/type check in ``_open_keep_dir`` be pinned alone."""
+    ino = target.stat().st_ino
+    real = os.fstat
+
+    def fake(fd):
+        st = real(fd)
+        if st.st_ino != ino:
+            return st
+        fields = list(st)[:10]
+        fields[4] += uid_shift
+        if as_regular:
+            fields[0] = (fields[0] & 0o7777) | 0o100000
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(readopt.os, "fstat", fake)
+
+
+@pytest.mark.parametrize("which", ["hos", "keep"])
+@pytest.mark.parametrize("lie", ["foreign-owner", "not-a-directory"])
+def test_u1_each_directory_is_checked_for_owner_and_type_on_its_own(
+    tmp_path, capsys, monkeypatch, which, lie
+):
+    state = _put_state(tmp_path / "hos" / "keep-state" / "reap-keep.state", KEEP_OK)
+    target = state.parent.parent if which == "hos" else state.parent
+    _fstat_for(monkeypatch, target, uid_shift=1 if lie == "foreign-owner" else 0,
+               as_regular=lie == "not-a-directory")  # fmt: skip
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    before = state.read_bytes()
+    readopt._write_keep_state(state, KEEP_AT + 9, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert state.read_bytes() == before
+
+
+def test_u2_symlinked_keep_state_dir_is_refused_even_when_the_target_is_private(tmp_path, capsys):
+    hos = tmp_path / "hos"
+    hos.mkdir(mode=0o700)
+    real_keep = tmp_path / "elsewhere"
+    _put_state(real_keep / "reap-keep.state", KEEP_OK)
+    (hos / "keep-state").symlink_to(real_keep, target_is_directory=True)
+    state = hos / "keep-state" / "reap-keep.state"
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    before = (real_keep / "reap-keep.state").read_bytes()
+    readopt._write_keep_state(state, KEEP_AT + 9, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert sorted(p.name for p in real_keep.iterdir()) == ["reap-keep.state"]
+    assert (real_keep / "reap-keep.state").read_bytes() == before
+
+
+def _open_fds() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd")
+@pytest.mark.parametrize("case", ["ok", "keep-group-writable", "hos-other-writable", "absent"])
+def test_u3_directory_descriptors_are_released_on_every_path(tmp_path, capsys, case):
+    state = _put_state(tmp_path / "hos" / "keep-state" / "reap-keep.state", KEEP_OK)
+    if case == "keep-group-writable":
+        state.parent.chmod(0o770)
+    elif case == "hos-other-writable":
+        state.parent.parent.chmod(0o707)
+    elif case == "absent":
+        state = tmp_path / "hos2" / "keep-state" / "reap-keep.state"
+    readopt._read_keep_state(state, KEEP_AT)  # warm up lazy imports and fds
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    before = _open_fds()
+    for _ in range(3):
+        readopt._read_keep_state(state, KEEP_AT)
+        readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    capsys.readouterr()
+    assert _open_fds() == before
+
+
+def _runner_with(real, *, symref=None, no_worktrees=False):
+    """Wrap a runner: ``symref`` is a list of (rc, out) answers for the first symbolic-ref
+    calls; ``no_worktrees`` hides every worktree-checked-out branch."""
+    pending = list(symref or [])
+
+    def run(args, **kw):
+        if list(args[:1]) == ["symbolic-ref"] and pending:
+            return pending.pop(0)
+        rc, out = real(args, **kw)
+        if no_worktrees and list(args[:2]) == ["worktree", "list"]:
+            out = "".join(ln + "\n" for ln in out.splitlines() if not ln.startswith("branch "))
+        return rc, out
+
+    return run
+
+
+def test_u4_snapshot_accepts_the_third_attempt_but_not_a_fourth(repo):
+    make_branch(repo, "worker-1-young")
+    real = readopt.make_git(repo)
+    # Two listings per attempt: 4 unstable listings spoil attempts 1 and 2 only.
+    snap = readopt._local_branch_snapshot(_flaky_listing(real, 4))
+    assert [n for n, _ in snap] == ["worker-1-young"]
+    # 6 unstable listings spoil attempts 1-3: exactly three attempts are made, then it raises.
+    with pytest.raises(readopt.GitError, match="unstable branch snapshot"):
+        readopt._local_branch_snapshot(_flaky_listing(real, 6))
+
+
+def test_u5_current_branch_is_excluded_even_when_no_worktree_lists_it(repo):
+    make_branch(repo, "worker-1-young")
+    make_branch(repo, "worker-2-current")
+    git(repo, "checkout", "-q", "worker-2-current")
+    runner = _runner_with(readopt.make_git(repo), no_worktrees=True)
+    assert [n for n, _ in readopt._local_branch_snapshot(runner)] == ["worker-1-young"]
+
+
+def test_u6_a_current_branch_that_changes_between_reads_forces_a_retry(repo):
+    make_branch(repo, "worker-1-young")
+    make_branch(repo, "worker-2-current")
+    git(repo, "checkout", "-q", "worker-2-current")
+    runner = _runner_with(readopt.make_git(repo), symref=[(0, "worker-1-young")], no_worktrees=True)
+    # The first view reports another current branch; only a retry settles on the real one.
+    assert [n for n, _ in readopt._local_branch_snapshot(runner)] == ["worker-1-young"]
+    runner = _runner_with(readopt.make_git(repo), symref=[(0, "zzz")], no_worktrees=True)
+    assert [n for n, _ in readopt._local_branch_snapshot(runner)] == ["worker-1-young"]
