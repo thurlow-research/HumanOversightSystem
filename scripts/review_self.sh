@@ -59,10 +59,10 @@ fi
 
 GREEN="\033[32m"; YELLOW="\033[33m"; CYAN="\033[36m"
 RED="\033[31m"; RESET="\033[0m"
-ok()   { echo -e "  ${GREEN}✔${RESET}  $*"; }
-info() { echo -e "  ${CYAN}→${RESET}  $*"; }
-warn() { echo -e "  ${YELLOW}⚠${RESET}  $*"; }
-err()  { echo -e "  ${RED}✘${RESET}  $*"; }
+ok()   { printf "  ${GREEN}✔${RESET}  %s\n" "$*"; }
+info() { printf "  ${CYAN}→${RESET}  %s\n" "$*"; }
+warn() { printf "  ${YELLOW}⚠${RESET}  %s\n" "$*"; }
+err()  { printf "  ${RED}✘${RESET}  %s\n" "$*"; }
 
 mkdir -p "$OUT_DIR"
 TIMESTAMP=$(date +%Y%m%dT%H%M%S)
