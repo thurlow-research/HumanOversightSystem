@@ -1,0 +1,1 @@
+{"event":"cycle-branch-counts","keep":"audit-branch:28,review-pr-sha-mismatch:1","keep_age_m":434,"keep_mode":"on","keep_total":29,"local":29,"local_recorded":0,"over":0,"remote":"skipped","role":"overseer","threshold":40,"timestamp":"2026-12-13T06:10:16Z"}
