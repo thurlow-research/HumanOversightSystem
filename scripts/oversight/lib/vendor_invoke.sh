@@ -88,6 +88,24 @@
 # (and invalid), never as absent; so does one with no blank after the colon
 # ("model:x" is the reported value "x"), so a mismatch fails closed (#2616 r6, human ruling).
 #
+# HARDENING (#2631 S1). (1) A credential-shaped model value (a substring matching one of
+# _vendor_invoke_cred_patterns — the SAME list the stderr tail is redacted with) is
+# invalid: HOS_CODEX_MODEL is refused as `model_config_invalid` (the message never echoes
+# it) and a served model or reroute target becomes `<invalid>` (a mismatch). (2) The whole
+# codex pin path (vendor_invoke, _vendor_invoke_codex_config_valid,
+# _vendor_invoke_parse_served) is case-sensitive whatever the caller's `nocasematch` is,
+# and the caller's state is restored on every return path. (3) The `model_rejected`
+# condition spans blanks only, never a line break. (4) A NUL byte in codex's stderr (which
+# command substitution would silently drop) makes both served fields `<invalid>` and sets
+# the mismatch flag; stderr is read with NULs removed, from ONE private snapshot (the
+# vendor's stderr file may still be written by a descendant, CWE-367), and a failed
+# snapshot, wc or tr is treated as a NUL; with a NUL every model / effort key line in
+# VENDOR_INVOKE_STDERR is replaced by `<key> <invalid>` whatever it holds. The credential
+# list is source literals printed by a function (never a variable an environment could
+# pre-set, CWE-78); `_VENDOR_INVOKE_CORE_SCRUB` is likewise assigned unconditionally. (5) For codex only,
+# VENDOR_INVOKE_STDERR replaces the value of a `model:` / `reasoning effort:` line that
+# fails validation with `<invalid>` on every exit path; valid values and agy are unchanged.
+#
 # Lens flags (e.g. `--sandbox --output-format json`) are the CALLER's — this
 # helper owns only the base command and the stdin contract, never prompt content.
 #
@@ -308,21 +326,141 @@ vendor_invoke_tmpfile() {
     mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX"
 }
 
-# _vendor_invoke_process_stderr RAW_TEXT — D-5: last 10 lines -> collapse all
-# whitespace runs to single spaces -> redact known secret patterns -> truncate
-# to 500 bytes with a trailing ellipsis. Order matters: truncating before
-# redacting can split a token into something the patterns no longer match.
+# The credential-shaped patterns (ERE), defined ONCE (#2631 item 2). They serve two
+# uses that must never drift apart: _vendor_invoke_process_stderr redacts every match
+# from the stderr tail, and _vendor_invoke_codex_config_valid treats a model value
+# containing a match as invalid. The list is printed (one pattern per line) from SOURCE
+# LITERALS on every call and is never held in a variable: an inherited or pre-set
+# variable of any name cannot alter it, and the redaction interpolates these into a sed
+# program, so a tampered list would be code execution (CWE-78, GNU sed `e` flag).
+_vendor_invoke_cred_patterns() {
+    printf '%s\n' \
+        'gh[pousr]_[A-Za-z0-9]{20,}' \
+        'github_pat_[A-Za-z0-9_]{20,}' \
+        'sk-[A-Za-z0-9_-]{20,}' \
+        'AKIA[0-9A-Z]{16}' \
+        'ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.' \
+        '[Bb]earer +[A-Za-z0-9._-]{12,}'
+}
+
+# _vendor_invoke_is_credential TEXT — true iff TEXT contains a credential-shaped
+# substring (same unanchored semantics as the redaction). The caller owns case
+# sensitivity (the codex pin path runs with nocasematch cleared).
+_vendor_invoke_is_credential() {
+    local p pats
+    # Fail closed (CWE-754): a list that cannot be produced means "credential-shaped".
+    pats="$(_vendor_invoke_cred_patterns)" || return 0
+    [[ -n "$pats" ]] || return 0
+    while IFS= read -r p; do
+        [[ "$1" =~ $p ]] && return 0
+    done <<< "$pats"
+    return 1
+}
+
+# _vendor_invoke_sanitize_header_lines TEXT [force] — #2631 item 7 (CWE-532, codex only):
+# prints TEXT with the value of every `model:` / `reasoning effort:` key line (the
+# parser's key detection, after SGR strip and one trailing CR) replaced by `<invalid>`
+# when the value fails validation; valid lines are untouched. A line whose SGR escapes
+# exceed _VENDOR_INVOKE_SGR_CAP cannot be read and is replaced whole. A value longer
+# than 1024 bytes is invalid without being trimmed (linear cost). The raw value is
+# never copied. With a second argument `force` (a NUL was seen in the stderr, so no value
+# can be trusted even if it validates once stripped, #2631 CWE-532) EVERY key line is
+# replaced. Callers pass the already-bounded last-10-lines text.
+# #2631 items 9 (CWE-532): EVERY line is emitted SGR-stripped (never raw), so the later
+# whitespace-collapse + credential redaction in _vendor_invoke_process_stderr sees a token
+# that escapes had split (`sk-abc\e[0mdef...`) rejoined; no ESC byte of a valid line
+# reaches the tail. A `model rerouted:` line has its target validated by the parser's own
+# helper (_vendor_invoke_reroute_target + _vendor_invoke_codex_config_valid) and prints
+# `model rerouted: <invalid>` when the target fails; in `force` mode every reroute target is
+# `<invalid>`. Cost stays linear: one bounded strip and one extraction per line.
+_vendor_invoke_sanitize_header_lines() {
+    local LC_ALL=C
+    local line plain n capped key v
+    # #2631 item 18 (CWE-532): the shared extractor's out-variable is function-scoped and
+    # explicitly non-exported, so a caller that exported this name never leaks a raw target.
+    local _VENDOR_INVOKE_RR_TARGET=""
+    declare +x _VENDOR_INVOKE_RR_TARGET
+    local sgr=$'\e\\[[0-9;:]*m'
+    while IFS= read -r line; do
+        plain="$line"
+        [[ "$plain" == *$'\r' ]] && plain="${plain:0:${#plain}-1}"
+        capped=0 n=0
+        while [[ "$plain" == *$'\e'* && "$plain" =~ $sgr ]]; do
+            if [[ "$n" -ge "$_VENDOR_INVOKE_SGR_CAP" ]]; then capped=1; break; fi
+            plain="${plain/"${BASH_REMATCH[0]}"/}"
+            n=$((n + 1))
+        done
+        if [[ "$capped" -eq 1 ]]; then
+            printf '%s\n' "<invalid>"
+            continue
+        fi
+        if [[ "$plain" == "model rerouted:"* ]]; then
+            if [[ -z "${2:-}" ]]; then
+                _vendor_invoke_reroute_target "$plain"
+                _vendor_invoke_codex_config_valid "$_VENDOR_INVOKE_RR_TARGET" "x" \
+                    && { printf '%s\n' "$plain"; continue; }
+            fi
+            printf '%s\n' "model rerouted: <invalid>"
+            continue
+        fi
+        key=""
+        if [[ "$plain" == model:* ]]; then key="model:"
+        elif [[ "$plain" == "reasoning effort:"* ]]; then key="reasoning effort:"; fi
+        if [[ -z "$key" ]]; then
+            printf '%s\n' "$plain"
+            continue
+        fi
+        v="${plain#"$key"}"
+        if [[ ${#v} -gt 1024 ]]; then
+            v=""
+        else
+            v="${v#"${v%%[![:blank:]]*}"}"
+            v="${v%"${v##*[![:blank:]]}"}"
+        fi
+        if [[ -n "${2:-}" ]]; then
+            :
+        elif [[ "$key" == "model:" ]]; then
+            _vendor_invoke_codex_config_valid "$v" "x" && { printf '%s\n' "$plain"; continue; }
+        else
+            _vendor_invoke_codex_config_valid "x" "$v" && { printf '%s\n' "$plain"; continue; }
+        fi
+        printf '%s\n' "${key} <invalid>"
+    done <<< "$1"
+}
+
+# _vendor_invoke_process_stderr RAW_TEXT [codex|codex-nul] — D-5: last 10 lines -> (codex only:
+# malformed model / effort header values replaced by `<invalid>`, #2631 item 7) ->
+# collapse all whitespace runs to single spaces -> redact known secret patterns
+# (_vendor_invoke_cred_patterns) -> encode remaining C0/DEL control bytes as `?` (#2631
+# item 19) -> $HOME replacement -> truncate to 500 bytes with a trailing ellipsis.
+# Order matters: truncating before redacting can split a token into something the
+# patterns no longer match.
 _vendor_invoke_process_stderr() {
-    local raw="$1" tail
+    local raw="$1" tail p pats force=""
+    local -a sed_args=()
     [[ -z "$raw" ]] && return 0
-    tail="$(printf '%s' "$raw" | tail -n 10 | tr -s '[:space:]' ' ')"
-    tail="$(printf '%s' "$tail" | sed -E \
-        -e 's/gh[pousr]_[A-Za-z0-9]{20,}/[REDACTED]/g' \
-        -e 's/github_pat_[A-Za-z0-9_]{20,}/[REDACTED]/g' \
-        -e 's/sk-[A-Za-z0-9_-]{20,}/[REDACTED]/g' \
-        -e 's/AKIA[0-9A-Z]{16}/[REDACTED]/g' \
-        -e 's/ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./[REDACTED]/g' \
-        -e 's/[Bb]earer +[A-Za-z0-9._-]{12,}/[REDACTED]/g')"
+    # Fail safe (CWE-754): with no redaction list, withhold the tail rather than emit it raw.
+    pats="$(_vendor_invoke_cred_patterns)" || pats=""
+    if [[ -z "$pats" ]]; then
+        printf '%s' "[stderr withheld: redaction list unavailable]"
+        return 0
+    fi
+    tail="$(printf '%s' "$raw" | tail -n 10)"
+    if [[ "${2:-}" == "codex" || "${2:-}" == "codex-nul" ]]; then
+        [[ "$2" == "codex-nul" ]] && force=force
+        tail="$(_vendor_invoke_sanitize_header_lines "$tail" "$force")"
+    fi
+    tail="$(printf '%s' "$tail" | tr -s '[:space:]' ' ')"
+    while IFS= read -r p; do
+        sed_args+=(-e "s/${p}/[REDACTED]/g")
+    done <<< "$pats"
+    tail="$(printf '%s' "$tail" | sed -E "${sed_args[@]}")"
+    # #2631 item 19 (CWE-117/150): every control byte left after the collapse (bare ESC, CSI/OSC
+    # bodies, BEL, BS, DEL, other C0) becomes a visible `?`. Deliberately NOT a backslash escape:
+    # `\033` would turn back into a control at an `echo -e` sink. Done AFTER redaction so the
+    # patterns see exactly the text they see today (redaction is no weaker), and BEFORE the
+    # truncation so the 500-byte bound counts the final text.
+    tail="$(printf '%s' "$tail" | LC_ALL=C tr '\000-\037\177' '?')"
     tail="${tail//$HOME/~}"
     if [[ ${#tail} -gt 500 ]]; then
         tail="${tail:0:499}…"
@@ -341,15 +479,15 @@ _vendor_invoke_is_arg_parse_error() {
 }
 
 # The fixed core of the scrub policy (#2429 item 4): always removed, independent of
-# the pattern pass. Declared once (a second `source` must not trip `readonly`).
-if ! declare -p _VENDOR_INVOKE_CORE_SCRUB &>/dev/null; then
-    readonly _VENDOR_INVOKE_CORE_SCRUB=(
-        GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-        CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
-        HOS_WORKER_PEM HOS_OVERSEER_PEM HOS_HUMAN_PEM
-        GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS SSH_ASKPASS SSH_AUTH_SOCK
-    )
-fi
+# the pattern pass. Assigned unconditionally from source literals on every `source` (no
+# `declare -p` guard): a guard would accept an inherited variable of this name and silently
+# replace the core set with caller-controlled text (#2631).
+_VENDOR_INVOKE_CORE_SCRUB=(
+    GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+    HOS_WORKER_PEM HOS_OVERSEER_PEM HOS_HUMAN_PEM
+    GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS SSH_ASKPASS SSH_AUTH_SOCK
+)
 
 # _vendor_invoke_is_core NAME — true iff NAME is in the fixed core scrub set.
 # Exact, case-sensitive compare whatever the caller's `nocasematch` is.
@@ -450,11 +588,33 @@ _vendor_invoke_scrub_names_impl() {
     return 0
 }
 
+# _vendor_invoke_nocase_isolated FUNC ARGS... — runs FUNC with `nocasematch` cleared
+# and restores the caller's state on the one return path (#2631 item 3, CWE-178). Every
+# [[ =~ ]] / [[ == ]] / case on the codex pin path is case-sensitive whatever the
+# caller's shell option is; the public pin functions below are thin wrappers over
+# `_impl` bodies through this.
+_vendor_invoke_nocase_isolated() {
+    local had_nocase=0 rc=0
+    shopt -q nocasematch && had_nocase=1
+    shopt -u nocasematch
+    "$@" || rc=$?
+    if [[ "$had_nocase" -eq 1 ]]; then shopt -s nocasematch; fi
+    return "$rc"
+}
+
 # _vendor_invoke_codex_config_valid MODEL EFFORT — the #2616 charset/length check.
-# LC_ALL=C so ranges are ASCII and ${#x} counts bytes. Bash builtins only.
+# LC_ALL=C so ranges are ASCII and ${#x} counts bytes. Bash builtins only. Return 1:
+# the model is invalid (empty, >128 bytes, outside the charset, or credential-shaped per
+# _vendor_invoke_cred_patterns, #2631 item 2); 2: the effort is invalid. Case-sensitive
+# whatever the caller's nocasematch is.
 _vendor_invoke_codex_config_valid() {
+    _vendor_invoke_nocase_isolated _vendor_invoke_codex_config_valid_impl "$@"
+}
+
+_vendor_invoke_codex_config_valid_impl() {
     local LC_ALL=C
     [[ -n "$1" && ${#1} -le 128 && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || return 1
+    _vendor_invoke_is_credential "$1" && return 1
     [[ -n "$2" && ${#2} -le 32 && "$2" =~ ^[a-z]+$ ]] || return 2
     return 0
 }
@@ -494,14 +654,43 @@ _vendor_invoke_codex_config_valid() {
 # The reroute target is extracted linearly (#2616 r11, CWE-407): a `model rerouted:` line
 # longer than _VENDOR_INVOKE_REROUTE_MAX (512) bytes is a reroute with the `<invalid>`
 # served model and is never expanded; shorter lines take the text after the last ` -> `.
+# Case-sensitive whatever the caller's nocasematch is, caller state restored (#2631 item 3).
+# A credential-shaped model or reroute target is `<invalid>` (#2631 item 2).
 # (Residual: an escape spliced inside the word `rerouted` on a post-header line is not seen
 # by this parser. Codex is launched with NO_COLOR=1 and FORCE_COLOR / CLICOLOR_FORCE
 # removed, so the source does not colour; the parser still fails closed on what it sees.)
 _VENDOR_INVOKE_SGR_CAP=32
 _VENDOR_INVOKE_REROUTE_MAX=512
+# #2631 item 10 (CWE-770): codex stderr bytes kept on disk and read back (16 MiB).
+_VENDOR_INVOKE_STDERR_CAP=16777216
+# #2631 item 10: after the vendor returns, wait at most this many 0.1 s polls (2 s) for the
+# stderr reader; a descendant holding stderr open cannot extend vendor_invoke past it.
+_VENDOR_INVOKE_STDERR_REAP_POLLS=20
+
+# _vendor_invoke_reroute_target LINE — the ONE extraction of a `model rerouted: <a> -> <b>`
+# target, shared by _vendor_invoke_parse_served and _vendor_invoke_sanitize_header_lines
+# (#2631 item 9) so they can never disagree. LINE is already CR- and SGR-stripped. Sets
+# _VENDOR_INVOKE_RR_TARGET (which each caller declares local and non-exported, #2631 item 18) to the blank-trimmed text after the last ` -> `, or "" when the
+# line is longer than _VENDOR_INVOKE_REROUTE_MAX or has no ` -> ` (never expanded).
+_vendor_invoke_reroute_target() {
+    local t=""
+    if [[ "${#1}" -le "$_VENDOR_INVOKE_REROUTE_MAX" && "$1" == *" -> "* ]]; then
+        t="${1##* -> }"
+        t="${t#"${t%%[![:blank:]]*}"}"
+        t="${t%"${t##*[![:blank:]]}"}"
+    fi
+    _VENDOR_INVOKE_RR_TARGET="$t"
+}
 _vendor_invoke_parse_served() {
+    _vendor_invoke_nocase_isolated _vendor_invoke_parse_served_impl "$@"
+}
+
+_vendor_invoke_parse_served_impl() {
     local LC_ALL=C
     local line m="" e="" capped=0 n=0 seps=0 m_seen=0 e_seen=0 in_header=1 rr_seen=0 rr=""
+    # #2631 item 18 (CWE-532): function-scoped and non-exported (see the sanitiser).
+    local _VENDOR_INVOKE_RR_TARGET=""
+    declare +x _VENDOR_INVOKE_RR_TARGET
     local sgr=$'\e\\[[0-9;:]*m'
     VENDOR_INVOKE_SERVED_MODEL="unreported"
     VENDOR_INVOKE_SERVED_EFFORT="unreported"
@@ -533,9 +722,8 @@ _vendor_invoke_parse_served() {
         # Reroute notices may appear anywhere in the turn: this scan never breaks early.
         if [[ "$rr_seen" -eq 0 && "$line" =~ ^model\ rerouted:(.*)$ ]]; then
             rr_seen=1
-            if [[ "${#line}" -le "$_VENDOR_INVOKE_REROUTE_MAX" && "$line" == *" -> "* ]]; then
-                rr="${line##* -> }"
-            fi
+            _vendor_invoke_reroute_target "$line"
+            rr="$_VENDOR_INVOKE_RR_TARGET"
         fi
         [[ "$in_header" -eq 1 ]] || continue
         if [[ "$line" == "--------" ]]; then
@@ -546,8 +734,6 @@ _vendor_invoke_parse_served() {
         if [[ "$m_seen" -eq 0 && "$line" =~ ^model:(.*)$ ]]; then m="${BASH_REMATCH[1]}"; m_seen=1; fi
         if [[ "$e_seen" -eq 0 && "$line" =~ ^reasoning\ effort:(.*)$ ]]; then e="${BASH_REMATCH[1]}"; e_seen=1; fi
     done <<< "$1"
-    rr="${rr#"${rr%%[![:blank:]]*}"}"
-    rr="${rr%"${rr##*[![:blank:]]}"}"
     m="${m#"${m%%[![:blank:]]*}"}"
     e="${e#"${e%%[![:blank:]]*}"}"
     m="${m%"${m##*[![:blank:]]}"}"
@@ -593,16 +779,43 @@ _vendor_invoke_parse_served() {
 #                          timeout | empty_output | arg_parse_failed |
 #                          prompt_too_large (class harness, never launched, #1718) |
 #                          env_scrub_failed (class harness, never launched, #2429) |
-#                          model_config_invalid | model_rejected | model_mismatch (#2616)
+#                          model_config_invalid | model_rejected | model_mismatch (#2616) |
+#                          stderr_overflow (#2631 item 10: codex wrote > 16 MiB of stderr; class
+#                          vendor, served model/effort `<invalid>`; on every other codex exit
+#                          path VENDOR_INVOKE_STDERR is a fixed withheld diagnostic `vendor_invoke:
+#                          codex stderr withheld (<detail>, #2631); rc=<rc> class=<class>/<detail>`
+#                          with no vendor text, #2631 item 24)
+#                          stderr_incomplete (#2631 r7: the codex stderr capture is not known to
+#                          be complete - reader killed at the reap deadline, capture write
+#                          failed, or no trusted reader pid; class vendor, served model/effort
+#                          `<invalid>`; on every other codex exit path VENDOR_INVOKE_STDERR is
+#                          the same fixed withheld diagnostic, no vendor text, #2631 item 24;
+#                          stderr_overflow takes precedence)
 #   VENDOR_INVOKE_STDERR   redacted, single-line, <=500-byte tail (D-5)
 #   VENDOR_INVOKE_BYTES    byte size of <prompt_file>
 #   VENDOR_INVOKE_MAX_BYTES effective prompt ceiling for the vendor ("" if unknown vendor)
 #   VENDOR_INVOKE_MODEL / VENDOR_INVOKE_EFFORT  requested codex model / effort ("" for agy, #2616)
 #   VENDOR_INVOKE_SERVED_MODEL / VENDOR_INVOKE_SERVED_EFFORT  what codex's stderr session
 #                          header reported, or "unreported" ("" for agy, #2616)
+# Codex stderr is capped at _VENDOR_INVOKE_STDERR_CAP bytes during capture (#2631 item 10);
+# the wait for the stderr reader after the vendor returns is bounded
+# (_VENDOR_INVOKE_STDERR_REAP_POLLS x 0.1 s); a reader still alive then (a descendant holds
+# stderr open) is killed and the capture is INCOMPLETE: it fails closed as stderr_incomplete
+# (a late `model rerouted:` line could have been written after the deadline). The reader
+# writes a capture-complete marker only when `head` exits 0, so a failed capture write
+# (ENOSPC/EDQUOT) is incomplete too. The reader pid is trusted only if process substitution
+# set `$!` (bash >= 4.4): otherwise the wait and the kill are skipped entirely (never
+# signalling a caller's job) and, with no way to know the reader finished, the capture is
+# incomplete - on bash < 4.4 every codex call fails closed as stderr_incomplete (this repo
+# is Linux/bash 5 only). Residual: the first cap+1 bytes are what is judged, so a flood
+# after them is discarded unseen (an overflow, which fails closed).
 # and, for #2616, DETAIL may also be model_config_invalid (class harness, never
 # launched), model_rejected or model_mismatch (class vendor).
 vendor_invoke() {
+    _vendor_invoke_nocase_isolated _vendor_invoke_impl "$@"
+}
+
+_vendor_invoke_impl() {
     local vendor="$1" timeout_sec="$2" prompt_file="$3" stdout_file="$4"
     shift 4
     local extra=("$@")
@@ -712,14 +925,123 @@ vendor_invoke() {
     if [[ "$vendor" == "codex" ]]; then
         env_args+=(-u FORCE_COLOR -u CLICOLOR_FORCE NO_COLOR=1)
     fi
-    with_timeout "$timeout_sec" env "${env_args[@]}" "${base[@]}" "${extra[@]}" \
-        < "$prompt_file" > "$stdout_file" 2> "$stderr_file" || rc=$?
+    local marker="" reader_killed=0 stderr_incomplete=0
+    if [[ "$vendor" == "codex" ]]; then
+        # #2631 r7: capture-complete marker. The reader writes `ok` into it only when `head`
+        # exits 0 (before the drain), so it stays empty on a failed capture write.
+        marker="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX")"
+        # #2631 item 10 (CWE-770): the vendor's stderr goes to a process-substitution reader,
+        # `head -c CAP+1 > file; cat > /dev/null`, so at most _VENDOR_INVOKE_STDERR_CAP+1
+        # bytes reach the disk and the vendor is never killed by SIGPIPE (the drain). The
+        # vendor's rc is taken directly from with_timeout (no pipeline status). The reader's
+        # redirection comes BEFORE `> stdout_file` so it does not inherit the stdout file, and
+        # its own stdout/stderr go to /dev/null so a lingering reader cannot hold the caller's
+        # pipes. with_timeout is plain `timeout N cmd`: on a timeout it signals its child's
+        # process group, but on a normal exit it never touches descendants, so a descendant
+        # may keep stderr open after the vendor returns.
+        local rd cp rd_polls=0 cpids=() pre_bg="${!:-}"
+        with_timeout "$timeout_sec" env "${env_args[@]}" "${base[@]}" "${extra[@]}" \
+            < "$prompt_file" \
+            2> >({ head -c $((_VENDOR_INVOKE_STDERR_CAP + 1)) > "$stderr_file" && printf ok > "$marker"; cat > /dev/null; } >/dev/null 2>&1) \
+            > "$stdout_file" || rc=$?
+        rd="${!:-}"
+        # Bash < 4.4 does not set `$!` for a process substitution, so `$!` could still be the
+        # caller's own earlier background job: rd is the reader only if it is all digits and
+        # differs from the pre-launch `$!`; otherwise there is NO wait and NO kill.
+        if [[ ! "$rd" =~ ^[0-9]+$ || "$rd" == "$pre_bg" ]]; then rd=""; fi
+        # Bounded wait for the reader (never unbounded, even if a descendant holds stderr):
+        # _VENDOR_INVOKE_STDERR_REAP_POLLS polls of 0.1 s (the `read -t` on a never-written
+        # fd is a builtin sleep). Then the reader is killed and whatever the bounded file
+        # holds is INCOMPLETE (fails closed as stderr_incomplete).
+        while [[ -n "$rd" ]] && kill -0 "$rd" 2>/dev/null; do
+            if [[ "$rd_polls" -ge "$_VENDOR_INVOKE_STDERR_REAP_POLLS" ]]; then
+                # The children file has no trailing newline, so `read` returns 1 even when it
+                # filled cpid: keep what it read, and only digit-only words are signalled.
+                # IFS is pinned to a space for the split: a caller's IFS must not hide the children.
+                cpids=()
+                IFS=' ' read -r -a cpids < "/proc/$rd/task/$rd/children" 2>/dev/null || true
+                reader_killed=1
+                kill "$rd" 2>/dev/null
+                for cp in "${cpids[@]}"; do
+                    [[ "$cp" =~ ^[0-9]+$ ]] && kill "$cp" 2>/dev/null
+                done
+                break
+            fi
+            rd_polls=$((rd_polls + 1))
+            read -r -t 0.1 <> <(:) || true
+        done
+    else
+        with_timeout "$timeout_sec" env "${env_args[@]}" "${base[@]}" "${extra[@]}" \
+            < "$prompt_file" > "$stdout_file" 2> "$stderr_file" || rc=$?
+    fi
     VENDOR_INVOKE_RC="$rc"
+    if [[ "$vendor" == "codex" ]]; then
+        # Incomplete unless a trusted reader finished unkilled and its head exited 0.
+        if [[ -z "$rd" || "$reader_killed" -eq 1 || ! -s "$marker" ]]; then stderr_incomplete=1; fi
+        rm -f "$marker"
+    fi
 
-    raw_stderr="$(cat "$stderr_file" 2>/dev/null || true)"
-    VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr")"
-    rm -f "$stderr_file"
-    [[ "$vendor" == "codex" ]] && _vendor_invoke_parse_served "$raw_stderr"
+    # #2631 item 6 (CWE-158): command substitution silently drops NUL bytes, which could
+    # splice a key (`mo\0del: x`) or hide a value. The stderr file may still be held (and
+    # written) by a descendant of the vendor, so it is read exactly ONCE, into a private
+    # snapshot no child holds (CWE-367); the NUL check (byte counts via wc/tr) and the
+    # NUL-stripped read (no "ignored null byte" warning) use that snapshot only. Every step
+    # fails closed: no snapshot, or counts that are not both numeric and equal (a failed wc
+    # or tr leaves them empty), means a NUL is assumed. Codex only; agy is unchanged.
+    local stderr_nul=0 stderr_over=0 sz_all sz_nonul snap
+    if [[ "$vendor" == "codex" ]]; then
+        snap="$(mktemp "$_VENDOR_INVOKE_TMPDIR/vi.XXXXXX" 2>/dev/null)" || snap=""
+        if [[ -n "$snap" ]] && head -c $((_VENDOR_INVOKE_STDERR_CAP + 1)) "$stderr_file" > "$snap" 2>/dev/null; then
+            sz_all="$(wc -c < "$snap" 2>/dev/null | tr -d '[:space:]')"
+            # #2631 item 10: more than the cap seen fails closed (treated as untrusted, like a NUL).
+            if [[ "$sz_all" =~ ^[0-9]+$ && "$sz_all" -gt "$_VENDOR_INVOKE_STDERR_CAP" ]]; then
+                stderr_over=1
+            fi
+            sz_nonul="$(tr -d '\000' < "$snap" 2>/dev/null | wc -c | tr -d '[:space:]')"
+            [[ "$sz_all" =~ ^[0-9]+$ && "$sz_all" == "$sz_nonul" ]] || stderr_nul=1
+            # The read is bound to what was counted (CWE-252): a sentinel `x` appended only
+            # when tr succeeded survives command substitution's trailing-newline strip, so a
+            # failed read has no sentinel and the byte length (C locale) must equal sz_nonul.
+            raw_stderr="$(LC_ALL=C tr -d '\000' < "$snap" 2>/dev/null && printf x)" || raw_stderr=""
+            if [[ "$raw_stderr" == *x ]]; then
+                raw_stderr="${raw_stderr%x}"
+                [[ "$(LC_ALL=C; echo "${#raw_stderr}")" == "$sz_nonul" ]] || stderr_nul=1
+            else
+                stderr_nul=1
+                raw_stderr=""
+            fi
+        else
+            stderr_nul=1
+            raw_stderr=""
+        fi
+        rm -f "$stderr_file" ${snap:+"$snap"}
+    else
+        # agy is unchanged (#2631): its stderr file is read directly, no snapshot, and a
+        # failed read is tolerated as before.
+        raw_stderr="$(tr -d '\000' < "$stderr_file" 2>/dev/null || true)"
+        rm -f "$stderr_file"
+    fi
+    [[ "$stderr_over" -eq 1 || "$stderr_incomplete" -eq 1 ]] && stderr_nul=1
+    if [[ "$vendor" == "codex" ]]; then
+        if [[ "$stderr_over" -eq 1 || "$stderr_incomplete" -eq 1 ]]; then
+            # Never build a tail from a truncated capture (#2631 item 24); a fixed text is set below.
+            VENDOR_INVOKE_STDERR=""
+        elif [[ "$stderr_nul" -eq 1 ]]; then
+            VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr" codex-nul)"
+        else
+            VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr" codex)"
+        fi
+        if [[ "$stderr_nul" -eq 1 ]]; then
+            # Untrusted stderr: skip the line parse (it would only be overwritten).
+            VENDOR_INVOKE_SERVED_MODEL="<invalid>"
+            VENDOR_INVOKE_SERVED_EFFORT="<invalid>"
+            _VENDOR_INVOKE_SERVED_MISMATCH=1
+        else
+            _vendor_invoke_parse_served "$raw_stderr"
+        fi
+    else
+        VENDOR_INVOKE_STDERR="$(_vendor_invoke_process_stderr "$raw_stderr")"
+    fi
 
     [[ -s "$stdout_file" ]] && stdout_bytes="$(wc -c < "$stdout_file" | tr -d '[:space:]')"
 
@@ -742,13 +1064,23 @@ vendor_invoke() {
         # would be exactly the misdiagnosis this ADR exists to remove.
         VENDOR_INVOKE_CLASS="harness"; VENDOR_INVOKE_DETAIL="arg_parse_failed"
         echo "vendor_invoke: '${base[0]}' rejected its own invocation flags (arg_parse_failed, rc=2) — fix the flags shipped in this repo; this is not a vendor-side failure" >&2
-    elif [[ "$rc" -ne 0 && "$vendor" == "codex" && "$raw_stderr" =~ (^|$'\n')ERROR:[^$'\n']*(model[[:space:]]+is[[:space:]]+not[[:space:]]+supported|model_not_found) ]]; then
+    elif [[ "$rc" -ne 0 && "$vendor" == "codex" && "$raw_stderr" =~ (^|$'\n')ERROR:[^$'\n']*(model[[:blank:]]+is[[:blank:]]+not[[:blank:]]+supported|model_not_found) ]]; then
         # #2616: the server refused the pinned model. Never retried with another.
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="model_rejected"
     elif [[ "$rc" -ne 0 ]]; then
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="vendor_nonzero_exit"
     elif [[ "$stdout_bytes" -eq 0 ]]; then
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="empty_output"
+    elif [[ "$stderr_over" -eq 1 ]]; then
+        # #2631 item 10: distinct from a vendor fault and from model_mismatch.
+        VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="stderr_overflow"
+        VENDOR_INVOKE_STDERR="vendor_invoke: codex wrote more than ${_VENDOR_INVOKE_STDERR_CAP} bytes of stderr (stderr_overflow, #2631); the served model cannot be verified"
+        echo "$VENDOR_INVOKE_STDERR" >&2
+    elif [[ "$stderr_incomplete" -eq 1 ]]; then
+        # #2631 r7: the capture may be missing bytes, so the served model cannot be trusted.
+        VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="stderr_incomplete"
+        VENDOR_INVOKE_STDERR="vendor_invoke: codex stderr capture is incomplete (stderr_incomplete, #2631); the served model cannot be verified"
+        echo "$VENDOR_INVOKE_STDERR" >&2
     elif [[ "$vendor" == "codex" && "$_VENDOR_INVOKE_SERVED_MISMATCH" -eq 1 ]]; then
         # #2616: a silent substitute is a failure.
         VENDOR_INVOKE_CLASS="vendor"; VENDOR_INVOKE_DETAIL="model_mismatch"
@@ -756,6 +1088,15 @@ vendor_invoke() {
         echo "$VENDOR_INVOKE_STDERR" >&2
     else
         VENDOR_INVOKE_CLASS="ok"; VENDOR_INVOKE_DETAIL="ok"
+    fi
+
+    # An overflow is visible on every codex exit path, not only the rc-0 one. #2631 item 24
+    # (CWE-532): the truncated capture is never emitted (a JWT cut before its second `.`
+    # escapes redaction), so these paths carry a fixed diagnostic with no vendor text.
+    if [[ "$stderr_over" -eq 1 && "$VENDOR_INVOKE_DETAIL" != "stderr_overflow" ]]; then
+        VENDOR_INVOKE_STDERR="vendor_invoke: codex stderr withheld (stderr_overflow, #2631); rc=${rc} class=${VENDOR_INVOKE_CLASS}/${VENDOR_INVOKE_DETAIL}"
+    elif [[ "$stderr_incomplete" -eq 1 && "$stderr_over" -eq 0 && "$VENDOR_INVOKE_DETAIL" != "stderr_incomplete" ]]; then
+        VENDOR_INVOKE_STDERR="vendor_invoke: codex stderr withheld (stderr_incomplete, #2631); rc=${rc} class=${VENDOR_INVOKE_CLASS}/${VENDOR_INVOKE_DETAIL}"
     fi
 
     [[ "$VENDOR_INVOKE_CLASS" == "ok" ]]

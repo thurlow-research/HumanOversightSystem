@@ -1034,7 +1034,9 @@ def _recorded_env(tmp_path: Path, vendor: str) -> dict[str, str]:
 
 
 def test_one_mib_reroute_line_is_invalid_and_fast(tmp_path):
-    line = "model rerouted: a -> " + "x" * (1024 * 1024) + "\n"
+    # ~1 MiB line: far under the 16 MiB stderr cap (#2631 item 10), so it is parsed, not overflowed;
+    # still ~2000x the reroute bound.
+    line = "model rerouted: a -> " + "x" * (1024 * 1024 - 512) + "\n"
     r, took = _call_stderr_file(tmp_path, _hdr_nl() + line)
     assert "detail=model_mismatch" in r.stderr, r.stderr
     assert "served=[<invalid>|high]" in r.stderr

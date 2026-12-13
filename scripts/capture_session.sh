@@ -42,9 +42,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/oversight/lib/vendor_invoke.sh"
 CAPTURE_SESSION_VENDOR_TIMEOUT="${CAPTURE_SESSION_VENDOR_TIMEOUT:-900}"
 
 GREEN="\033[32m"; YELLOW="\033[33m"; CYAN="\033[36m"; RESET="\033[0m"
-ok()   { echo -e "  ${GREEN}✔${RESET}  $*"; }
-info() { echo -e "  ${CYAN}→${RESET}  $*"; }
-warn() { echo -e "  ${YELLOW}⚠${RESET}  $*"; }
+ok()   { printf "  ${GREEN}✔${RESET}  %s\n" "$*"; }
+info() { printf "  ${CYAN}→${RESET}  %s\n" "$*"; }
+warn() { printf "  ${YELLOW}⚠${RESET}  %s\n" "$*"; }
 
 # ── Session identity ──────────────────────────────────────────────────────────
 BRANCH=$(git branch --show-current 2>/dev/null | tr '/' '-' || echo "detached")
