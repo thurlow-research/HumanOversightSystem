@@ -19,7 +19,8 @@ Events:
   cycle-tmp-reap       logged by bin/hos-cron (shell-level) when the low-space trigger
                        reaps or fails; rc=<N> probe=<line|-> summary=<line|->
   cycle-branch-counts  logged by bin/hos-cron (shell-level); role local local_recorded remote
-                       threshold over [reason] (#2288 S4)
+                       threshold over keep_age_m keep_mode keep_total keep [reason]
+                       (#2288 S4, #2629)
   cycle-osr-not-installed  logged by bin/hos-cron (shell-level); role project cycle_id
                        missing=<comma list> prs=<#N,...> (#2542)
   cycle-osr-not-installed-cleared logged by bin/hos-cron (shell-level); role project cycle_id (#2542)

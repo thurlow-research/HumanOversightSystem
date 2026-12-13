@@ -303,7 +303,7 @@ branches; audit-record branches are never touched, and remote heads are never re
 | Value | Effect |
 |---|---|
 | `off` | No reap. |
-| `dry-run` (default) | Reports what it would delete (`WOULD-REAP`), deletes nothing, and writes one `cycle-branch-reap-dry-run` audit event per run. |
+| `dry-run` (default) | Reports what it would delete (`WOULD-REAP`), deletes nothing, writes one `cycle-branch-reap-dry-run` audit event per run, and records its outcome tally in `<git-common-dir>/hos/reap-keep.state` (#2629). |
 | `on` | Deletes, with one `cycle-branch-reap` (or `cycle-branch-reap-failed`) event per branch. |
 
 Any other value is treated as `off` with a WARN and a `cycle-branch-reap-config-invalid` event.
@@ -401,7 +401,7 @@ auto-delete skipped). The mode is operator-owned, never set by an agent: `HOS_WO
 | Value | Effect |
 |---|---|
 | `off` | No reap, no stamp. Use this to pause the worker reap. |
-| `dry-run` | Reports `WOULD-REAP`, deletes nothing, writes one `cycle-branch-reap-dry-run` event per run. |
+| `dry-run` | Reports `WOULD-REAP`, deletes nothing, writes one `cycle-branch-reap-dry-run` event per run, and records its outcome tally in `<git-common-dir>/hos/reap-keep.state` (#2629). |
 | `on` (default) | Deletes, with one `cycle-branch-reap` (or `cycle-branch-reap-failed`) event per branch. |
 
 Any other value is treated as `off` with a WARN and a `cycle-branch-reap-config-invalid` event
@@ -625,12 +625,13 @@ Useful flags: `--dry-run` (decide exactly as a real run, delete nothing, print `
 Each worker and overseer cycle that gets past the work-selection early exits runs `python3 -m scripts.automation.readopt branch-counts`, a read-only step (it never deletes) that prints one line to the cycle log and writes one `cycle-branch-counts` audit record:
 
 ```
-BRANCH-COUNTS role=<role> local=<N|unknown> local_recorded=<N|unknown> remote=<N|unknown|skipped> threshold=<N> over=<0|1>
+BRANCH-COUNTS role=<role> local=<N|unknown> local_recorded=<N|unknown> remote=<N|unknown|skipped> threshold=<N> over=<0|1> keep_age_m=<N|unknown> keep_mode=<on|dry-run|unknown> keep_total=<N|unknown> keep=<none|unknown|reason:count[,reason:count...]>
 ```
 
 - `local` counts local branches other than protected ones, the current branch and branches checked out in another worktree. `local_recorded` is the part of `local` that has an ownership record (so `local - local_recorded` is the unrecorded, orphan-candidate part). `remote` counts remote heads that are neither protected nor the head of a same-repo open PR. The overseer counts locals only (`remote=skipped`; both clones share one remote, which the worker counts).
 - `over=1` (plus a `WARN: branch count above threshold` line) when a known `local` or `remote` exceeds the threshold. `local_recorded` never sets it, and `unknown` never does. The WARN is log-only: nothing scrapes it. Parked or escalated local branches count toward `local`, so the WARN is expected until they are resolved.
-- Two environment variables, read from the environment only (for example on the crontab line; `bin/hos-cron` does not read them from `config.sh`): `HOS_BRANCH_COUNT_WARN` (non-negative integer, default `5`; an invalid value logs a WARN and uses 5) and `HOS_BRANCH_COUNTS=0` (skip the step).
+- `keep_*` (#2629) is the KEEP-reason breakdown of the last completed `reap-orphans` run in this clone, read from `<git-common-dir>/hos/reap-keep.state`. `keep` lists `reason:count` pairs, largest first; `keep_total` is the number of local branches it covers and `keep_age_m` how many minutes old it is (expected under 360 for the worker, under 1440 for the overseer), so `local - keep_total` is roughly the branches created since. The tally is taken from one final snapshot of the branches `local` counts, so a branch kept as `worktree` or `current-branch` that was released before publication shows as `worktree-released`, a branch created after the reap was classified as `other`, and `keep_total` equals the `local` of the same moment. `keep_mode=dry-run` means the run deleted nothing: on the default-dry-run overseer the `would-reap:<n>` entry counts candidates before the live open-PR re-check and the deletion cap, so it can exceed what `overseer_branch_reap=on` would actually delete. All four fields are `unknown` when no reap has completed in this clone yet, or when the state file or its `hos/` directory is absent, the `hos/` directory is a symlink, not owned by the running user, other-writable, or group-writable with a foreign group (`reason=bad-dir`; the writer prints one `readopt: keep-state not written: bad-dir` line and writes nothing), or the state file is oversize, a symlink, not a single valid line, or stamped in the future, or not owned by the running user or readable by group or others (all but an absent file or directory also print one `readopt: keep-state ignored reason=<token>` line). They never set `over`.
+- Two environment variables, read from the environment only (for example on the crontab line; `bin/hos-cron` does not read them from `config.sh`): `HOS_BRANCH_COUNT_WARN` (non-negative integer, default `40`, because the 7-day grace window alone holds about 30 branches in steady state; an invalid value logs a WARN and uses 40) and `HOS_BRANCH_COUNTS=0` (skip the step).
 - Check the trend: `grep -h 'readopt: BRANCH-COUNTS ' <cycle logs>`.
 - **Idle cycles print no count line.** They exit before git sync by design (#1395), so the step does not run there. Counts cannot change on an idle cycle except through outside pushes, which the next non-idle cycle sees.
 - The step is bounded at 90 s and fail-open: on a crash, timeout or garbage output the cycle logs `WARN: readopt branch-counts failed` and continues, auditing all counts as `unknown`. The metrics export (`hos_local_branches`, `hos_remote_stray_branches`) waits for #2282.
