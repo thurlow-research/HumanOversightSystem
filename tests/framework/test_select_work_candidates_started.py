@@ -533,16 +533,32 @@ class TestNewestLiveAttempt:
         assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
         assert "WARN" not in capsys.readouterr().err
 
-    def test_future_reflog_is_ignored(self, repo, monkeypatch):
-        oid = _attempt(repo, "worker-5-x", NOW - GRACE * 2) and repo.git("rev-parse", "worker-5-x")
+    def _forge_reflog(self, repo, monkeypatch, at: int) -> str:
+        """Stale branch whose newest reflog line (real OID) claims time `at`."""
+        _attempt(repo, "worker-5-x", NOW - GRACE * 2)
+        oid = repo.git("rev-parse", "worker-5-x")  # stdout already stripped
+        assert re.fullmatch(r"[0-9a-f]{40}", oid)
         real = swc._git
 
         def forged(root, *args, **kw):
             if args[:2] == ("log", "-g"):
-                return f"{oid} worker-5-x@{{{NOW + 301}}}\n"
+                return f"{oid} worker-5-x@{{{at}}}\n"
             return real(root, *args, **kw)
 
         monkeypatch.setattr(swc, "_git", forged)
+        return oid
+
+    def test_forged_reflog_inside_window_is_accepted_control(self, repo, monkeypatch):
+        # Positive control: the forged line parses and its OID matches, so the
+        # future-time case below can only be rejected by the skew guard.
+        oid = self._forge_reflog(repo, monkeypatch, NOW - 10)
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x", oid) == NOW - 10
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+
+    def test_future_reflog_is_ignored(self, repo, monkeypatch):
+        oid = self._forge_reflog(repo, monkeypatch, NOW + 301)
+        # Same forged line, same OID: it parses, so the {} below is skew rejection.
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x", oid) == NOW + 301
         assert _stages(repo, [5]) == {}
 
     def test_no_usable_time_is_stale(self, repo, monkeypatch):
