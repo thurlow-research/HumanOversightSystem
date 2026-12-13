@@ -533,16 +533,32 @@ class TestNewestLiveAttempt:
         assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
         assert "WARN" not in capsys.readouterr().err
 
-    def test_future_reflog_is_ignored(self, repo, monkeypatch):
+    def _forge_reflog(self, repo, monkeypatch, at: int) -> str:
+        """Stale branch whose newest reflog line (real OID) claims time `at`."""
         _attempt(repo, "worker-5-x", NOW - GRACE * 2)
+        oid = repo.git("rev-parse", "worker-5-x")  # stdout already stripped
+        assert re.fullmatch(r"[0-9a-f]{40}", oid)
         real = swc._git
 
         def forged(root, *args, **kw):
             if args[:2] == ("log", "-g"):
-                return f"worker-5-x@{{{NOW + 301}}}\n"
+                return f"{oid} worker-5-x@{{{at}}}\n"
             return real(root, *args, **kw)
 
         monkeypatch.setattr(swc, "_git", forged)
+        return oid
+
+    def test_forged_reflog_inside_window_is_accepted_control(self, repo, monkeypatch):
+        # Positive control: the forged line parses and its OID matches, so the
+        # future-time case below can only be rejected by the skew guard.
+        oid = self._forge_reflog(repo, monkeypatch, NOW - 10)
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x", oid) == NOW - 10
+        assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
+
+    def test_future_reflog_is_ignored(self, repo, monkeypatch):
+        oid = self._forge_reflog(repo, monkeypatch, NOW + 301)
+        # Same forged line, same OID: it parses, so the {} below is skew rejection.
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x", oid) == NOW + 301
         assert _stages(repo, [5]) == {}
 
     def test_no_usable_time_is_stale(self, repo, monkeypatch):
@@ -563,7 +579,7 @@ class TestNewestLiveAttempt:
         _attempt(repo, f"worker-5-old-{_stamp(NOW - 9000)}-1", NOW - 60)
         _attempt(repo, f"worker-5-new-{_stamp(NOW - 100)}-1", NOW - 60)
         _attempt(repo, f"worker-6-x-{_stamp(NOW - 100)}-1", NOW - GRACE * 2)
-        real = swc._git
+        real = swc._git_rc
         merged: list = []
 
         def spy(root, *args, **kw):
@@ -571,7 +587,7 @@ class TestNewestLiveAttempt:
                 merged.append(args[-1])
             return real(root, *args, **kw)
 
-        monkeypatch.setattr(swc, "_git", spy)
+        monkeypatch.setattr(swc, "_git_rc", spy)
         _stages(repo, [5, 6])
         assert merged == [repo.git("rev-parse", f"worker-5-new-{_stamp(NOW - 100)}-1")]
 
@@ -637,14 +653,15 @@ class TestStartedFailSafeUnchanged:
         gh.issues = [_issue(5, "priority:low"), _issue(6, "priority:high")]
         rc_ok, out_ok, _ = _run(capsys)
         assert out_ok[0] == "#5 [low] [started:branch] issue 5"
-        real = swc._git
+        real = swc._git_rc
 
         def fail(root, *args, **kw):
             if args[:1] == (failing,):
                 raise swc._GitFailure("boom")
             return real(root, *args, **kw)
 
-        monkeypatch.setattr(swc, "_git", fail)
+        # `_git` delegates to `_git_rc`, so one patch covers every git call.
+        monkeypatch.setattr(swc, "_git_rc", fail)
         rc, out, err = _run(capsys)
         assert rc == rc_ok == 0
         assert out == ["#6 [high] issue 6", "#5 [low] issue 5"]
@@ -744,7 +761,8 @@ class TestReflogActivity:
         repo.git("reflog", "expire", "--expire=all", "refs/heads/worker-5-x")
         _touch_reflog(repo, "worker-5-x", NOW - GRACE * 3)
         _touch_reflog(repo, "worker-5-x", NOW - 60)
-        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x") == NOW - 60
+        oid = repo.git("rev-parse", "worker-5-x")
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x", oid) == NOW - 60
         assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
 
     @pytest.mark.parametrize("mode", ["fail", "garbage", "empty"])
@@ -764,7 +782,7 @@ class TestReflogActivity:
             return real(root, *args, **kw)
 
         monkeypatch.setattr(swc, "_git", broken)
-        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-z") is None
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-z", "0" * 40) is None
         assert _stages(repo, [5]) == {}
         err = capsys.readouterr().err
         assert (
@@ -826,16 +844,22 @@ class TestMergeTreeGate:
 
         monkeypatch.setattr(swc.subprocess, "run", fake_run)
         with pytest.raises(swc._GitFailure):
-            swc._branch_has_unlanded_work(str(repo.root), "refs/heads/x", "tree")
+            swc._branch_has_unlanded_work(str(repo.root), "refs/heads/x", "main", "tree")
 
     def test_empty_merge_tree_output_counts_as_unlanded(self, repo, monkeypatch):
-        monkeypatch.setattr(swc, "_git", lambda *a, **k: "")
-        assert swc._branch_has_unlanded_work(str(repo.root), "refs/heads/x", "tree") is True
+        monkeypatch.setattr(swc, "_git_rc", lambda *a, **k: (0, ""))
+        assert swc._branch_has_unlanded_work(str(repo.root), "x", "main", "tree") is True
 
     def test_tree_oid_is_compared_after_stripping_whitespace(self, repo, monkeypatch):
-        monkeypatch.setattr(swc, "_git", lambda *a, **k: "abc123  \nrest\n")
-        assert swc._branch_has_unlanded_work(str(repo.root), "refs/heads/x", "abc123") is False
-        assert swc._branch_has_unlanded_work(str(repo.root), "refs/heads/x", "abc124") is True
+        monkeypatch.setattr(swc, "_git_rc", lambda *a, **k: (0, "abc123  \nrest\n"))
+        assert swc._branch_has_unlanded_work(str(repo.root), "x", "main", "abc123") is False
+        assert swc._branch_has_unlanded_work(str(repo.root), "x", "main", "abc124") is True
+
+    def test_conflict_exit_is_unlanded_even_when_the_printed_tree_equals_main(
+        self, repo, monkeypatch
+    ):
+        monkeypatch.setattr(swc, "_git_rc", lambda *a, **k: (1, "abc123\n"))
+        assert swc._branch_has_unlanded_work(str(repo.root), "x", "main", "abc123") is True
 
 
 class TestIgnoredLineCapAndMask:
@@ -931,7 +955,8 @@ class TestRound5RefParsingAndBinding:
         _touch_reflog(repo, "worker-5-x", NOW - 60)
         # Without `--`, git sees `refs/heads/worker-5-x` as both a rev and a path.
         repo.write("refs/heads/worker-5-x", "decoy\n")
-        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x") == NOW - 60
+        oid = repo.git("rev-parse", "worker-5-x")
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x", oid) == NOW - 60
         assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
 
     def test_unicode_line_separator_in_a_ref_name_does_not_split_the_record(self, repo, capsys):
@@ -1011,7 +1036,7 @@ class TestRound5RefParsingAndBinding:
         _attempt(repo, "worker-5-x", NOW - 60)
         enumerated = repo.git("rev-parse", "worker-5-x")
         landed = repo.git("rev-parse", "refs/remotes/origin/main")
-        real = swc._git
+        real = swc._git_rc
         merged: list = []
 
         def racing(root, *args, **kw):
@@ -1023,6 +1048,108 @@ class TestRound5RefParsingAndBinding:
                 merged.append(args[-1])
             return out
 
-        monkeypatch.setattr(swc, "_git", racing)
+        monkeypatch.setattr(swc, "_git_rc", racing)
         assert _stages(repo, [5]) == {5: swc._STAGE_BRANCH}
         assert merged == [enumerated]
+
+
+class TestStartedSignalSnapshot2642:
+    """#2642 S1: merge-tree exit status, reflog bound to the enumerated OID,
+    origin/main resolved once, undecodable git output."""
+
+    def test_modify_delete_conflict_is_started(self, repo, gh, capsys):
+        repo.git("checkout", "-q", "-b", "worker-60-deleter")
+        repo.git("rm", "-q", "README.md")
+        repo.git("commit", "-q", "-m", "delete readme")
+        repo.git("checkout", "-q", "main")
+        repo.write("README.md", "main modified\n")
+        repo.git("add", "-A")
+        repo.git("commit", "-q", "-m", "main edit")
+        repo.publish()
+        gh.issues = [_issue(60)]
+        _, out, _ = _run(capsys)
+        assert out == ["#60 [low] [started:branch] issue 60"]
+
+    def test_reflog_time_of_a_moved_ref_is_not_used(self, repo, monkeypatch):
+        _attempt(repo, "worker-5-x", NOW - GRACE * 3)
+        _touch_reflog(repo, "worker-5-x", NOW - 60)
+        other = repo.git("rev-parse", "refs/remotes/origin/main")
+        real = swc._git_rc
+
+        def racing(root, *args, **kw):
+            out = real(root, *args, **kw)
+            if args[:1] == ("for-each-ref",):
+                # The ref moves to another commit after enumeration, so its
+                # newest reflog entry no longer names the enumerated OID.
+                repo.git("update-ref", "refs/heads/worker-5-x", other)
+                log = repo.root / ".git" / "logs" / "refs" / "heads" / "worker-5-x"
+                log.write_text(f"{other} {other} t <t@example.invalid> {NOW - 60} +0000\tmove\n")
+            return out
+
+        monkeypatch.setattr(swc, "_git_rc", racing)
+        assert _stages(repo, [5]) == {}
+
+    def test_reflog_time_requires_the_enumerated_oid(self, repo):
+        _attempt(repo, "worker-5-x", NOW - GRACE * 3)
+        _touch_reflog(repo, "worker-5-x", NOW - 60)
+        oid = repo.git("rev-parse", "worker-5-x")
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x", oid) == NOW - 60
+        assert swc._reflog_time(str(repo.root), "refs/heads/worker-5-x", "0" * 40) is None
+
+    def test_origin_main_is_resolved_once_and_reused_by_oid(self, repo, monkeypatch):
+        _attempt(repo, "worker-5-x", NOW - 60)
+        repo.doc_on_main("docs/TECHNICAL-DESIGN-7-thing.md")
+        main_oid = repo.git("rev-parse", "refs/remotes/origin/main")
+        real = swc._git_rc
+        calls: list = []
+
+        def spy(root, *args, **kw):
+            calls.append(args)
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(swc, "_git_rc", spy)
+        assert _stages(repo, [5, 7]) == {5: swc._STAGE_BRANCH, 7: swc._STAGE_DESIGN}
+        named = [c for c in calls if any("refs/remotes/origin/main" in a for a in c)]
+        assert len(named) == 1
+        by_cmd = {c[0]: c for c in calls if c[0] in ("merge-tree", "ls-tree")}
+        assert main_oid in by_cmd["merge-tree"]
+        assert main_oid in by_cmd["ls-tree"]
+        assert f"{main_oid}^{{tree}}" in [a for c in calls for a in c]
+
+    @pytest.mark.parametrize("failing", ["log", "for-each-ref"])
+    def test_undecodable_git_output_never_raises(self, repo, monkeypatch, failing):
+        _attempt(repo, "worker-5-x", NOW - 60)
+        real = swc.subprocess.run
+
+        def run(argv, *a, **k):
+            if failing in argv:
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            return real(argv, *a, **k)
+
+        monkeypatch.setattr(swc.subprocess, "run", run)
+        # An undecodable reflog is a missing time (the commit date still counts);
+        # an undecodable enumeration is the all-unstarted None.
+        expected = {5: swc._STAGE_BRANCH} if failing == "log" else None
+        assert _stages(repo, [5]) == expected
+
+
+class TestGitExitCodeContract2642:
+    """#2642 S1: the exit-code allowlist is honoured by `_git_rc` and `_git`."""
+
+    def test_git_exit_one_is_a_failure_by_default(self, repo):
+        with pytest.raises(swc._GitFailure):
+            swc._git(str(repo.root), "rev-parse", "--verify", "--quiet", "refs/heads/nope")
+        with pytest.raises(swc._GitFailure):
+            swc._git_rc(str(repo.root), "rev-parse", "--verify", "--quiet", "refs/heads/nope")
+
+    def test_git_passes_ok_codes_through_to_git_rc(self, repo):
+        args = ("rev-parse", "--verify", "--quiet", "refs/heads/nope")
+        assert swc._git(str(repo.root), *args, ok_codes=(0, 1)) == ""
+        assert swc._git_rc(str(repo.root), *args, ok_codes=(0, 1)) == (1, "")
+
+    def test_reflog_time_rejects_an_unterminated_selector(self, monkeypatch):
+        oid = "a" * 40
+        monkeypatch.setattr(swc, "_git", lambda *a, **k: f"{oid} refs/heads/x@{{12\n")
+        assert swc._reflog_time("/unused", "refs/heads/x", oid) is None
+        monkeypatch.setattr(swc, "_git", lambda *a, **k: f"{oid} refs/heads/x@{{12}}\n")
+        assert swc._reflog_time("/unused", "refs/heads/x", oid) == 12

@@ -805,9 +805,9 @@ class TestZeroAddedRequests:
                     assert "/dependencies/blocked_by?" in node.value, node.value[:60]
 
         run_gh = functions["_run_gh"]
-        # `_git` (#2155's started signal) shells out to LOCAL git only -- zero
+        # `_git_rc` (#2155's started signal; `_git` delegates to it) shells out to LOCAL git only -- zero
         # API requests -- so it is the one other sanctioned subprocess site.
-        git_fn = functions["_git"]
+        git_fn = functions["_git_rc"]
         span = [
             *range(run_gh.lineno, run_gh.end_lineno + 1),
             *range(git_fn.lineno, git_fn.end_lineno + 1),
@@ -817,7 +817,7 @@ class TestZeroAddedRequests:
             if isinstance(node, ast.Name) and node.id == "subprocess":
                 assert (
                     node.lineno in span
-                ), f"subprocess referenced outside _run_gh/_git/_run_graphql: {node.lineno}"
+                ), f"subprocess referenced outside _run_gh/_git_rc/_run_graphql: {node.lineno}"
 
         for name in ("_native_verdict", "_dependency_counts", "_sub_issue_total"):
             for node in ast.walk(functions[name]):
