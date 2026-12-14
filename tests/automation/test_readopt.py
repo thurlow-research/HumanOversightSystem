@@ -5349,7 +5349,7 @@ def test_k10_every_keep_reason_literal_is_in_the_vocabulary():
 
 def test_k11_state_file_is_0600_atomic_and_replaces_symlinks(repo, tmp_path):
     state = _ks(tmp_path)
-    state.parent.mkdir()
+    state.parent.mkdir(mode=0o700)
     outside = tmp_path / "outside"
     outside.write_text("precious\n")
     state.symlink_to(outside)
@@ -5363,7 +5363,7 @@ def test_k11_state_file_is_0600_atomic_and_replaces_symlinks(repo, tmp_path):
 
 def test_k12_cli_writes_state_in_the_common_dir(repo, tmp_path):
     make_branch(repo, "worker-1-young")
-    state = repo / ".git" / "hos" / "reap-keep.state"
+    state = repo / ".git" / "hos-keep-state" / "reap-keep.state"
     r = _run_cli(repo, "reap-orphans", "--dry-run", "--local-only")
     assert r.returncode == 0, r.stderr
     assert state.read_text().endswith(" mode=dry-run total=1 reasons=grace:1\n")
@@ -5498,7 +5498,7 @@ def test_r3_future_slack_boundary(repo, tmp_path, capsys):
 
 def test_r3_special_files_are_ignored(repo, tmp_path, capsys):
     state = _ks(tmp_path)
-    state.parent.mkdir()
+    state.parent.mkdir(mode=0o700)
     target = tmp_path / "real-state"
     _put_state(target, KEEP_OK)
     state.symlink_to(target)
@@ -5565,7 +5565,6 @@ def test_r6_real_cli_keep_fields_reach_the_shell_groups(repo):
     groups = _bash_groups(line)
     assert groups is not None and groups[8] == "unknown"
     state = readopt.keep_state_path(readopt.make_git(repo), repo)
-    state.parent.mkdir(parents=True, exist_ok=True)
     _put_state(
         state, f"REAP-KEEP v=1 at={int(time.time())} mode=on total=3 reasons=grace:2,open-pr:1\n"
     )
@@ -5680,7 +5679,6 @@ def test_k17_successful_write_replaces_atomically_with_private_mode(tmp_path):
 
 def test_r8_read_error_on_state_is_ignored_as_unreadable(tmp_path, capsys, monkeypatch):
     state = _ks(tmp_path)
-    state.parent.mkdir()
     _put_state(state, KEEP_OK)
 
     def broken_read(fd, n):
@@ -5737,7 +5735,8 @@ def test_k19_main_reap_orphans_passes_the_clone_state_path(repo, monkeypatch):
     assert readopt.main(["--repo", str(repo), "reap-orphans", "--local-only", "--dry-run"]) == 0
     expected = readopt.keep_state_path(readopt.make_git(repo), repo)
     assert seen[0]["keep_state"] == expected
-    assert expected.name == "reap-keep.state" and expected.parent.name == "hos"
+    assert expected.name == "reap-keep.state" and expected.parent.name == "hos-keep-state"
+    assert expected.parent.parent.name == ".git"
 
 
 def test_r12_branch_counts_survives_git_error_resolving_state_path(repo, capsys, monkeypatch):
@@ -6010,12 +6009,58 @@ def test_s4_other_writable_directory_is_refused_both_ways(tmp_path, capsys):
     assert not state.exists()
 
 
-def test_s5_group_writable_directory_with_own_gid_is_accepted(tmp_path, capsys):
+def test_s5_group_writable_directory_with_own_gid_is_refused(tmp_path, capsys):
+    # #2647 CWE-732: the group-writable-own-gid allowance is gone; refused both ways.
     state = _put_state(_ks(tmp_path), KEEP_OK)
     state.parent.chmod(0o770)
-    assert readopt._read_keep_state(state, KEEP_AT) is not None
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    state.unlink()
     readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
-    assert capsys.readouterr().err == "" and state.is_file()
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert not state.exists()
+    assert (state.parent.stat().st_mode & 0o777) == 0o770  # never repaired
+
+
+def test_s5b_group_readable_directory_is_refused_both_ways(tmp_path, capsys):
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    state.parent.chmod(0o750)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    state.unlink()
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert not state.exists()
+
+
+def test_s5c_writer_creates_owner_only_dir_under_group_writable_common_dir(tmp_path, capsys):
+    # Group-write on the git common dir is the documented trust boundary: accepted.
+    common = tmp_path / "gitdir"
+    common.mkdir()
+    common.chmod(0o775)
+    state = common / "hos-keep-state" / "reap-keep.state"
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == ""
+    assert (state.parent.stat().st_mode & 0o777) == 0o700
+    assert (common.stat().st_mode & 0o777) == 0o775
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+
+
+def test_s5d_legacy_state_locations_are_ignored(repo, capsys):
+    legacy = repo / ".git" / "hos" / "reap-keep.state"
+    legacy2 = repo / ".git" / "hos" / "keep-state" / "reap-keep.state"
+    _put_state(legacy, KEEP_OK)
+    _put_state(legacy2, KEEP_OK)
+    line, _, err = _bck(repo, capsys, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN) and err == ""
+    assert legacy.is_file() and legacy2.is_file()
+
+
+def _chown_group_or_skip(path: Path, gid: int) -> None:
+    try:
+        os.chown(path, -1, gid)
+    except OSError:
+        pytest.skip("cannot chown to a supplementary group: unmapped-gid user-namespace case")
 
 
 def test_s6_group_writable_directory_with_foreign_gid_is_refused(tmp_path, capsys):
@@ -6023,7 +6068,7 @@ def test_s6_group_writable_directory_with_foreign_gid_is_refused(tmp_path, capsy
     if not foreign:
         pytest.skip("no supplementary group to chown to")
     state = _put_state(_ks(tmp_path), KEEP_OK)
-    os.chown(state.parent, -1, foreign[0])
+    _chown_group_or_skip(state.parent, foreign[0])
     state.parent.chmod(0o770)
     assert readopt._read_keep_state(state, KEEP_AT) is None
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
@@ -6038,13 +6083,82 @@ def test_s7_foreign_owner_directory_is_refused(tmp_path, capsys, monkeypatch):
     assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
 
 
+def _linked_hos(tmp_path: Path) -> "tuple[Path, Path]":
+    """(state path under a symlinked ``hos/``, the real target ``hos`` it points at). The
+    target holds a valid hos-keep-state/reap-keep.state, so a followed link would be trusted."""
+    target = tmp_path / "real-hos"
+    target.mkdir(mode=0o700)
+    _put_state(target / "hos-keep-state" / "reap-keep.state", KEEP_OK)
+    link = tmp_path / "hos"
+    link.symlink_to(target, target_is_directory=True)
+    return link / "hos-keep-state" / "reap-keep.state", target
+
+
+def test_s8_symlinked_hos_is_refused_both_ways(tmp_path, capsys):
+    state, target = _linked_hos(tmp_path)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    before = (target / "hos-keep-state" / "reap-keep.state").read_bytes()
+    readopt._write_keep_state(state, KEEP_AT + 5, "dry-run", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert (target / "hos-keep-state" / "reap-keep.state").read_bytes() == before
+    assert sorted(p.name for p in (target / "hos-keep-state").iterdir()) == ["reap-keep.state"]
+
+
+def test_s8b_symlinked_hos_reads_unknown_at_branch_counts(repo, tmp_path, capsys):
+    state, _ = _linked_hos(tmp_path)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN)
+    assert err == "readopt: keep-state ignored reason=bad-dir\n"
+
+
+def test_s9_other_writable_hos_is_refused_both_ways(tmp_path, capsys):
+    hos = tmp_path / "hos"
+    state = _put_state(hos / "hos-keep-state" / "reap-keep.state", KEEP_OK)
+    hos.chmod(0o707)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    state.unlink()
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert not state.exists()
+
+
+def test_s10_writer_creates_the_keep_directory_owner_only(tmp_path, capsys):
+    common = tmp_path / "gitdir"
+    common.mkdir(mode=0o700)
+    state = common / "hos-keep-state" / "reap-keep.state"
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == ""
+    assert (state.parent.stat().st_mode & 0o777) == 0o700
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+
+
+def test_s10b_writer_does_not_create_a_missing_common_dir(tmp_path, capsys):
+    state = tmp_path / "gitdir" / "hos-keep-state" / "reap-keep.state"
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert not (tmp_path / "gitdir").exists()
+
+
+def test_s11_group_writable_keep_dir_reads_unknown_at_branch_counts(repo, tmp_path, capsys):
+    state = _put_state(_ks(tmp_path), KEEP_OK)
+    state.parent.chmod(0o770)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert line.endswith(KEEP_UNKNOWN)
+    assert err == "readopt: keep-state ignored reason=bad-dir\n"
+
+
+_FOR_EACH_REF = ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"]
+
+
 def _release_hook(git_runner, hook):
     """Wrap a git runner so ``hook`` runs once, just before the tally's final branch
     listing (the only call with exactly this argument list)."""
     done = []
 
     def run(args, **kw):
-        if list(args) == ["for-each-ref", "--format=%(refname)", "refs/heads/"] and not done:
+        if list(args) == _FOR_EACH_REF and not done:
             done.append(1)
             hook()
         return git_runner(args, **kw)
@@ -6137,17 +6251,99 @@ def test_s12_vocabulary_is_21_and_the_reader_bound_is_21_pairs(tmp_path, capsys)
 
 
 def test_s13_foreign_gid_directory_that_is_not_group_writable_is_accepted(tmp_path, capsys):
-    # The gid test only applies to a group-writable directory (0o020); a foreign group on a
-    # 0o700/0o750 directory grants nothing and must not turn the tally permanently unknown.
+    # A foreign group on a 0o700 directory grants nothing (no group bit is set) and must not
+    # turn the tally permanently unknown.
     foreign = [g for g in os.getgroups() if g != os.getegid()]
     if not foreign:
         pytest.skip("no supplementary group to chown to")
     state = _put_state(_ks(tmp_path), KEEP_OK)
-    os.chown(state.parent, -1, foreign[0])
-    state.parent.chmod(0o750)
+    _chown_group_or_skip(state.parent, foreign[0])
+    state.parent.chmod(0o700)
     assert readopt._read_keep_state(state, KEEP_AT) is not None
     readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
     assert capsys.readouterr().err == "" and state.is_file()
+
+
+def _foreign_gid_hos(tmp_path: Path, mode: int) -> Path:
+    foreign = [g for g in os.getgroups() if g != os.getegid()]
+    if not foreign:
+        pytest.skip("no supplementary group to chown to")
+    hos = tmp_path / "hos"
+    state = _put_state(hos / "hos-keep-state" / "reap-keep.state", KEEP_OK)
+    _chown_group_or_skip(hos, foreign[0])
+    hos.chmod(mode)
+    return state
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o775, 0o755])
+def test_s16_group_writable_foreign_gid_parent_is_trusted_both_ways(tmp_path, capsys, mode):
+    # The git common dir may be group-writable (documented trust boundary); and the old hos/
+    # gid rule is gone, so a foreign gid on the parent changes nothing.
+    state = _foreign_gid_hos(tmp_path, mode)
+    assert readopt._read_keep_state(state, KEEP_AT) is not None
+    readopt._write_keep_state(state, KEEP_AT + 5, "dry-run", {"grace": 1})
+    assert capsys.readouterr().err == ""
+    assert readopt._read_keep_state(state, KEEP_AT + 5)[1] == "dry-run"
+
+
+def test_s16b_group_writable_foreign_gid_parent_reads_known_at_branch_counts(
+    repo, tmp_path, capsys
+):
+    state = _foreign_gid_hos(tmp_path, 0o775)
+    line, _, err = _bck(repo, capsys, keep_state=state, now=KEEP_AT)
+    assert " keep_mode=on keep_total=3 " in line and err == ""
+
+
+def test_s16c_group_writable_hos_beside_the_state_never_matters(repo, tmp_path, capsys):
+    # hos/ is not touched or checked: a foreign-gid group-writable hos/ in the common dir
+    # does not affect the writer or the reader.
+    foreign = [g for g in os.getgroups() if g != os.getegid()]
+    hos = repo / ".git" / "hos"
+    hos.mkdir(exist_ok=True)
+    if foreign:
+        _chown_group_or_skip(hos, foreign[0])
+    hos.chmod(0o775)
+    state = readopt.keep_state_path(readopt.make_git(repo), repo)
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == ""
+    assert readopt._read_keep_state(state, KEEP_AT)[2] == 1
+    assert state.parent.parent.name == ".git" and "hos-keep-state" not in os.listdir(hos)
+    assert (hos.stat().st_mode & 0o777) == 0o775  # never chmod-ed
+
+
+def test_s16d_other_writable_common_dir_is_refused_both_ways(repo, capsys):
+    state = readopt.keep_state_path(readopt.make_git(repo), repo)
+    readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    assert capsys.readouterr().err == ""
+    common = state.parent.parent
+    common.chmod(0o777)
+    try:
+        assert readopt._read_keep_state(state, KEEP_AT) is None
+        assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+        readopt._write_keep_state(state, KEEP_AT + 5, "dry-run", {"grace": 1})
+        assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    finally:
+        common.chmod(0o755)
+
+
+def test_s16e_keep_dir_with_a_group_bit_is_refused_inside_a_trusted_parent(tmp_path, capsys):
+    state = _put_state(tmp_path / "hos-keep-state" / "reap-keep.state", KEEP_OK)
+    state.parent.chmod(0o710)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    readopt._write_keep_state(state, KEEP_AT + 5, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+
+
+def test_s16f_foreign_gid_keep_dir_with_group_write_is_refused(tmp_path, capsys):
+    foreign = [g for g in os.getgroups() if g != os.getegid()]
+    if not foreign:
+        pytest.skip("no supplementary group to chown to")
+    state = _put_state(tmp_path / "hos-keep-state" / "reap-keep.state", KEEP_OK)
+    _chown_group_or_skip(state.parent, foreign[0])
+    state.parent.chmod(0o770)
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
 
 
 def test_s14_writer_never_reuses_an_existing_temp_name(tmp_path, capsys, monkeypatch):
@@ -6196,3 +6392,426 @@ def test_s17_failed_exclusive_open_leaves_a_planted_temp_file_alone(tmp_path, ca
     assert planted.read_text() == "not ours\n"
     assert err.startswith("readopt: keep-state not written:") and len(err.splitlines()) == 1
     assert not state.exists()
+
+
+# =============================================================================
+# #2647 S1: coherent branch snapshot (CWE-362) and tip-matched tally (CWE-367)
+# =============================================================================
+
+
+def _flaky_listing(real, unstable_calls):
+    """Wrap a runner: the first ``unstable_calls`` snapshot listings (None = every one) gain
+    a phantom branch whose name differs on each call, so no two views can agree."""
+    calls = []
+
+    def run(args, **kw):
+        rc, out = real(args, **kw)
+        if list(args) == _FOR_EACH_REF and (unstable_calls is None or len(calls) < unstable_calls):
+            calls.append(1)
+            out += f"\nrefs/heads/phantom-{len(calls)} {'a' * 40}"
+        return rc, out
+
+    return run
+
+
+def test_t2_snapshot_retries_until_two_consecutive_views_agree(repo):
+    make_branch(repo, "worker-1-young")
+    real = readopt.make_git(repo)
+    snap = readopt._local_branch_snapshot(_flaky_listing(real, 1))
+    assert snap == readopt._local_branch_snapshot(real)
+    assert [n for n, _ in snap] == ["worker-1-young"]
+    assert readopt._counted_local_branches(_flaky_listing(real, 1)) == ["worker-1-young"]
+
+
+def test_t3_snapshot_that_never_stabilises_raises(repo):
+    make_branch(repo, "worker-1-young")
+    flaky = _flaky_listing(readopt.make_git(repo), None)
+    with pytest.raises(readopt.GitError, match="unstable branch snapshot"):
+        readopt._local_branch_snapshot(flaky)
+    assert readopt._local_branch_count(flaky, repo) == (None, None)
+
+
+def test_t4_unstable_snapshot_writes_no_state_and_changes_nothing_else(repo, tmp_path, capsys):
+    make_branch(repo, "worker-1-young")
+    kw = dict(now=time.time(), dry_run=True, do_remote=False)
+    assert reap(repo, **kw) == 0
+    plain = capsys.readouterr()
+    state = _ks(tmp_path)
+    flaky = _flaky_listing(readopt.make_git(repo), None)
+    assert reap(repo, keep_state=state, git=flaky, **kw) == 0
+    out, err = capsys.readouterr()
+    assert out == plain.out
+    assert not state.exists()
+    assert err == "readopt: keep-state not written: unstable branch snapshot\n"
+
+
+def test_t5_dry_run_would_reap_whose_tip_moved_is_tallied_other(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    landed = _merged(repo, "worker-2-landed")
+    runner = _release_hook(
+        readopt.make_git(repo), lambda: git(repo, "branch", "-f", "worker-2-landed", "main")
+    )
+    rc = reap(
+        repo, now=time.time(), dry_run=True, do_remote=False, keep_state=state, prs=[landed],
+        git=runner,
+    )  # fmt: skip
+    assert rc == 0
+    assert state.read_text().endswith(" total=1 reasons=other:1\n")
+
+
+def test_t6_kept_branch_whose_tip_moved_is_tallied_other(repo, tmp_path, capsys):
+    state = _ks(tmp_path)
+    make_branch(repo, "worker-1-young")
+    runner = _release_hook(
+        readopt.make_git(repo), lambda: git(repo, "branch", "-f", "worker-1-young", "main")
+    )
+    rc = reap(repo, now=time.time(), do_remote=False, keep_state=state, git=runner)
+    assert rc == 0
+    assert state.read_text().endswith(" mode=on total=1 reasons=other:1\n")
+
+
+# --- #2647 S1 unit-test round 1: mutants that survived the first suite ---------------------
+
+
+def _fstat_for(monkeypatch, target: Path, *, uid_shift: int = 0, as_regular: bool = False):
+    """Make ``os.fstat`` lie about ONE directory (found by inode): another owner, or a
+    non-directory type. Lets each ownership/type check in ``_open_keep_dir`` be pinned alone."""
+    ino = target.stat().st_ino
+    real = os.fstat
+
+    def fake(fd):
+        st = real(fd)
+        if st.st_ino != ino:
+            return st
+        fields = list(st)[:10]
+        fields[4] += uid_shift
+        if as_regular:
+            fields[0] = (fields[0] & 0o7777) | 0o100000
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(readopt.os, "fstat", fake)
+
+
+@pytest.mark.parametrize("which", ["hos", "keep"])
+@pytest.mark.parametrize("lie", ["foreign-owner", "not-a-directory"])
+def test_u1_each_directory_is_checked_for_owner_and_type_on_its_own(
+    tmp_path, capsys, monkeypatch, which, lie
+):
+    state = _put_state(tmp_path / "hos" / "hos-keep-state" / "reap-keep.state", KEEP_OK)
+    target = state.parent.parent if which == "hos" else state.parent
+    _fstat_for(monkeypatch, target, uid_shift=1 if lie == "foreign-owner" else 0,
+               as_regular=lie == "not-a-directory")  # fmt: skip
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    before = state.read_bytes()
+    readopt._write_keep_state(state, KEEP_AT + 9, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert state.read_bytes() == before
+
+
+def test_u2_symlinked_keep_state_dir_is_refused_even_when_the_target_is_private(tmp_path, capsys):
+    hos = tmp_path / "hos"
+    hos.mkdir(mode=0o700)
+    real_keep = tmp_path / "elsewhere"
+    _put_state(real_keep / "reap-keep.state", KEEP_OK)
+    (hos / "hos-keep-state").symlink_to(real_keep, target_is_directory=True)
+    state = hos / "hos-keep-state" / "reap-keep.state"
+    assert readopt._read_keep_state(state, KEEP_AT) is None
+    assert capsys.readouterr().err == "readopt: keep-state ignored reason=bad-dir\n"
+    before = (real_keep / "reap-keep.state").read_bytes()
+    readopt._write_keep_state(state, KEEP_AT + 9, "on", {"grace": 1})
+    assert capsys.readouterr().err == "readopt: keep-state not written: bad-dir\n"
+    assert sorted(p.name for p in real_keep.iterdir()) == ["reap-keep.state"]
+    assert (real_keep / "reap-keep.state").read_bytes() == before
+
+
+def _open_fds() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd")
+@pytest.mark.parametrize("case", ["ok", "keep-group-writable", "hos-other-writable", "absent"])
+def test_u3_directory_descriptors_are_released_on_every_path(tmp_path, capsys, case):
+    state = _put_state(tmp_path / "hos" / "hos-keep-state" / "reap-keep.state", KEEP_OK)
+    if case == "keep-group-writable":
+        state.parent.chmod(0o770)
+    elif case == "hos-other-writable":
+        state.parent.parent.chmod(0o707)
+    elif case == "absent":
+        # parent exists, hos-keep-state does not: the reader is silent and the tally unknown
+        state = tmp_path / "hos" / "hos-keep-state-absent" / "reap-keep.state"
+    readopt._read_keep_state(state, KEEP_AT)  # warm up lazy imports and fds
+    capsys.readouterr()
+    if case != "absent":
+        readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    before = _open_fds()
+    for _ in range(3):
+        result = readopt._read_keep_state(state, KEEP_AT)
+        if case != "absent":
+            readopt._write_keep_state(state, KEEP_AT, "on", {"grace": 1})
+    err = capsys.readouterr().err
+    assert _open_fds() == before
+    if case == "absent":
+        assert result is None and err == "" and not state.parent.exists()
+
+
+def _runner_with(real, *, symref=None, no_worktrees=False):
+    """Wrap a runner: ``symref`` is a list of (rc, out) answers for the first symbolic-ref
+    calls; ``no_worktrees`` hides every worktree-checked-out branch."""
+    pending = list(symref or [])
+
+    def run(args, **kw):
+        if list(args[:1]) == ["symbolic-ref"] and pending:
+            return pending.pop(0)
+        rc, out = real(args, **kw)
+        if no_worktrees and list(args[:2]) == ["worktree", "list"]:
+            out = "".join(ln + "\n" for ln in out.splitlines() if not ln.startswith("branch "))
+        return rc, out
+
+    return run
+
+
+def test_u4_snapshot_accepts_the_third_attempt_but_not_a_fourth(repo):
+    make_branch(repo, "worker-1-young")
+    real = readopt.make_git(repo)
+    # Two listings per attempt: 4 unstable listings spoil attempts 1 and 2 only.
+    snap = readopt._local_branch_snapshot(_flaky_listing(real, 4))
+    assert [n for n, _ in snap] == ["worker-1-young"]
+    # 6 unstable listings spoil attempts 1-3: exactly three attempts are made, then it raises.
+    with pytest.raises(readopt.GitError, match="unstable branch snapshot"):
+        readopt._local_branch_snapshot(_flaky_listing(real, 6))
+
+
+def test_u5_current_branch_is_excluded_even_when_no_worktree_lists_it(repo):
+    make_branch(repo, "worker-1-young")
+    make_branch(repo, "worker-2-current")
+    git(repo, "checkout", "-q", "worker-2-current")
+    runner = _runner_with(readopt.make_git(repo), no_worktrees=True)
+    assert [n for n, _ in readopt._local_branch_snapshot(runner)] == ["worker-1-young"]
+
+
+def test_u6_a_current_branch_that_changes_between_reads_forces_a_retry(repo):
+    make_branch(repo, "worker-1-young")
+    make_branch(repo, "worker-2-current")
+    git(repo, "checkout", "-q", "worker-2-current")
+    runner = _runner_with(readopt.make_git(repo), symref=[(0, "worker-1-young")], no_worktrees=True)
+    # The first view reports another current branch; only a retry settles on the real one.
+    assert [n for n, _ in readopt._local_branch_snapshot(runner)] == ["worker-1-young"]
+    runner = _runner_with(readopt.make_git(repo), symref=[(0, "zzz")], no_worktrees=True)
+    assert [n for n, _ in readopt._local_branch_snapshot(runner)] == ["worker-1-young"]
+
+
+# --- #2647 S1 r4 (ruling A): name-only count stability; unknown WARN ------------------------
+
+
+def _tip_churning(real, only=None):
+    """Wrap a runner: every branch listing reports a different tip for each branch (or just
+    ``only``) on every read, so no two raw views are ever identical while the NAME set never
+    changes."""
+    calls = []
+
+    def run(args, **kw):
+        rc, out = real(args, **kw)
+        if list(args) == _FOR_EACH_REF:
+            calls.append(1)
+            rows = []
+            for ln in out.splitlines():
+                ref = ln.split(" ")[0]
+                if only is None or ref == f"refs/heads/{only}":
+                    ln = f"{ref} {len(calls):040x}"
+                rows.append(ln + "\n")
+            out = "".join(rows)
+        return rc, out
+
+    return run
+
+
+def _name_churning(real):
+    calls = []
+
+    def run(args, **kw):
+        rc, out = real(args, **kw)
+        if list(args) == _FOR_EACH_REF:
+            calls.append(1)
+            out += f"\nrefs/heads/phantom-{len(calls)} {'a' * 40}"
+        return rc, out
+
+    return run
+
+
+def test_v1_tip_churn_on_every_read_leaves_local_a_number(repo, capsys):
+    make_branch(repo, "worker-1-young")
+    churn = _tip_churning(readopt.make_git(repo))
+    # Every branch, including the protected main, changes tip on every read.
+    with pytest.raises(readopt.GitError, match="unstable"):
+        readopt._local_branch_snapshot(churn)
+    assert readopt._local_branch_count(churn, repo)[0] == 1
+    line, _, _ = _bck(repo, capsys, git=churn)
+    assert _local_of(line) == 1 and " over=0 " in line
+
+
+def test_v1b_tip_churn_on_a_protected_branch_alone_does_not_matter(repo):
+    make_branch(repo, "worker-1-young")
+    churn = _tip_churning(readopt.make_git(repo), only="main")
+    assert readopt._counted_local_branches(churn) == ["worker-1-young"]
+
+
+def test_r5a_snapshot_ignores_tip_churn_on_a_protected_branch(repo):
+    make_branch(repo, "worker-1-young")
+    real = readopt.make_git(repo)
+    stable = readopt._local_branch_snapshot(real)
+    assert [n for n, _ in stable] == ["worker-1-young"]
+    assert readopt._local_branch_snapshot(_tip_churning(real, only="main")) == stable
+
+
+def test_r5b_snapshot_ignores_tip_churn_on_current_and_worktree_branches(repo, tmp_path):
+    make_branch(repo, "worker-1-young")
+    make_branch(repo, "worker-2-cur")
+    make_branch(repo, "worker-3-wt")
+    git(repo, "worktree", "add", "-q", str(tmp_path / "wt"), "worker-3-wt")
+    git(repo, "checkout", "-q", "worker-2-cur")
+    real = readopt.make_git(repo)
+    stable = readopt._local_branch_snapshot(real)
+    assert [n for n, _ in stable] == ["worker-1-young"]
+    for excluded in ("worker-2-cur", "worker-3-wt"):
+        assert readopt._local_branch_snapshot(_tip_churning(real, only=excluded)) == stable
+
+
+def test_r5c_tip_churn_on_a_counted_branch_is_still_unstable(repo):
+    make_branch(repo, "worker-1-young")
+    churn = _tip_churning(readopt.make_git(repo), only="worker-1-young")
+    with pytest.raises(readopt.GitError, match="unstable branch snapshot"):
+        readopt._local_branch_snapshot(churn)
+
+
+def test_r5e_snapshot_is_sorted_and_order_insensitive_between_reads(repo):
+    make_branch(repo, "worker-1-young")
+    make_branch(repo, "worker-2-young")
+    real = readopt.make_git(repo)
+    calls = []
+
+    def run(args, **kw):
+        rc, out = real(args, **kw)
+        if list(args) == _FOR_EACH_REF:
+            calls.append(1)
+            lines = out.splitlines()
+            if len(calls) % 2:  # alternate reads list the same refs in reverse order
+                lines.reverse()
+            out = "".join(ln + "\n" for ln in lines)
+        return rc, out
+
+    snap = readopt._local_branch_snapshot(run)
+    assert [n for n, _ in snap] == ["worker-1-young", "worker-2-young"]
+    assert len(calls) == 2  # accepted on the first attempt: order alone is not instability
+
+
+def test_r5d_excluded_branch_churn_still_writes_the_keep_state(repo, tmp_path, capsys):
+    make_branch(repo, "worker-1-young")
+    kw = dict(now=time.time(), dry_run=True, do_remote=False)
+    assert reap(repo, **kw) == 0
+    plain = capsys.readouterr()
+    state = _ks(tmp_path)
+    churn = _tip_churning(readopt.make_git(repo), only="main")
+    assert reap(repo, keep_state=state, git=churn, **kw) == 0
+    out, err = capsys.readouterr()
+    assert out == plain.out
+    assert state.exists()
+    assert "keep-state not written" not in err
+
+
+def test_v2_name_churn_that_never_stabilises_is_unknown_with_a_warn(repo, capsys):
+    make_branch(repo, "worker-1-young")
+    churn = _name_churning(readopt.make_git(repo))
+    assert readopt._local_branch_count(churn, repo) == (None, None)
+    line, out, _ = _bck(repo, capsys, git=churn)
+    assert " local=unknown " in line and " remote=skipped " in line and " over=0 " in line
+    warns = [ln for ln in out if ln.startswith("WARN: branch count unknown ")]
+    assert len(warns) == 1 and warns[0].endswith(" (#2647)")
+    assert not [ln for ln in out if "above threshold" in ln]
+
+
+def test_v3_unknown_local_with_a_known_remote_under_threshold_is_over_zero_and_warns(repo, capsys):
+    make_branch(repo, "worker-1-young")
+    churn = _name_churning(readopt.make_git(repo))
+    line, out, _ = _bck(
+        repo, capsys, git=churn, local_only=False, remote_heads=lambda pat: [],
+        pulls=lambda state: [],
+    )  # fmt: skip
+    assert " local=unknown " in line and " remote=0 " in line and " over=0 " in line
+    assert len([ln for ln in out if ln.startswith("WARN: branch count unknown ")]) == 1
+    assert not [ln for ln in out if "above threshold" in ln]
+
+
+def test_v3b_all_known_and_under_threshold_prints_no_warn(repo, capsys):
+    make_branch(repo, "worker-1-young")
+    line, out, _ = _bck(
+        repo, capsys, local_only=False, remote_heads=lambda pat: [], pulls=lambda state: []
+    )  # fmt: skip
+    assert " local=1 " in line and " remote=0 " in line and " over=0 " in line
+    assert not [ln for ln in out if "branch count" in ln]
+
+
+def test_v3c_known_local_with_unknown_remote_warns(repo, capsys):
+    make_branch(repo, "worker-1-young")
+
+    def down(pat):
+        raise RuntimeError("remote down")
+
+    line, out, _ = _bck(repo, capsys, local_only=False, remote_heads=down)
+    assert " local=1 " in line and " remote=unknown " in line and " over=0 " in line
+    assert len([ln for ln in out if ln.startswith("WARN: branch count unknown ")]) == 1
+
+
+def test_v3d_over_threshold_and_unknown_prints_both_warns_threshold_first(repo, capsys):
+    make_branch(repo, "worker-1-young")
+
+    def down(pat):
+        raise RuntimeError("remote down")
+
+    _, out, _ = _bck(repo, capsys, local_only=False, remote_heads=down, threshold=0)
+    warns = [ln for ln in out if ln.startswith("WARN: branch count")]
+    assert [w.split(" (")[0].split(" role=")[0] for w in warns] == [
+        "WARN: branch count above threshold",
+        "WARN: branch count unknown",
+    ]
+
+
+def test_v4_everything_unknown_with_a_remote_warns(repo, capsys):
+    make_branch(repo, "worker-1-young")
+    churn = _name_churning(readopt.make_git(repo))
+
+    def down(pat):
+        raise RuntimeError("remote down")
+
+    line, out, _ = _bck(repo, capsys, git=churn, local_only=False, remote_heads=down)
+    assert " local=unknown " in line and " remote=unknown " in line and " over=0 " in line
+    assert len([ln for ln in out if ln.startswith("WARN: branch count unknown ")]) == 1
+
+
+def test_v5_counted_names_exclude_the_current_branch_even_when_no_worktree_lists_it(repo):
+    make_branch(repo, "worker-1-young")
+    make_branch(repo, "worker-2-current")
+    git(repo, "checkout", "-q", "worker-2-current")
+    runner = _runner_with(readopt.make_git(repo), no_worktrees=True)
+    assert readopt._counted_local_branches(runner) == ["worker-1-young"]
+
+
+def test_v5b_counted_names_accept_the_third_attempt_but_not_a_fourth(repo):
+    make_branch(repo, "worker-1-young")
+    real = readopt.make_git(repo)
+    # Two listings per attempt: 4 unstable listings spoil attempts 1 and 2 only.
+    assert readopt._counted_local_branches(_flaky_listing(real, 4)) == ["worker-1-young"]
+    with pytest.raises(readopt.GitError, match="unstable branch snapshot"):
+        readopt._counted_local_branches(_flaky_listing(real, 6))
+
+
+def test_v5c_unknown_warn_repeats_the_branch_counts_fields_and_keep_fields(repo, capsys):
+    make_branch(repo, "worker-1-young")
+    churn = _name_churning(readopt.make_git(repo))
+    line, out, _ = _bck(repo, capsys, git=churn)
+    body = line.split("BRANCH-COUNTS ", 1)[1]
+    fields, keep = body.split(" over=0 ", 1)
+    assert fields.startswith("role=") and keep.startswith("keep_age_m=")
+    assert [ln for ln in out if ln.startswith("WARN: branch count unknown ")] == [
+        f"WARN: branch count unknown {fields} {keep} (#2647)"
+    ]
