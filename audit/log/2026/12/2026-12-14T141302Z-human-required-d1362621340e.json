@@ -1,0 +1,1 @@
+{"event":"human-required","head_sha":"e10980b9d6966f136803bc16dad9a43fd10fc42f","pr":2661,"reason_category":"SECOND_REVIEW","summary":"OSR request_changes (codex CWE-362 readopt.py:2323) covered by ruling A on #2647 (7691866803); no route to avoid bounce against ruling; reliability carry-forward needs human acceptance; review 6332230600","tier":"HIGH"}
