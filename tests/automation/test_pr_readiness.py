@@ -925,6 +925,22 @@ def test_inner_loop_oversized_digit_cap_fails_closed_without_crashing(tmp_path, 
     assert "9" * 33 not in check.detail
 
 
+def test_inner_loop_cap_length_guard_rejects_zero_padded_values_beyond_four_chars(
+    tmp_path, monkeypatch
+):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    seen = []
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: _FakeProc(seen))
+    monkeypatch.setenv(_CAP_ENV, "0900")
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert seen == [900]
+    monkeypatch.setenv(_CAP_ENV, "00900")
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert _CAP_ENV in check.detail
+    assert seen == [900]
+
+
 def test_inner_loop_interrupt_tears_down_group_and_propagates(tmp_path, monkeypatch):
     class _InterruptedProc(_TimeoutProc):
         def communicate(self, timeout=None):
