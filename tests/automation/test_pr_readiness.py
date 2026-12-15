@@ -755,6 +755,12 @@ def test_inner_loop_timeout_reports_cap_and_kills_children(tmp_path, monkeypatch
             os.kill(child, 0)
         except ProcessLookupError:
             break
+        try:
+            # A zombie awaiting a non-reaping init is dead for our purposes.
+            if Path(f"/proc/{child}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                break
+        except (OSError, IndexError):
+            break
         time.sleep(0.1)
     else:
         os.kill(child, signal.SIGKILL)
@@ -908,6 +914,28 @@ def test_inner_loop_timeout_falls_back_to_partial_bytes_and_closes_pipes(tmp_pat
     assert check.detail.endswith("partial�")
     assert "b'" not in check.detail
     assert proc.stdout.closed and proc.stderr.closed
+
+
+def test_inner_loop_oversized_digit_cap_fails_closed_without_crashing(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv(_CAP_ENV, "9" * 5000)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert _CAP_ENV in check.detail
+    assert "9" * 33 not in check.detail
+
+
+def test_inner_loop_interrupt_tears_down_group_and_propagates(tmp_path, monkeypatch):
+    class _InterruptedProc(_TimeoutProc):
+        def communicate(self, timeout=None):
+            raise KeyboardInterrupt
+
+    proc = _InterruptedProc(drain=("", ""))
+    sent = _timeout_harness(tmp_path, monkeypatch, proc)
+    with pytest.raises(KeyboardInterrupt):
+        _check_inner_loop_tests(tmp_path)
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert proc.wait_timeouts == [10]
 
 
 def test_kill_group_signals_the_process_group_and_swallows_gone_or_denied(monkeypatch):

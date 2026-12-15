@@ -76,3 +76,10 @@ Run: scripts/oversight/.venv/bin/python -m pytest tests/automation/test_pr_readi
 black --check on the touched .py files. Report files changed, test counts, and the commit SHA. If
 anything in this brief conflicts with the code, STOP and report rather than guessing.
 ```
+
+## Round 2 (review fixes)
+
+- Cap parsing: a length guard (at most 4 digits, the width of the 7200 maximum) runs before `int()`, so an all-digit value over Python's int-string limit fails closed with the normal message instead of raising `ValueError`. Test uses `"9" * 5000`.
+- Interrupt cleanup: the SIGTERM, bounded wait, SIGKILL group teardown is one helper (`_terminate_group`), used on timeout and by an `except BaseException` path around `communicate()` that tears the group down and re-raises. No SIGTERM handler is installed; a code comment records the accepted gap (plain SIGTERM to the parent orphans the child, as with the previous `subprocess.run`; #1146). Test: a fake `communicate` raising `KeyboardInterrupt`.
+- Test robustness: the child-gone check also accepts a zombie (`/proc/<pid>/stat` state `Z`).
+- Nit: a comment in the drain-timeout branch notes that out/err keep the earlier partial output.

@@ -376,7 +376,8 @@ def _inner_loop_timeout() -> Union[int, str]:
     raw = os.environ.get(_INNER_LOOP_TIMEOUT_ENV)
     if raw is None or raw == "":
         return _INNER_LOOP_TIMEOUT_DEFAULT
-    if re.fullmatch(r"[0-9]+", raw):
+    # The length guard keeps int() under Python's int-string digit limit for absurd values.
+    if len(raw) <= len(str(_INNER_LOOP_TIMEOUT_MAX)) and re.fullmatch(r"[0-9]+", raw):
         value = int(raw)
         if _INNER_LOOP_TIMEOUT_MIN <= value <= _INNER_LOOP_TIMEOUT_MAX:
             return value
@@ -392,6 +393,16 @@ def _kill_group(pid: int, sig: int) -> None:
         os.killpg(pid, sig)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def _terminate_group(proc: "subprocess.Popen[str]") -> None:
+    """SIGTERM the child's process group, wait a bounded grace, then SIGKILL it."""
+    _kill_group(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=_INNER_LOOP_TERM_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    _kill_group(proc.pid, signal.SIGKILL)
 
 
 def _as_text(value: Union[str, bytes, None]) -> str:
@@ -425,21 +436,20 @@ def _check_inner_loop_tests(repo_root: Path) -> CheckResult:
         return CheckResult(
             "REQ-W-01", False, f"inner-loop test run failed to start: {type(exc).__name__}: {exc}"
         )
+    # Accepted gap: no SIGTERM handler is installed. A plain SIGTERM to this process skips
+    # Python cleanup and orphans the child group, exactly as the previous subprocess.run did
+    # (bin/hos-cron's HOS_CRON_MAX_SECONDS does no group kill, #1146).
     try:
         stdout, stderr = proc.communicate(timeout=cap)
     except subprocess.TimeoutExpired as exc:
         elapsed = int(time.monotonic() - started)
-        _kill_group(proc.pid, signal.SIGTERM)
-        try:
-            proc.wait(timeout=_INNER_LOOP_TERM_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            pass
-        _kill_group(proc.pid, signal.SIGKILL)
+        _terminate_group(proc)
         out, err = _as_text(exc.stdout), _as_text(exc.stderr)
         try:
             # A repeat communicate() returns the full buffered output, not just the remainder.
             out, err = proc.communicate(timeout=_INNER_LOOP_DRAIN_SECONDS)
         except subprocess.TimeoutExpired:
+            # out/err keep the earlier partial output.
             for pipe in (proc.stdout, proc.stderr):
                 if pipe is not None:
                     pipe.close()
@@ -449,6 +459,10 @@ def _check_inner_loop_tests(repo_root: Path) -> CheckResult:
             f"inner-loop tests timed out after {elapsed}s (cap {cap}s; raise "
             f"{_INNER_LOOP_TIMEOUT_ENV} if the suite has outgrown it)\n{_tail15(out, err)}",
         )
+    except BaseException:
+        # Interrupted (e.g. KeyboardInterrupt): never leave the test group running.
+        _terminate_group(proc)
+        raise
     if proc.returncode != 0:
         tail = _tail15(stdout, stderr)
         return CheckResult("REQ-W-01", False, f"inner-loop tests exited {proc.returncode}\n{tail}")
