@@ -491,8 +491,8 @@ The tests traced:
 
 - **`.hos-manifest` lines beginning with TAB:** now exit 1 (D9; S1a-2).
 - **Iteration 6, S1a-2:** a `framework_consumer_files.txt` entry that fails `valid_rel_path`, or whose source path has a symlink or special file at any component, now exits 1 (D8 a2, D10). In the shipped list no entry does, so no consumer sees it.
-- **Iteration 7, S1a-2** (listed in iteration 7b, pm SF-3): a regular file at a parent implied only by `.hos-manifest` entries is treated as absent (exit 0, as today); a symlink or special entry there is exit 6, within the R11-4 wrong-type refusal (D8; ADR R12-5, C4). Iteration 8 (R13-1): the same holds where that parent is itself an F or A entry, such as `AGENTS.md` or `prompts/README.md`, as today.
-- **Iteration 8, S1a-2 (R13-3):** `pack.toml` `requires` lines are parsed by bytes (`LC_ALL=C`). Non-ASCII whitespace, such as U+2003, is no longer treated as whitespace. A `requires` key preceded by it is not recognised.
+- **Iteration 7, S1a-2** (listed in iteration 7b, pm SF-3): a regular file at a parent implied only by `.hos-manifest` entries is treated as absent (exit 0, as today); a symlink or special entry there is exit 6, within the R11-4 wrong-type refusal (D8; ADR R12-5, C4). Iteration 8 (R13-1): for a `b`-only entry, the same holds where that parent is itself an F or A entry, such as `AGENTS.md` or `prompts/README.md`, as today.
+- **Iteration 8, S1a-2 (R13-3):** `pack.toml` `requires` lines are parsed by bytes (`LC_ALL=C`), as they already are today under a C locale. Non-ASCII whitespace such as U+00A0 or U+2003 is no longer whitespace. (i) If it comes before `requires` or before `=`, the line is not recognised: the pack is treated as having no dependencies, and they are not installed (exit 0). (ii) If it pads a dependency name, the name fails the pack-name check: exit 1, 'invalid pack name'. Both depart from AC-2c for such files and are cleared under ESC-3(a).
 
 Existing behaviour that S1a keeps, and that these tests rely on:
 
@@ -550,7 +550,7 @@ Any other kind of edit is an AC-2c regression, and goes back to technical-design
 
 | Ruling | Obligation | Where |
 |---|---|---|
-| R13-1 | A `b`-implied ancestor contributes A in merging. In a `b` walk every ancestor is an A-ancestor. A declared F, A, D or E path keeps its type. Architect verified (Round 13 architect verification, C5 to C7) | D8, C3 |
+| R13-1 | A `b`-implied ancestor contributes A in merging. In the walk of a `b`-only entry every ancestor is an A-ancestor. A declared F, A, D or E path keeps its type. Architect verified (Round 13 architect verification, C5 to C7) | D8, C3 |
 | R13-3 | `LC_ALL=C` on `_pack_requires`; Python parses bytes with the six-byte class; membership in `_TXN_CLOSURE` before any `pack.toml` read; the partial order lists every resolved pack | D11, §3, C7, T5, §5 |
 
 **ADR §8 S1a files and acceptance.**
@@ -585,7 +585,7 @@ The human is not asked here. **Each part's code PR cannot merge until every item
 | Item | What S1a delivers | Part | Recommended default |
 |---|---|---|---|
 | ESC-2(2a) | S1a's interim check-time containment. In a shared checkout it is open to other users with write access until S1b. | S1a-2 | Accept for v0.7.0. It ends when S1b merges. |
-| ESC-3(a) | New exit codes 6 (the `.hos-release` read in part 1; the precheck in part 2, including the wrong-type refusal, R11-4) and 8 (part 1), with each part's AC-2c list (§5: no existing-test edit identified), plus the §5 behaviour changes (the `.git`-test ordering, the `ls-remote` probe, the TAB-leading manifest line, and the iteration-6 items: newline paths, the `..`-after-symlink refusal (D5 step 1, ADR C1), the paired helper, the source-git gate, the `--pr` repository binding (including one regression: with an ssh host alias in origin's URL, the branch is pushed but the PR must be opened by hand) and create-only push, the `framework_consumer_files.txt` validation, the R12-5 A-ancestor rule). The `--pr` items (here and under ESC-3(q)) change post-commit behaviour that REQUIREMENTS-2635 REQ-2.10 states is unchanged. Clearing them approves that departure, and pm-agent then records it against REQ-2.10 (iteration 7b, pm SF-1; the requirements file is not edited before clearance). | S1a-1, S1a-2 | Proceed |
+| ESC-3(a) | New exit codes 6 (the `.hos-release` read in part 1; the precheck in part 2, including the wrong-type refusal, R11-4) and 8 (part 1), with each part's AC-2c list (§5: no existing-test edit identified), plus the §5 behaviour changes (the `.git`-test ordering, the `ls-remote` probe, the TAB-leading manifest line, and the iteration-6 items: newline paths, the `..`-after-symlink refusal (D5 step 1, ADR C1), the paired helper, the source-git gate, the `--pr` repository binding (including one regression: with an ssh host alias in origin's URL, the branch is pushed but the PR must be opened by hand) and create-only push, the `framework_consumer_files.txt` validation, the R12-5 A-ancestor rule, as amended by R13-1, the byte-locale (`LC_ALL=C`) `pack.toml` `requires` parsing (R13-3)). The `--pr` items (here and under ESC-3(q)) change post-commit behaviour that REQUIREMENTS-2635 REQ-2.10 states is unchanged. Clearing them approves that departure, and pm-agent then records it against REQ-2.10 (iteration 7b, pm SF-1; the requirements file is not edited before clearance). | S1a-1, S1a-2 | Proceed |
 | ESC-3(n) | An invalid `.hos-manifest` path refuses with exit 1 (D9) | S1a-2 | Proceed |
 | ESC-3(o), S1a part | Pack names refused before any lookup; a link in an active consumer pack gives exit 6 (D11) | S1a-2 | Proceed |
 
@@ -681,11 +681,14 @@ Iteration 3 applied the two round-2 edits. Iteration 4 applies the 17 round-4 di
 
 | Finding | Ruling | Change | Landed in (section, lines) | Slice |
 |---|---|---|---|---|
-| agy and overseer HIGH, logic error (ADR R12-5/C4, TD D8): a `b` entry under a declared F or A path re-types it D | R13-1 (architect verified (Round 13 architect verification, C5 to C7)) | A `b`-implied ancestor contributes A in merging. In a `b` walk every ancestor is an A-ancestor. A declared path keeps its type. The merging note says a `b` entry cannot cause an F/D conflict. Three C3 cases: `AGENTS.md/x` (exit 0), `audit/escalations/x` (exit 0), `prompts/README.md` a symlink (exit 6). The §5 iteration-7 bullet is extended | D8 (75), merging (171), C3 (421), §5 (494), §6 (553) | S1a-2 |
+| agy and overseer HIGH, logic error (ADR R12-5/C4, TD D8): a `b` entry under a declared F or A path re-types it D | R13-1 (architect verified (Round 13 architect verification, C5 to C7)) | A `b`-implied ancestor contributes A in merging. In the walk of a `b`-only entry every ancestor is an A-ancestor. A declared path keeps its type. The merging note says a `b` entry cannot cause an F/D conflict. Three C3 cases: `AGENTS.md/x` (exit 0), `audit/escalations/x` (exit 0), `prompts/README.md` a symlink (exit 6). The §5 iteration-7 bullet is extended | D8 (75), merging (171), C3 (421), §5 (494), §6 (553) | S1a-2 |
 | codex HIGH CWE-61 (TD D11): a locale-sensitive bash class, and the comparison runs after the out-of-target read | R13-3 | `LC_ALL=C` on `_pack_requires`'s `grep` and `sed`. Python parses bytes, splits on `\n` and uses the six-byte class. A `_TXN_CLOSURE` membership test runs before any `pack.toml` read. The partial order lists every resolved pack. C7 adds U+00A0 and U+2003 cases under `LC_ALL=C.UTF-8`; T5 pins the order and the prefix | D11 bash (285-287), parsing (307), output (317), §3 (382), C7 (425), T5 (464), §5 (495), §6 (554) | S1a-2 |
 | codex HIGH CWE-367 (ADR R12-3) | R13-2 | Applied in the S1a-1 TD ("Paired helper", S1). Here only in the shared §3 row | §3 (382) | S1a-1 |
 | codex HIGH CWE-15 (ADR R11-5) | R13-4 (disputed) | No change. The rationale is in the ADR, for the overseer to weigh | Header (29) | — |
 | Architect Round 13 verification | C5 to C7 | `b`-only entry defined for the A-ancestor walk; E beats A in merging; C3 mixed-entry case | D8 (75), merging (171), C3 (421) | S1a-2 |
+| Iteration 8c: pm MF-1 (delta review at `026c2d859`) | R13-1, R13-3 | ESC-3(a) now says "the R12-5 A-ancestor rule, as amended by R13-1" and lists the byte-locale (`LC_ALL=C`) `requires` parsing (R13-3). Mirrored in the shared S1a-1 row | §7 ESC-3(a) (588) | S1a-1, S1a-2 |
+| Iteration 8c: pm MF-2 | R13-3 | The §5 R13-3 bullet is replaced with pm's wording. Both outcomes are now stated: the line is ignored and dependencies are not installed (exit 0), or exit 1 with "invalid pack name". Both depart from AC-2c and are cleared under ESC-3(a) | §5 (495) | S1a-2 |
+| Iteration 8c: code-review NIT-2 | R13-1, C5 | "In a `b` walk" becomes "In the walk of a `b`-only entry". The §5 iteration-8 clause is limited to a `b`-only entry | §5 (494), §6 (553), §10 (684) | S1a-2 |
 
 **File budget.** No change adds a file. **S1a-1 stays at 10 files and S1a-2 at 7.**
 
