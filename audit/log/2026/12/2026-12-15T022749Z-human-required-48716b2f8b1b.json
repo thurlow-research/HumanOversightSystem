@@ -1,0 +1,1 @@
+{"event":"human-required","head_sha":"86ca09b05ce1c34f59ee8d4f650926c9d907cf94","pr":2665,"reason_category":"OTHER","summary":"incomplete-review-chain: reliability-reviewer missing at HIGH; bounce cap reached for cid issue-2631 (PRs 2649, 2657); route ESCALATE rule 6d; verdict review 6343289613, thread review 6343291686","tier":"HIGH"}
