@@ -1125,3 +1125,41 @@ This is recorded as a **dispute** so that the overseer can weigh it. R11-5 stand
   - code-review and security re-check `TD-2635-S1a-2` D8, D11, C3, C7 and T5 as a delta, and the S1a-1 TD "Paired helper" and S1.
   - pm-agent re-checks the new §5 behaviour bullet (S1a-2, ESC-3(a)).
 - **Not changed here:** CWE-862 stays deferred to #2655. The retention loop stays with #2674.
+
+### Round 13 architect verification (ruling 3 single pass, 2026-12-15)
+
+This is a check of `TD-2635-S1a-2` iteration 8 at `f41ff4cf4`. It covers **R13-1 only**. R13-2, R13-3 and R13-4 belong to the security and code-review delta lanes. Under #2654 ruling 3 this is the single architect pass for S1a-2. **There will be no further architect pass for S1a-2.** Each condition below is exact text that technical-design applies verbatim. The code-review delta lane confirms that it was applied verbatim. Nothing is left for architect re-review.
+
+**Verdict on R13-1: APPROVED, with conditions C5 to C7.** The rule is sound. The conditions remove one ambiguity that would bring back a lost check, make one lattice pair explicit, and add the test that pins both.
+
+- **Soundness of the merging rule.** I checked it as a set argument. Each type accepts a set of present kinds:
+  - A accepts a file or a directory;
+  - F accepts a file;
+  - D accepts a directory;
+  - E accepts a directory with only files and directories below it;
+  - every type refuses links and specials.
+
+  The findings at a path are the union of the findings from every walk that visits it. A path passes every walk only if its kind is in the intersection of the contributed sets. A ∩ X = X for every X, so a `b` contributor never narrows the merged type and never adds a finding that the path's own type would not give. It also never removes one. So "stricter wins" gives exactly the same result as the union of the per-walk findings. The only empty intersection is F ∩ D. With R13-1 it arises only between two non-`b` rows, and none of the rows in D8 produce that pair. D8's statement that "no entry above causes such a conflict" now holds for every manifest. All three defect cases are closed. `AGENTS.md/x` no longer conflicts with a7. `prompts/README.md/x` and `audit/escalations/x` no longer re-type c6 and c7, so the R11-4 downgrade holds.
+- **No check is lost at a declared path.** The path's own entry walk checks it against its declared type:
+  - **F:** a7 `AGENTS.md` as a directory is still exit 6.
+  - **A:** c6 and c7 still refuse links and specials.
+  - **D:** a plain D path keeps its check.
+  - **E:** a1 `.claude/agents` as a file is still exit 6, which is the C4 case "a1 E wins". So is a link anywhere inside an E tree. A `b` entry inside an E tree is covered twice, by the E enumeration and by its own A check.
+
+  A walk of a `b`-only entry that stops at a regular-file ancestor gives up nothing. GD9 (`:2371`, verified as the only `_orphans+=` assignment at `f41ff4cf4`) shows that no `b` site acts below such an ancestor, whatever HOS declares there.
+- **The gap (C5).** Phase 5 walks the *merged* declaration. In practice the prior `.hos-manifest` lists almost every a2 file. For example, `bootstrap/lib/hos_tmp_root.py` is both an a2 F entry and a `b` entry. D8 :75 says "in the walk of a `b` entry, every ancestor is an A-ancestor". An implementer can read that as applying to any merged entry that has a `b` contributor. Under that reading, a regular file at `bootstrap/lib` returns "absent" during that entry's walk. If no other non-`b` entry passes through `bootstrap/lib` (e1 is inactive without `--stdin-tty`), the run gives no finding. `cp_framework_file` would then act below a regular file, which is exactly the lost F/D check that R11-4 forbids. The merging sentences in R13-1 ("an ancestor of any other entry contributes D") already give the right answer. The per-walk sentence must say the same thing.
+- **The lattice pair (C6).** Before R13-1, A never met E at an ancestor: a `b` ancestor at `.claude/agents` contributed D, and E beats D. Now A meets E directly, and the merging note does not order that pair. The intended answer follows from the lattice, but a table-driven merge must not reach an undefined case.
+- **The TD cases.** These outcomes are correct:
+  - C3, iteration 8: `AGENTS.md/x` with a file at `AGENTS.md` gives 0; `audit/escalations/x` with a file at `audit/escalations` gives 0; `prompts/README.md` a symlink gives 6, one line, de-duplicated by path.
+  - C4: `old` a file gives 0; `old` a symlink gives 6; `.claude/agents` a file gives 6.
+
+  :171's added sentence applies R13-1 faithfully. :75 applies it except for the C5 ambiguity. The D2 step-2 text (S1a-1 TD, iteration 7) stays correct unchanged, because it defers to "the caller marks", and C5 defines which caller marks.
+
+**Conditions. Exact text for technical-design to apply to `TD-2635-S1a-2` (iteration 8b, no architect round).**
+
+- **C5 (D8 :75).** Replace "Exception (ADR R12-5, as amended by R13-1): in the walk of a `b` entry, every ancestor is an **A-ancestor**." with: "Exception (ADR R12-5, as amended by R13-1 and its architect verification, C5): in the walk of a **`b`-only entry**, every ancestor is an **A-ancestor**, whatever type is declared at that ancestor. A `b`-only entry is a merged entry whose every contributor is a `b` row. An entry that a non-`b` row also declares is walked as a non-`b` entry, and its ancestors are D, as before. An example is an a2 file that the prior `.hos-manifest` also lists, such as `bootstrap/lib/hos_tmp_root.py`."
+- **C6 (D8 merging note, :171).** Replace "the stricter one wins: F or D beats A, and E beats D." with "the stricter one wins: F, D or E beats A, and E beats D."
+- **C7 (§4 C3 row).** At the end of the "**Iteration 8 (ADR R13-1):**" text, append: "**Iteration 8b (ADR Round 13 architect verification, C7):** `.hos-manifest` lists `bootstrap/lib/hos_tmp_root.py`, which is also an a2 entry. `bootstrap/` is a directory, `bootstrap/lib` is a regular file, and the run has no `--stdin-tty`, so e1 is not declared. Expected: exit 6, naming `bootstrap/lib`. The entry is not `b`-only, so its ancestors are D."
+- **§10.** Add a row to the "Iteration 8 change log": "Architect Round 13 verification | C5 to C7 | `b`-only entry defined for the A-ancestor walk; E beats A in merging; C3 mixed-entry case | D8 (75), merging (171), C3 (421) | S1a-2". Update the header Status, §6 R13-1 row and "Human Review Required" mentions of "architect verification pending" to "architect verified (Round 13 architect verification, C5 to C7)".
+
+**Affected sign-offs.** C5 to C7 are text and one test case in S1a-2 sections that code-review and security already re-check as a delta (D8, C3). They add no mechanism beyond R13-1. No code exists, so no code sign-off is orphaned. The Round 12 architect approval of R12-5 stands as amended by R13-1 and C5 to C7. **Startup gap:** this is covered by R13-1's existing annotation, and no new record is needed.
