@@ -389,6 +389,8 @@ class Harness:
     def osr_record(self, pr, vendorset, *, head=DEFAULT_HEAD_SHA, **over):
         """Write the overseer's own second-review record G1c reads (#2357 S1b), through the
         runner's atomic writer so it is private like a real one."""
+        pin = osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)
+        assert pin is not None
         required = osr.vendors_list(vendorset)
         verdict = "not-required" if vendorset == "none" else "approve"
         rec = {
@@ -413,6 +415,8 @@ class Harness:
             "binary_files": None if vendorset == "none" else 0,
             "hold_label_applied": None,
             "vendor_failures": [],
+            "codex_model": pin.model if "codex" in required else None,
+            "codex_effort": pin.effort if "codex" in required else None,
             "created_at": "2026-11-18T01:02:03Z",
         }
         rec.update(over)

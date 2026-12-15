@@ -2372,6 +2372,7 @@ def _osr_record(world, monkeypatch, verdict, vendorset, base=_BASE):
     """Write one overseer record for `_HEAD` and make the base pin answer only for the exact
     arguments the CLI should pass (a lenient patch would let argument mutants survive)."""
     osr = _osr()
+    pin = osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)
     required = osr.vendors_list(vendorset)
     runs = osr.runs_dir(world.root)
     findings_file = None
@@ -2401,6 +2402,8 @@ def _osr_record(world, monkeypatch, verdict, vendorset, base=_BASE):
         "binary_files": None if vendorset == "none" else 0,
         "hold_label_applied": None,
         "vendor_failures": [],
+        "codex_model": pin.model if "codex" in required else None,
+        "codex_effort": pin.effort if "codex" in required else None,
         "created_at": "2026-11-18T01:02:03Z",
     }
     osr._ensure_private_dir(osr.records_dir(world.root))

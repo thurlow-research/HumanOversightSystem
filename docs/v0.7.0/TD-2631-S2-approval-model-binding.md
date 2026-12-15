@@ -6,8 +6,9 @@
 | ADR | `docs/v0.7.0/ADR-2357-overseer-second-review.md`: record schema v1, "Key", "What is reusable", and G1c base pin (line 253). |
 | Predecessor TDs | `TD-2357-S1a` (runner, record), `TD-2357-S1b` (§7.2 record consistency, §8.2 G1c), `TD-2357-S1c`. |
 | Pin source | #2616 MODEL PIN block, `scripts/oversight/lib/vendor_invoke.sh:63-95`; defaults `:200-202`; resolution and validation `:858-876`, `:610-620`. |
-| Status | **APPROVED**: architect iteration 4 is the final round; AR1-AR12 are applied inline. History: iteration 1, architect **APPROVED WITH CHANGES** (2026-12-14, AR1-AR6 in §7, applied inline and marked *(AR n)*); D7 (second-review findings F1 and F2 on `e86e3dd03`), architect **APPROVED WITH CHANGES** (2026-12-14, iteration 3, AR7-AR9 in §8, applied inline); D8 (final second-review findings H1, M1, L1, L2 on the implemented `9b21afe44`), architect **APPROVED WITH CHANGES** (2026-12-14, iteration 4, AR10-AR12 in §9, applied inline). ScottThurlow ruled A on #2631 (2026-12-14T17:40Z): S2 ships as designed, and items 33 (already-posted overseer approvals survive a pin rollover, slice S3) and 34 (the pin resolver inherits the caller's `HOS_CODEX_*` env, follow-up) are out of S2's scope. |
-| Change classification | **additive**. Two new record fields in schema v1, one new public bash function, one new optional `Deps` field and one new keyword on `load_record`/`find_records`. No result-line, marker, audit-event or CLI change. Not **structural**, so no human escalation is needed before writing. |
+| Status | **APPROVED**: architect iteration 4 is the final round; AR1-AR12 are applied inline. History: iteration 1, architect **APPROVED WITH CHANGES** (2026-12-14, AR1-AR6 in §7, applied inline and marked *(AR n)*); D7 (second-review findings F1 and F2 on `e86e3dd03`), architect **APPROVED WITH CHANGES** (2026-12-14, iteration 3, AR7-AR9 in §8, applied inline); D8 (final second-review findings H1, M1, L1, L2 on the implemented `9b21afe44`), architect **APPROVED WITH CHANGES** (2026-12-14, iteration 4, AR10-AR12 in §9, applied inline). ScottThurlow ruled A on #2631 (2026-12-14T17:40Z): S2 ships as designed, and items 33 (already-posted overseer approvals survive a pin rollover, slice S3) and 34 (the pin resolver inherits the caller's `HOS_CODEX_*` env, follow-up) are out of S2's scope. D9 (2026-12-15, code-PR obligations) is applied. Architect iteration 5 (2026-12-15, D9): **APPROVED WITH CHANGES**. D9.4 is acknowledged and supersedes the one AR4 diag-key sentence and the §3 `_DIAG_KEYS` line for the two appended keys only. AR13-AR14 are in §10 and applied inline. Every other D9 item is clarifying. |
+| Change classification | **additive**. Two new record fields in schema v1, one new public bash function, one new optional `Deps` field and one new keyword on `load_record`/`find_records`. No result-line, marker, audit-event or CLI change. Not **structural**, so no human escalation is needed before writing. *(2026-12-15, D9: two new G1c diag keys, `codex_pin` and `codex_pin_value`. They add two keys to the `second_review` object in `pr_review_cli`'s JSON payload. That is **additive**: no key is removed or renamed, and no consumer enumerates a closed key set except the `_DIAG_KEYS` equality test, which reads `osr._DIAG_KEYS` itself.)* |
+| Change log | 2026-12-15: code-PR obligations 2-4, 6, 9-13 from #2631 folded in (D2 regex and failure tokens, D2a restore verification, new D2b resolve-to-launch window, D6 pointers, new D9, §3 must-not-change amended for `_DIAG_KEYS`, §4 preamble and fixture table). Sources: #2631 comments 7721582311 (obligations 1-8) and 7722242025 (obligations 9-14). |
 
 ```
 RISK: HIGH
@@ -18,6 +19,18 @@ BLAST RADIUS: the overseer second-review cache (R9 reuse, the pending-stuck reus
 ```
 
 ## Human Review Required
+
+- **Code-PR obligations (D9, 2026-12-15).** This folds the design-review obligations that bind the S2 code PR into the contract. Most are clarifying: the D2a verification rule, `re.fullmatch`, the resolve-to-launch window and the fixture definitions. Two are additive and supersede an approved line: G1c gains the diag keys `codex_pin` and `codex_pin_value` (obligations 10 and 12), which reverses AR4's "S2 adds no new ... diagnostic key" and §3's "`_DIAG_KEYS` must not change" for those two keys only. The architect acknowledged D9.4 on 2026-12-15 (§10, iteration 5), with AR13-AR14 applied. There is no new human question. The affected sign-offs are listed in D9.7.
+
+```
+RISK: MEDIUM
+CONFIDENCE: HIGH
+BLAST RADIUS: the D9 delta only. That is the G1c diag (two keys, also in pr_review_cli's
+  JSON payload), find_records' resolution timing, the resolver's subprocess handling and
+  failure tokens, and the D2a restore's failure path in run_second_review.sh. No change to
+  the record schema, result line, marker, audit event, refusal reasons or reuse rules.
+Change classification: additive (D9.4); clarifying (all other D9 items).
+```
 
 - **Iteration 3 (D8).** This closes a second path to the F1 floor erasure: the pending counter's pre-classification branch could overwrite a stale `agy+codex` final with a tierless hold (H1). It also covers two test gaps (M1, L1) and resolver timing under `head_lock` (L2). It is additive, not structural. Inner sign-offs on `9b21afe44` are orphaned for `_count_pending_locked`, `_count_pending` and `_run` only (D8.6). There is no new human question.
 - **Iteration 2 (D7).** This corrects a CWE-863 regression that S2 introduced in the G1c tier floor (F1), plus a write-side ADR mismatch (F2). It is additive, not structural. The implemented code's inner sign-offs are orphaned for the touched functions (D7.7). There is no new human question. AD-C and AD-D are for the architect.
@@ -63,15 +76,18 @@ def resolve_codex_pin(tools_root: Path) -> Optional[CodexPin]
 - **How it runs:** `bash -c 'source "$1" && vendor_invoke_codex_pin' osr-pin <tools_root>/scripts/oversight/lib/vendor_invoke.sh`.
   - It inherits the environment (`env=None`), which is the same environment `_review_and_record` passes to `run_second_review.sh` (`ctx.run` with `env=None`, `:1506-1523`).
   - It sets `stdin=DEVNULL` and a 30 s timeout, and captures output.
+  - *(D9.3, obligation 13.)* It starts the child with `start_new_session=True`. On timeout it kills the child's **process group** (`os.killpg(proc.pid, SIGKILL)`, and `ProcessLookupError` is ignored), reaps the child, and returns `None`. `subprocess.run`'s own timeout kills only the direct child, which can leave a `bash` grandchild holding the pipes, so the call uses `Popen` plus `communicate(timeout=...)`, or an equivalent that kills the group.
 - **Return value:** a `CodexPin` only when all of the following hold:
   - rc is 0;
   - stdout is exactly one line, with a trailing newline;
   - the line splits on one space into two parts;
-  - the model matches `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`;
-  - the effort matches `^[a-z]{1,32}$`.
-  
+  - the model **fullmatches** `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`;
+  - the effort **fullmatches** `[a-z]{1,32}`.
+
+  *(D9.2, obligation 2.)* Both checks use Python `re.fullmatch` (or `Pattern.fullmatch`). Never use `re.match` or `re.search` with a trailing `$`: Python's `$` also matches just before a final `\n`, so `"m1\n"` would pass. The patterns carry no `^`/`$` anchors, because `fullmatch` is the anchor and a leftover `$` invites a later switch to `match`. The classes are explicit ASCII ranges, never `\d` or `\w`, which match non-ASCII digits and letters (for example full-width `１`).
+
   This re-validation is a defensive check on the IPC reply. The credential check stays in bash only.
-- **Failure:** any other outcome (non-zero rc, timeout, `OSError`, malformed output) returns `None`. `None` means "no codex-bound record is valid now". On failure the resolver logs only `codex pin unresolved (<rc|timeout|malformed>)`. It never logs stdout or stderr.
+- **Failure:** any other outcome (non-zero rc, timeout, `OSError`, malformed output) returns `None`. `None` means "no codex-bound record is valid now". On failure the resolver writes exactly one stderr line through `_log`, `overseer_second_review: codex pin unresolved (<token>)`. The token is from a closed set *(D9.3, obligation 10)*: the decimal exit status for a non-zero rc (for example `1`, or `-9` for a signal), `timeout` for a timeout, and `malformed` for everything else (`OSError`, `ValueError`, or stdout that fails the checks above). It never logs stdout, stderr or any part of the value.
 - **Root used by default:** `_MODULE_TOOLS_ROOT = Path(__file__).resolve().parents[3]`. In production this equals `repo_root` and `Config.tools_root` (`default_config` `:202`). Tests with a temporary `repo_root` still resolve against the real script.
 
 **Why the current environment and not the report's advisory.** Reuse must compare the record with what a fresh run would request **now**, so the comparison needs the live resolution. At write time the live resolution is also what the run requested. The runner inherits the same environment and the same `tools_root` script. vendor_invoke fails a served/requested difference as `model_mismatch`, which `_detail_token` maps to `vendor-error:codex` (`:885-890`), so a run whose served-model header contradicts the pin never yields codex in `vendors_run`. The record therefore binds the pin as requested and not contradicted by that header, not the model actually served: a model or effort the header does not report is recorded as "unreported" and accepted as a ruled residual (`vendor_invoke.sh:81`, `:635`), and `CODEX_HOME`, `model_provider` and `base_url` are not pinned (`:71-72`).
@@ -87,11 +103,43 @@ Under `--authority` only, `run_second_review.sh` records the set or unset state 
 
 If either variable was changed, the runner writes one fixed line to stderr: `run_second_review: --authority ignores HOS_CODEX_MODEL/HOS_CODEX_EFFORT set by config.sh (#2631 S2)`. The line never prints a value. Non-authority (worker) mode is unchanged.
 
+**Restore verification rule (binding; security SF2, obligations 1 and 9).** The restore fails closed and is verified. Under `--authority` only:
+
+1. **Save.** Immediately before `source scripts/framework/config.sh`, record for each variable: whether it is set, tested with `${VAR+x}` and never `${VAR:+x}` or `-n "$VAR"`, so set-but-empty counts as set; its value; and whether it is exported.
+2. **Readonly and attribute check.** Immediately after the `source` line, and before any assignment or `unset`, check whether either variable carries the readonly attribute (`declare -p` attributes contain `r`). *(AR13.)* Attributes are read from the **attribute token only**, the second whitespace-separated field of `declare -p VAR` output (for example `-rx`, `-x` or `--`), never by a substring or prefix match on the whole line, because the value can contain any letter. `declare -p` exits 1 for an undeclared variable, so it is read inside an `if` condition (`if _out=$(declare -p VAR 2>/dev/null); then ...; else <undeclared>; fi`), never as a bare assignment under `errexit` and never with `|| true` or `|| :`. One helper does this read for steps 1, 2 and 4. The step-2 check is wider than readonly: if either variable is declared with any attribute token other than `-x` or `--` (for example `-n`, `-i`, `-l`, `-u`, `-a`, `-A`, or any token containing `r`), call `authority_fail` before any assignment. Under `set -u` an assignment to an `-i` variable evaluates the value arithmetically and can exit through `nounset` (for example `high` names an unset variable), and an assignment to an `-n` variable writes the referenced variable. Both are exits or writes that bypass `authority_fail`, the same failure mode as readonly. If either is readonly, call `authority_fail` (below). This check comes first because the script runs under `set -euo pipefail`. A failed assignment to a readonly variable would otherwise exit the script through `errexit` without writing the error report, and that exit path is not `authority_fail`'s.
+3. **Restore.** Re-establish the saved state: `unset` when it was unset; otherwise assign the saved value and apply `export` or `export -n` to match the saved export state. Each restore command is guarded `|| authority_fail ...`. No restore command is ever followed by `|| true`, and none is run in a context where its failure is ignored.
+4. **Verify.** Re-read both variables and compare each with what was saved: set or unset (via `${VAR+x}`), the value when set, and the export attribute. Any mismatch calls `authority_fail`. *(AR13.)* When the saved state was set, the attribute token must now be exactly `-x` (saved exported) or `--` (saved not exported). Any other attribute (`n`, `i`, `l`, `u`, `a`, `A`, `r`) that `config.sh` left on the variable calls `authority_fail`, even when the value reads back equal. When the saved state was unset, the variable must now be undeclared (`declare -p` fails), and a still-declared variable calls `authority_fail`. Step 2 already refuses these attributes before the restore. Step 4 re-checks them after it, so a mutant that weakens step 2 still fails closed.
+5. **Notice.** The fixed stderr line above is still written when `config.sh` had changed either variable and steps 2-4 passed. When nothing changed it is not written.
+
+`authority_fail` is called with the existing closed reason `review-inconsistent`. No new reason literal is added: `classify_run` maps an `error` report with that reason, and any reason outside its closed set, to the `review-inconsistent` hold (`classify_run`'s `inconsistent()`, `:1128` and `:1154` on `951cb9050`), which routes to a human and authorizes nothing. Before calling it the runner writes one fixed stderr line that never prints a value: `run_second_review: --authority could not restore HOS_CODEX_MODEL/HOS_CODEX_EFFORT after config.sh (#2631 S2)`. In non-authority mode none of steps 1-5 runs.
+
+*As built at the code PR's start (`951cb9050`)* the save, restore and notice exist (steps 1, 3 and 5 without guards). The code PR must add step 2, the `|| authority_fail` guards on step 3, and step 4. C1 gains the cases in D9.1.
+
 *Residual (out of scope).* AR2 protects against `config.sh` setting the documented `HOS_CODEX_MODEL`/`HOS_CODEX_EFFORT` knobs. `config.sh` is trusted in-process shell: a `config.sh` that redefines functions (for example `_vendor_invoke_resolve_codex_pin`) or private globals (for example `_VENDOR_INVOKE_DEFAULT_CODEX_MODEL`/`_EFFORT`) is out of scope, because no in-process check can bind against code that can redefine the check itself. That case is controlled by the protected-surface gate (`scripts/framework/config.sh` falls under the `scripts/framework/**` glob in `scripts/framework/protected_surfaces.txt`, so a change to it requires human approval), not by this slice.
 
 After this, the pin an authority run requests is, by construction, the pin that `vendor_invoke_codex_pin` resolves from the same inherited environment, which is the pin that D5 writes. The pin sources the binding recognises are then exactly the ones the MODEL PIN block names: the `vendor_invoke.sh` defaults and the process environment. When #2372 adds a per-agent settings file, it must change `_vendor_invoke_resolve_codex_pin` and nothing else. Launch and binding then move together. That is the reason D1 keeps one shared resolver.
 
 The pin is not cross-checked against the `## [ADVISORY] Codex model (#2616)` block (`run_second_review.sh:1149-1162`). That block sits in the report body next to vendor text. Parsing it would add a vendor-text trust surface for no gain over the identical-environment guarantee. This is out of scope.
+
+### D2b. The resolve-to-launch window (TOCTOU; accepted residual) *(obligations 3 and 12)*
+
+The pin is resolved twice by separate processes: once by the Python resolver, which the phase primes before `head_lock` (D8.2) and which `_write_record` then binds, and once by the runner, when its codex launch calls `_vendor_invoke_resolve_codex_pin`. "Identical environment" (D2a) makes the two agree only if their inputs are equal at both moments. The inputs and their windows are:
+
+| Input | Window | Status |
+|---|---|---|
+| Process environment (`HOS_CODEX_MODEL`, `HOS_CODEX_EFFORT`) | Prime to runner spawn. | **Closed.** The phase never assigns `os.environ`, and `ctx.run` passes `env=None`, so the runner inherits the environment the resolver saw. Inside the runner, `config.sh` is neutralised by D2a, and nothing else between the runner's start and the codex launch assigns either variable. |
+| `vendor_invoke.sh` defaults on disk (`_VENDOR_INVOKE_DEFAULT_CODEX_*` in `<tools_root>/scripts/oversight/lib/vendor_invoke.sh`) | **From the pre-lock prime to the runner's `source` of that file** (`run_second_review.sh:72`). That span covers lock acquisition (at most `config.lock_timeout`), the raise and floor refreshes, the bound reuse read and worktree creation. After the runner's `source`, the defaults are shell variables in the runner's memory, so a later disk change cannot affect that run's launch. | **Accepted residual.** |
+| A resolver or runner function redefined by `config.sh` | Not a window. | Out of scope, per the D2a residual (protected surface). |
+
+**What the residual is.** If the defaults in `<tools_root>`'s `vendor_invoke.sh` change inside the window, the review runs under the new default pin P_new, but the record binds the primed pin P_old. The served-model check in `vendor_invoke` verifies the served model against P_new, not P_old.
+
+**What bounds it.**
+
+1. **The file is trusted and slow-moving.** The tools root is the trusted main checkout (`Config.tools_root`). A change to the defaults is a merged commit to `vendor_invoke.sh`, reviewed at HIGH under #2616, which reaches the tools root only through a sync or a hand edit by the operator.
+2. **The mismatched record cannot authorize while the file holds P_new.** G1c resolves afresh from the same file (D6), gets P_new, and finds the record bound to P_old. The record is absent for authorization, so G1c refuses. The next phase run also resolves P_new, misses, and runs one fresh review that replaces the record. The outcome is a refusal and one extra review, never an approval.
+3. **What is left is narrow.** The record authorizes only if the file changes back to P_old before the next fresh review replaces it. In that case it approves on a review produced by P_new, which was the merged default on main at the time the review ran. That requires two default changes, each a reviewed merge, landing within one phase run's window, and the second reverting the first.
+
+**Not adopted: re-resolving at write time.** Obligation 12 offers an optional check: resolve again just before `_write_record` and discard the record when the two pins differ. It is **not** adopted. The second resolution would run under `head_lock`, which AR3 and D8.2 forbid. It would also only narrow the window to the span between the runner's `source` and the write, not close it, because the runner has already captured the defaults by then. The bounds above already make the residual fail closed in every case except the double-revert in item 3.
 
 ### D3. Record schema: two new fields in v1, no `SCHEMA` bump
 
@@ -141,15 +189,15 @@ In `_review_and_record`, if `"codex" in outcome.vendors_run` and the pin is `Non
 | Caller | Pin |
 |---|---|
 | `_run` / `_review_and_record` / the pending-stuck reuse (`:1299-1320`) | New `_Ctx` method `codex_pin()`. It calls `ctx.deps.resolve_codex_pin(ctx.config.tools_root)` on the first use and caches the result for that ctx. The cache includes `None`. Every `load_record` call and the `_write_record` call in one run use that one value. |
-| `approval_gate` | `resolve_codex_pin(_MODULE_TOOLS_ROOT)` once, before taking the lock. A stale pin makes the record absent **for authorization**, so the gate returns `second_review_record_missing`. If a lower vendorset has a final record, the gate returns `second_review_tier_raise` instead, as for the base pin (ADR-2357 line 253). *(Superseded in part by D7.2, F1: the record's tier still counts toward the floor.)* |
-| `find_records` (and so `marker_record`) | New keyword `codex_pin=_RESOLVE`, resolved once per call and passed to each `load_record`. |
+| `approval_gate` | `resolve_codex_pin(_MODULE_TOOLS_ROOT)` once, before taking the lock. A stale pin makes the record absent **for authorization**, so the gate returns `second_review_record_missing`. If a lower vendorset has a final record, the gate returns `second_review_tier_raise` instead, as for the base pin (ADR-2357 line 253). *(Superseded in part by D7.2, F1: the record's tier still counts toward the floor.)* *(D9.4: the resolution outcome and the resolved pin are reported in two new diag keys.)* |
+| `find_records` (and so `marker_record`) | New keyword `codex_pin=_RESOLVE`, passed to each `load_record`. *(Revised by D9.5, obligation 11: with `_RESOLVE` it resolves lazily, only when a record that passed every other check is codex-bound, and at most once per call. It never resolves up front.)* |
 | `mark_hold_label` *(AR3)* | Passes `codex_pin=None` explicitly. It keeps only holds, and holds are unbound (D4), so the result is identical. Passing `None` avoids starting a resolver subprocess while `head_lock` is held. A test pins this: the counting fake from A14 records zero calls. |
 
 `Deps` gains `resolve_codex_pin: Callable[[Path], Optional[CodexPin]] = resolve_codex_pin`, the last field, with that default. `default_deps()` sets it explicitly.
 
 **Residual (accepted, fail closed).** If the process that runs `pr_review.sh` has a different `HOS_CODEX_*` environment from the overseer phase, G1c refuses an approve that the phase considered valid. The fix is a consistent environment. The refusal is never an approval.
 
-*(AR4: what is observable.)* The refusal reason is `second_review_record_missing`. `overseer.md` handles it by not approving, changing no label and re-evaluating next cycle. The phase keeps reusing the record that is valid in its own environment, so under persistent skew the PR stalls without an actor label until someone notices. That is a stall, never an authorization. In cron the phase and the model's Bash both inherit the `hos-cron` process environment, and nothing between them sets `HOS_CODEX_*`. The realistic case is an interactive overseer session started with a different shell environment, where the human sees the exit-3 refusal directly. The residual is accepted on that basis. S2 adds no new refusal reason or diagnostic key: that would change `overseer.md` and `_DIAG_KEYS`, which are out of scope.
+*(AR4: what is observable.)* The refusal reason is `second_review_record_missing`. `overseer.md` handles it by not approving, changing no label and re-evaluating next cycle. The phase keeps reusing the record that is valid in its own environment, so under persistent skew the PR stalls without an actor label until someone notices. That is a stall, never an authorization. In cron the phase and the model's Bash both inherit the `hos-cron` process environment, and nothing between them sets `HOS_CODEX_*`. The realistic case is an interactive overseer session started with a different shell environment, where the human sees the exit-3 refusal directly. The residual is accepted on that basis. S2 adds no new refusal reason. *(Revised by D9.4, obligations 10 and 12: S2 adds two diagnostic keys, `codex_pin` and `codex_pin_value`, so the skew stall is visible in the refused payload. `overseer.md` is still unchanged, because it does not read diag keys.)*
 
 ### D7. Second-review findings (iteration 2)
 
@@ -363,16 +411,120 @@ Affected sign-offs on `9b21afe44`:
 - *(AR10.)* The tier-carrying-hold case predates S2. It is a gap in the TD-2357-S1b pending-counter design, which protected only finals. The TD-2357-S1b sign-offs on `_count_pending_locked` stand for what they reviewed, which is the behaviour on `main`. AR10 changes the same condition that D8.1 already rewrites, so it orphans no sign-off beyond the three functions above. The worker should note it on the same `startup-artifact-gap` annotation under #2631, citing ADR-2357 AD-9 (the floor) and TD-2357-S1b (the counter).
 - The full-range second review must be re-run on the final head, with Codex actually running. The `095022` run's Codex runtime error means that run does not satisfy the HIGH two-vendor requirement on its own.
 
+### D9. Code-PR obligations from the design reviews (2026-12-15)
+
+Source: the obligations recorded on #2631 for the S2 code PR. Comment 7721582311 holds obligations 1-8 (security, code-review, housekeeping). Comment 7722242025 holds obligations 9-14 (reliability). D9 gives each code obligation its contract. Line numbers in D9 are against `951cb9050`, the code branch head when D9 was written. Each obligation is closed only by code plus a test in the code PR. This TD edit does not close any of them.
+
+| # | Obligation | Contract | Kind |
+|---|---|---|---|
+| 1, 9 | D2a restore fails closed and is verified | D2a "Restore verification rule"; tests D9.1 | code + test |
+| 2 | `re.fullmatch`, not `$` | D2 "Return value"; tests D9.3 (R3) | code + test |
+| 3, 12 (window) | TOCTOU note | D2b | doc (this edit) |
+| 4 | Undefined fixtures and helpers | §4 "Fixture and helper definitions" | doc (this edit) |
+| 5, 14 | Test gaps and assertions | D9.6 | test |
+| 6 | §4 preamble covers B7 | §4 preamble | doc (this edit) |
+| 7 | ADR status paragraph | removed from the ADR-2357 amendment | doc (this edit) |
+| 8 | Prompt-artifact authorship | `prompts/docs/v0.7.0/design-2631-s2-approval-model-binding.md` | doc (this edit) |
+| 10 | Resolver failures are diagnosable | D2 "Failure" tokens; D9.4 `codex_pin` | code + test |
+| 11 | Lazy resolution, at most once per call, outside `_Ctx` | D9.5 | code + test |
+| 12 (diag) | Resolved pin visible at G1c and in a refused approve | D9.4 `codex_pin_value` | code + test |
+| 13 | Resolver timeout kills the process group | D2 "How it runs"; D9.3 | code + test |
+
+#### D9.1 D2a restore: tests
+
+The rule is in D2a. C1 (in `tests/oversight/test_vendor_invoke_codex_pin.py`, the `test_d2a_*` tests) keeps its existing cases and adds the following:
+
+| ID | Case | Expected |
+|---|---|---|
+| C1(d) | `config.sh` runs `readonly HOS_CODEX_MODEL=weak-1`. Run once with the caller's variable unset and once with it set to `foo-1.2`. | The run exits non-zero through `authority_fail`. The report in `--out-dir` has `verdict: error` and `reason: review-inconsistent`. The "could not restore" stderr line appears, and neither `weak-1` nor `foo-1.2` appears in stderr. The stub `codex` is never invoked. Repeat with `HOS_CODEX_EFFORT`. |
+| C1(e) | `readonly` applied to the **same** value the caller set, so nothing changed. | Still `authority_fail`. A readonly pin variable is refused whether or not its value changed. |
+| C1(f) | A failed restore that is not caused by readonly. If no real `config.sh` can produce one, test the named save/restore function (C1's existing escape hatch) with the restore command faked to fail. | `authority_fail` with `review-inconsistent`. The script did not continue past the restore. |
+| C1(g) | The verify step is live. In the function-level form, after a restore that "succeeds" but leaves the value different from the saved one (fake the assignment), the verify step catches it. | `authority_fail`. A mutant that drops step 4 fails this case. |
+| C1(h) | A structural check over `run_second_review.sh`: no line between the save and the end of the verify step contains `|| true` or `|| :`, and every restore command carries `|| authority_fail`. | Pass. |
+| C1(i) *(AR13)* | Attribute residue. `config.sh` runs `declare -n HOS_CODEX_MODEL=_osr_other` with the caller's variable unset, and, in a second run, `declare -i HOS_CODEX_EFFORT` with the caller's variable set to `high`. Also, with the caller's value containing the letter `r` and no attribute change, the run is **not** refused (the attribute read is token-based). | The first two runs exit through `authority_fail` with `review-inconsistent` (the step-2 refusal, not a `nounset` or `errexit` exit), the report exists in `--out-dir`, and the stub `codex` is never invoked. The third run proceeds. |
+
+Obligation 5's C1 items are export state, the empty value and silence when nothing changed. The existing `test_d2a_*_export*`, `test_d2a_caller_set_empty_value_*` and `test_d2a_config_that_leaves_the_pin_alone_is_silent` / `..._same_value_is_silent` tests already pin them. They must stay green with the verify step added.
+
+#### D9.2 `re.fullmatch`
+
+The rule is in D2 "Return value". The code at `:165-166` compiles `^...$` patterns, and `:203` calls `fullmatch`, so the behaviour is already correct. The code PR drops the `^`/`$` anchors from both patterns, as D2 requires. The tests are R3 in D9.3.
+
+#### D9.3 Resolver subprocess and failure tokens
+
+The rules are in D2 "How it runs" and "Failure". `:185-191` uses `subprocess.run(..., timeout=...)`. That kills only the direct `bash` child on timeout. The code PR replaces it with a new-session `Popen` that kills the process group on timeout.
+
+Tests in `test_overseer_second_review.py`, next to B4. The existing tests that fake `osr.subprocess.run` (B4 and the no-trailing-newline test) must fake the new call instead. They keep their assertions.
+
+| ID | Test |
+|---|---|
+| R1 | Timeout. Point `tools_root` at a temp tree whose `scripts/oversight/lib/vendor_invoke.sh` defines `vendor_invoke_codex_pin` to start a background `sleep` child and then `sleep`. Monkeypatch `osr._PIN_TIMEOUT_SECONDS` to about 1. `resolve_codex_pin` returns `None` within a small multiple of the timeout. stderr is exactly the one line `overseer_second_review: codex pin unresolved (timeout)`. The background child's PID, which the fake script writes to a file, no longer exists afterwards, which proves the group kill. |
+| R2 | Non-zero exit. A fake script whose function writes a value-like string to stdout and stderr and exits 7. The result is `None`. stderr contains `codex pin unresolved (7)` and does not contain the value-like string. |
+| R3 | Malformed stdout (fullmatch, obligations 2 and 14). Each of these gives `None` and `codex pin unresolved (malformed)`, and the value appears in no log line: two lines (`"m1 high\nm2 high\n"`); no trailing newline (the existing test); full-width digits (`"m１ high\n"`); a trailing space (`"m1 high \n"`); an upper-case effort (`"m1 HIGH\n"`). The line-count check runs before the regexes, so a trailing newline cannot reach them through the resolver. R3 therefore also pins the regex use directly: `_PIN_MODEL_RE.fullmatch("m1\n")` and `_PIN_EFFORT_RE.fullmatch("high\n")` are `None`, neither pattern's source contains `$` or `\d`/`\w`, and an AST scan of `resolve_codex_pin` finds only `.fullmatch` calls on `_PIN_MODEL_RE`/`_PIN_EFFORT_RE`, never `.match` or `.search`. |
+| R4 | `OSError` (for example `bash` not on `PATH`, simulated by monkeypatching the subprocess call to raise). The result is `None` and `codex pin unresolved (malformed)`. No exception escapes. |
+
+B3 and B4 also assert that no exception is raised and that the value is not in captured stderr (obligation 14).
+
+#### D9.4 G1c diag: `codex_pin` and `codex_pin_value` *(additive; obligations 10 and 12)*
+
+- **Keys.** `_DIAG_KEYS` gains `"codex_pin"` and `"codex_pin_value"`, appended in that order. They are **not** added to `_DIAG_RECORD_FIELDS`, because they describe the gate's own resolution, not a record.
+- **Values.**
+  - `codex_pin` is `"ok"` when `resolve_codex_pin` returned a `CodexPin` and `"unresolved"` when it returned `None`. It is `null` only when the gate returned before resolving, which today is only the `pinned_base` failure (`second_review_record_missing`).
+  - `codex_pin_value` is `"<model>|<effort>"` when `codex_pin == "ok"`, and `null` otherwise. `|` is outside both charsets, so the split is unambiguous.
+- **When they are set.** Immediately after the pre-lock `resolve_codex_pin` call (`:1934`) and before `head_lock`, so every later return carries them: `second_review_record_unverifiable`, every refusal and every acceptance. The value passes through `_clean_diag_value` like every other diag string.
+- **Credential safety (S1 obligation kept).** The only value that ever reaches `codex_pin_value` is a `CodexPin`. A `CodexPin` exists only after bash's `_vendor_invoke_codex_config_valid` accepted the pin, and that check includes the S1 credential-shape refusal, and after Python's fullmatch re-check. A credential-shaped pin is therefore invalid, which makes it `"unresolved"` with no value. The record's stored `codex_model`/`codex_effort` (file content, never re-validated against the credential patterns) are **never** copied into the diag.
+- **Where it shows.** `pr_review_cli` already puts `gate.diag` in the payload of a refused approve (`second_review`, `pr_review_cli.py:974`) and of a posted one (`:1228`, `:1297`). No `pr_review_cli` change is needed. The resolver's own stderr line (D2) is the gate's stderr diagnostic. The gate writes no second line.
+- **Unchanged.** There are no new refusal reasons. The decision does not change: the keys are reporting only, and no branch reads them. D7.2 item 5's and G3's "byte-identical to today's diag" claims now hold for every key except these two. `test_pr_review_resolution.py`'s `set(diag) == _DIAG_KEYS` checks read `osr._DIAG_KEYS` and need no edit.
+
+Tests:
+
+| ID | Test |
+|---|---|
+| G4 | (a) `_gate(h, monkeypatch, "HIGH", pin=PIN1)` after `_high_codex_review(h, pin=PIN1)`: `ok is True`, `diag["codex_pin"] == "ok"`, `diag["codex_pin_value"] == "m1\|high"`. (b) The same record with `pin=PIN2`: `ok is False`, `reason == "second_review_record_missing"`, `codex_pin == "ok"`, `codex_pin_value == "m2\|high"`. This is the visible skew stall. (c) `pin=None`: `ok is False`, `codex_pin == "unresolved"`, `codex_pin_value is None`. (d) `pinned_base` returning `None`: both keys are `None`. (e) In `test_pr_review_resolution.py`, a refused approve's `payload["second_review"]` carries both keys. (f) *(AR14)* An `agy+codex` final whose stored `codex_model` is a credential-shaped string the bash check rejects (built by hand, bypassing the resolver) and whose `codex_effort` is `high`, gated with `pin=PIN1`: `ok is False`, `codex_pin_value == "m1\|high"`, and the stored string appears nowhere in `json.dumps(diag)` or in captured stderr. |
+
+#### D9.5 Lazy resolution outside `_Ctx` *(obligation 11)*
+
+- **Contract.** With `codex_pin=_RESOLVE` (the default), `load_record`, `find_records` and therefore `marker_record` call `resolve_codex_pin` **only** when a record has passed every other check (`_record_consistent` included) and is codex-bound (D4). Each top-level call resolves **at most once**. An explicit `CodexPin` or `None` never resolves. `_UNBOUND` is not used to implement this. The D7.1/D8.1 allowlist is unchanged.
+- **`load_record`** already meets this (`:575-577`). It does not change.
+- **`find_records`** currently resolves up front (`:639-640`) even when there is no record. The code PR removes that up-front call and passes `_RESOLVE` through to each `load_record`. This gives at most one resolution per call, because `_record_consistent` admits `codex` in `vendors_run` only when `codex` is in `vendors_required`, which is only at vendorset `agy+codex`. At most one record per call is therefore codex-bound. The coder may instead use a private per-call memo. Either way, the two properties above are the contract, and Z1 pins both. If a future vendorset also contains codex, the pass-through is no longer enough, and a memo becomes required.
+- **Bound.** The worst case per call is one resolver run of 30 s or less, never one per vendorset.
+- **Unchanged.** `_Ctx.codex_pin()` (cached, D6/D8.2), `mark_hold_label` (`codex_pin=None`) and `approval_gate` (one eager pre-lock resolution, so that D9.4 can always report it) do not change.
+
+Tests (replacing `test_a14_find_records_resolves_once_and_hands_the_pin_to_every_vendorset`, whose up-front assertion contradicts this contract):
+
+| ID | Test |
+|---|---|
+| Z1 | A counting fake on `osr.resolve_codex_pin`. Assert for both `find_records` and `marker_record` (`marker_record` with `pinned_base` monkeypatched). (a) No records: 0 calls. (b) Only `none` and `agy` final records: 0 calls. (c) An `agy+codex` hold only: 0 calls. (d) A current-pin `agy+codex` final plus an `agy` final: exactly 1 call, and both records are returned. (e) The same with a stale pin: exactly 1 call, and the `agy+codex` record is not returned. (f) An explicit `codex_pin=PIN2`: 0 calls. (g) An `agy+codex` final that fails `_record_consistent`: 0 calls. |
+
+#### D9.6 Test-only obligations (5 and 14)
+
+These change no contract. They are listed so that the unit-test reviewer can check them off.
+
+- **A12** additionally asserts that the counting harness resolver records zero calls across `mark_hold_label` (AR3).
+- **Flaky resolver (obligation 10, last bullet).** Over `PENDING_STUCK_AT` phase runs, the fake runner completes a codex review and the harness resolver returns `None`. Each run returns `pending reason=review-failed` and writes no record file. The counter increments on each run. The `PENDING_STUCK_AT`-th run writes the `pending-stuck` hold. This is the intended behaviour: a review discarded for lack of a pin counts toward the stuck threshold (A9 covers one run only).
+- The `find_records`/`marker_record` binding and one-resolution test is Z1. The resolver timeout, non-zero-exit and multi-line tests are R1-R3. The C1 items are D9.1.
+
+#### D9.7 Startup-gap recovery and affected sign-offs
+
+*Should this have been settled in the initial design?* **Partly.** Obligations 2, 9, 11 and 13 are precision the D1/D2/D2a contract lacked: an anchor rule, verifying a restore, a resolution bound and process-group cleanup. Each is a gap a reviewer found in the design before any of it was approved for merge as code. D9.4 reverses an explicit iteration-1 choice (AR4), on reliability's request. The worker should annotate the existing `startup-artifact-gap` note under #2631 to cite D9.
+
+Affected sign-offs (the code-branch inner loop on the re-adopted S2 code):
+
+- `run_second_review.sh` (D2a): the code-reviewer, security-reviewer and reliability-reviewer approvals of the save and restore are **orphaned for that block**. The restore now has a fail-closed path and a verify step that they did not review.
+- `resolve_codex_pin`, `find_records` and `approval_gate` (diag only): orphaned for those three functions, for the same reviewers plus unit-test.
+- Everything else stands: `vendor_invoke.sh` (D1, AR1), `load_record`, `_write_record`, `_record_floor_tiers`, `_tiered_record_exists`, `_refresh_record_floor_locked`, `_count_pending_locked`, `_count_pending`, `_run`, `_review_and_record` and `mark_hold_label`.
+- The architect's AR4 approval is superseded for the diag-key sentence only. The architect acknowledged D9.4 on 2026-12-15 (§10).
+- The full-range second review must run on the final head, which includes the D9 code.
+
 ## 3. Files to change
 
 | File | Change |
 |---|---|
 | `scripts/oversight/lib/vendor_invoke.sh` | D1: add `_vendor_invoke_resolve_codex_pin` and `vendor_invoke_codex_pin`. In the `codex)` branch, replace only the two `local cfg_*=` lines (AR1). Update the MODEL PIN comment block to name the new public function. |
-| `scripts/run_second_review.sh` *(AR2)* | D2a only: under `--authority`, save `HOS_CODEX_MODEL`/`HOS_CODEX_EFFORT` around `source scripts/framework/config.sh` and restore them afterwards. No other change. |
-| `tests/oversight/test_vendor_invoke_codex_pin_gaps.py` or a new `tests/automation/test_run_second_review_pin_isolation.py` *(AR2)* | Test C1. |
+| `scripts/run_second_review.sh` *(AR2)* | D2a only: under `--authority`, save `HOS_CODEX_MODEL`/`HOS_CODEX_EFFORT` around `source scripts/framework/config.sh` and restore them afterwards, with the readonly check, guarded restore and verify step of the D2a restore verification rule (D9.1). No other change. |
+| `tests/oversight/test_vendor_invoke_codex_pin.py` *(AR2)* | Test C1, including C1(d)-(h) (D9.1). *(As built, C1 lives here as the `test_d2a_*` tests, not in the two files this row first named.)* |
 | `docs/v0.7.0/ADR-2357-overseer-second-review.md` | The architect's amendment (already written, 2026-12-14). The S2 code PR removes the amendment's opening "designed and approved, not yet implemented" status paragraph and makes no other ADR change. |
-| `scripts/automation/lib/overseer_second_review.py` | D2-D8: D2-D6; D7 (the unbound floor read, the floor lift sites, the F2 hold fields); D8 (the floor-preserving pending-stuck write, the pin primed before `head_lock`). |
-| `tests/automation/test_overseer_second_review.py` | §4, plus the D7.6 and D8.5 test tables. Update the harness so `Deps` carries a fake `resolve_codex_pin`, by default `CodexPin("gpt-6.2-sol", "high")`. Update any hand-built `agy+codex` final fixture to carry the fields. |
+| `scripts/automation/lib/overseer_second_review.py` | D2-D9: D2-D6; D7 (the unbound floor read, the floor lift sites, the F2 hold fields); D8 (the floor-preserving pending-stuck write, the pin primed before `head_lock`); D9 (unanchored fullmatch patterns, the process-group timeout, lazy `find_records`, the two G1c diag keys). |
+| `tests/automation/test_overseer_second_review.py` | §4, plus the D7.6, D8.5 and D9 (R1-R4, G4, Z1, D9.6) test tables. Update the harness so `Deps` carries a fake `resolve_codex_pin`, by default `CodexPin("gpt-6.2-sol", "high")`. Update any hand-built `agy+codex` final fixture to carry the fields. |
 | `tests/oversight/test_vendor_invoke_codex_pin.py` | §4 B-tests. |
 | `tests/automation/test_osr_phase.py`, `test_pr_review_*.py`, `test_merge_authority_cli.py` | Only if a fixture there hand-builds an `agy+codex` final record. Add the two fields, valued from the real resolver. No assertion changes. |
 | `SCRIPTS-INDEX.md` | Regenerate (`scripts/framework/regen_all.sh`) if the new public function changes it. |
@@ -382,7 +534,8 @@ Affected sign-offs on `9b21afe44`:
 - #2631 items 5, 8, 20 and 26-32;
 - `run_second_review.sh` apart from the D2a save and restore (AR2), `second_review_logic.py`, and the `model_rejected`/`model_mismatch` mapping;
 - any line of the `codex)` launch branch in `vendor_invoke.sh` apart from the two `local cfg_*=` lines (AR1);
-- `SCHEMA`, `RESULT_KEYS`, `_DIAG_KEYS`/`_DIAG_RECORD_FIELDS`, the marker grammar, the audit event, and the record filename or key;
+- `SCHEMA`, `RESULT_KEYS`, `_DIAG_RECORD_FIELDS`, the marker grammar, the audit event, and the record filename or key;
+- `_DIAG_KEYS`, apart from appending `codex_pin` and `codex_pin_value` (D9.4);
 - the defaults' values, and any codex launch argv or refusal text.
 
 A "review-policy version" field is **not** added. No policy-version concept exists to bind to, so the field would be unverifiable.
@@ -408,7 +561,7 @@ A "review-policy version" field is **not** added. No policy-version concept exis
 | A13 | `approval_gate`, with `resolve_codex_pin` monkeypatched: a stale-pin `approve` gives `ok is False, reason == "second_review_record_missing"`, and the same pin gives `ok is True`. |
 | A14 | The resolver is called at most once per `run()`. Assert on a counting fake. |
 
-**Resolver and bash tests (B).** B1-B4 are in `test_overseer_second_review.py`, run against the real `vendor_invoke.sh` with env set by monkeypatch. B5-B6 are in `tests/oversight/test_vendor_invoke_codex_pin.py`.
+**Resolver and bash tests (B).** B1-B4 are in `test_overseer_second_review.py`, run against the real `vendor_invoke.sh` with env set by monkeypatch. B5-B7 are in `tests/oversight/test_vendor_invoke_codex_pin.py`, and so is C1 (the `test_d2a_*` tests, D9.1).
 
 | ID | Test |
 |---|---|
@@ -422,6 +575,23 @@ A "review-policy version" field is **not** added. No policy-version concept exis
 | C1 *(AR2)* | In a temp checkout whose `scripts/framework/config.sh` assigns and exports `HOS_CODEX_MODEL=weak-1` and `HOS_CODEX_EFFORT=low`, run `run_second_review.sh --authority` with a stub `codex`. (a) With both variables unset in the caller, the stub receives the defaults, and the fixed stderr line appears without either value. (b) With `HOS_CODEX_MODEL=foo-1.2` set by the caller, the stub receives `foo-1.2`. (c) In non-authority mode, the stub receives `weak-1`, which is today's behaviour and is unchanged. If a full authority run is impractical in the harness, the coder may put the save and restore in a small named function and test that function directly. A structural test must then also pin that the function's save and restore calls are the lines immediately before and after the `source scripts/framework/config.sh` line. |
 
 **Mutation.** For a HIGH tier the bar is a score of at least 75% (human ruling of 2026-11-20). Write the A and B tests in round 1, per the HIGH-tier practice.
+
+**Fixture and helper definitions** *(obligation 4)*. The test tables in §4, D7.6, D8.5 and D9 use these names. All except "D7 N1" are module-level names in `tests/automation/test_overseer_second_review.py`.
+
+| Name | Definition |
+|---|---|
+| `h` | The phase harness fixture. Its fake resolver returns `h.pin` (default `CodexPin("gpt-6.2-sol", "high")`) and counts calls in `h.pin_calls`. `h.set_tier(t)` fixes the classifier tier. `h.run()` runs one phase cycle. `h.record(vs)` reads the stored record at vendorset `vs`. |
+| `MB` | The pinned merge-base SHA the harness reviews against (`"3" * 40`). |
+| `PIN1`, `PIN2` | `CodexPin("m1", "high")` and `CodexPin("m2", "high")`. They are two valid pins that differ only in model. `PIN1` is "the pin a record was written under", and `PIN2` is "the current pin after a rollover". |
+| `_high_codex_review(h, pin=PIN1, **kw)` | Sets the tier to HIGH and `h.pin = pin`, then runs one cycle. It asserts that the cycle was a fresh `agy+codex` review (`reused is False`) and returns the result. This leaves a current-pin HIGH final at `agy+codex` bound to `pin`. |
+| `_STALE_KINDS` | `["approve", "request_changes", "legacy"]`: the three kinds of stale `agy+codex` HIGH record. |
+| `_stale_high(h, kind, *, with_agy=True)` | Builds the G1 fixture. With `with_agy`, it first writes a valid `agy` MEDIUM `approve`. It then writes an `agy+codex` HIGH final under `PIN1`: an `approve`, a `request_changes` with codex in `vendors_run` and a valid findings file, or (for `legacy`) an approve with both `codex_*` keys removed. Finally it sets the classifier back to MEDIUM, sets `h.pin = PIN2`, and resets the call counts. |
+| `_gate(h, monkeypatch, tier, pin=PIN2)` | Calls `osr.approval_gate` for the harness head at `argv_tier=tier`, with `pinned_base` monkeypatched to return `MB` and `osr.resolve_codex_pin` monkeypatched to return `pin`. Returns the `GateResult`. |
+| `_stuck_ctx(h, *, base=MB, vendorset="agy+codex", tier="HIGH")` | A fresh `osr._Ctx` for the harness PR and head, with `ctx.base`, `ctx.vendorset` and `ctx.tier` set as given and the pin not yet resolved. Used to drive `_count_pending`/`_count_pending_locked` directly. |
+| `_stuck(ctx, reason="review-failed")` | Calls `_count_pending_locked(ctx, reason)` `PENDING_STUCK_AT` times. It asserts that the first `PENDING_STUCK_AT - 1` calls return `None`, and returns the last result. |
+| `_legacy(h, vendorset="agy+codex")` | Rewrites the stored record at `vendorset` with `codex_model` and `codex_effort` deleted. |
+| "D7 N1" | The test `test_d7_n1_a_tierless_pending_stuck_record_is_skipped_by_every_floor_reader`. With no record present, `_stuck(_stuck_ctx(h, base=MB, vendorset=None, tier=None))` writes a tierless `pending-stuck` hold at `agy+codex` (the no-record write path). It asserts that `_record_floor_tiers` returns `[("agy+codex", None)]`, that `_refresh_record_floor_locked` does not lift an `agy`/MEDIUM ctx, and that `_gate(h, monkeypatch, "MEDIUM")` requires MEDIUM/`agy`. D8.5 H1c and the D8.5 mutation table cite it as the "no record, so it writes" control. |
+| "Under lock" (D8.5) | `osr.head_lock` is monkeypatched with a wrapper that increments a depth counter around the real lock, and the harness resolver records that depth on each call. |
 
 ## 5. Risk tier
 
@@ -509,3 +679,24 @@ H1c is rewritten as a tierless-hold control, because the A12 `vendor-unavailable
 | AR12 | The L2 prime condition (`vendorset is not None` in `_count_pending`, unconditional in `_run`) and the `vendorset is not None` branch's safety are confirmed. No change. | Direction |
 
 **D8.6 affected sign-offs: confirmed.** The orphaned set is unchanged by AR10, because it is the same function. The architect's iteration-3 approval of D7.4 is superseded for the `vendorset is None` branch only. AR1-AR9 otherwise stand. The final full-range second review must be re-run on the post-D8 head with Codex actually running. The `095022` run cannot count as the HIGH two-vendor review.
+
+## 10. Architect review (2026-12-15, iteration 5, D9): APPROVED WITH CHANGES
+
+**D9.4 (two G1c diag keys): acknowledged.** This reverses my AR4 sentence and the §3 `_DIAG_KEYS` line, for these two appended keys only. AR4 kept the set closed because the skew stall was judged rare and visible to a human in the interactive case. Reliability's point stands: in a refused approve, `second_review_record_missing` with an otherwise empty record diag does not let anyone tell a pin skew or an unresolved resolver from a genuinely missing review. The keys are reporting only. No branch reads them, the refusal reasons are unchanged, `_DIAG_RECORD_FIELDS` is unchanged, and the one closed-set consumer (`test_pr_review_resolution.py`) reads `osr._DIAG_KEYS` itself. I checked the three things that could make it unsafe:
+- **Null semantics.** `pinned_base` is the only return before the pre-lock `resolve_codex_pin` call in `approval_gate`, so `codex_pin is None` means exactly "returned before resolving". That holds on the code head.
+- **Credential exposure.** `codex_pin_value` is built only from the gate's own `CodexPin`. `vendor_invoke_codex_pin` prints only after `_vendor_invoke_codex_config_valid`, which includes `_vendor_invoke_is_credential`, and Python then re-checks with fullmatch. The record's stored `codex_*` strings are never copied. That claim needs a test, so AR14 adds G4(f).
+- **Product boundary.** None. The change adds two fields to a machine payload that the overseer and a human already read. Timing, failure modes, what may merge, cost, topology and operational burden are unchanged. The payload can reach the sign-off register through `_record_signoff`, but a model and effort name are not sensitive and already appear in the report's advisory block. No PM or human clearance is needed.
+
+**D2a restore verification rule: correct direction, one hole (AR13).** Checking readonly first is right. A guarded restore after a readonly assignment would depend on bash's non-POSIX behaviour, and the guard is the wrong place to learn about it. But readonly is not the only attribute that defeats a plain restore under `set -euo pipefail`. `declare -i` turns the restore assignment into arithmetic, and under `set -u` an effort such as `high` names an unset variable, which exits through `nounset` without a report. `declare -n` makes the assignment and `unset` act on another variable. Step 2 therefore refuses any attribute token other than `-x` or `--`, and step 4 re-checks it. The code as built detects export with `== "declare -x "*`, a prefix match on the whole line. AR13 replaces that with a token-based helper read inside an `if`. That also gives the coder a sanctioned errexit-safe form, so C1(h)'s ban on `|| true` (extended to `|| :`) cannot push the coder into a bare `declare -p` that exits on an undeclared variable. Routing through `authority_fail review-inconsistent` with no new reason literal is correct: `classify_run`'s `inconsistent()` holds it for a human and authorizes nothing. Refusing a readonly variable even when its value is unchanged (C1(e)) is correct. A production `config.sh` has no reason to make the pin readonly, so refusing costs nothing, and checking for "harmless" readonly is more surface.
+
+**D2b (resolve-to-launch window): accepted as written.** The table is complete. The environment is closed by `env=None` and by D2a. The defaults on disk are the only open input, and redefinition is the protected-surface residual. The bound holds because G1c and the next phase run both resolve afresh from the same file. A record bound to P_old is absent while the file holds P_new, so the outcome is a refusal and one extra review. The double-revert case is the only one that authorizes, and it then authorizes a review produced by a pin that was main's reviewed default when the review ran. Not adopting the write-time re-check is correct. It would put a resolver subprocess under `head_lock`, which AR3 and D8.2 forbid. It would also only narrow the window, because the runner has already captured the defaults. One dependency is recorded here: bound 2 assumes `_MODULE_TOOLS_ROOT` equals `Config.tools_root`, which D2 already states for production. A deployment that splits them would turn the residual into a persistent stall, never an authorization.
+
+**D9.5 (lazy resolution in `find_records`): accepted.** It is equivalent for security. `load_record` already resolves only after `_record_consistent` and only for a codex-bound final, and `VENDORSETS` has exactly one codex vendorset, so passing `_RESOLVE` through gives at most one resolution per call. Replacing the up-front A14 `find_records` test is right, because its assertion contradicts the contract. Z1(a)-(g) pin both properties, and (g) proves the ordering after `_record_consistent`. The memo-if-a-second-codex-vendorset clause is binding on whoever adds one. `marker_record` runs outside `head_lock`, and `mark_hold_label` still passes `None`, so no resolution moves under the lock.
+
+**Other D9 items: clarifying, no approved rule changed.** D9.2 (unanchored fullmatch with ASCII classes, plus R3's AST check), D9.3 (process-group kill, `Popen` plus `communicate`, and the closed token set, which matches the code's existing `rc|timeout|malformed` tokens), D9.6 (test-only), the fixture table, the §4 preamble, and the ADR status-paragraph removal (correct only because it lands in the same PR as the code) are all consistent with AR1-AR12. D9.7's affected sign-offs are confirmed, and AR13 adds nothing to the orphaned set beyond the D2a block already listed.
+
+| # | Change | Status |
+|---|---|---|
+| AR13 | D2a steps 2 and 4 read attributes from the `declare -p` token, inside an `if`, through one helper. Step 2 refuses any attribute other than `-x`/`--` before any assignment, and step 4 re-checks after the restore. C1(h) also bans `|| :`. C1(i) is added. | Applied (D2a, D9.1) |
+| AR14 | G4(f): a record's stored `codex_*` value never reaches the diag or stderr. | Applied (D9.4) |
+| D9.4 | The two appended diag keys are acknowledged. AR4's diag-key sentence and the §3 `_DIAG_KEYS` line are superseded for those two keys only. | Acknowledged |
