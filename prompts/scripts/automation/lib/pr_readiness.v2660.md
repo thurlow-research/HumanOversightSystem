@@ -83,3 +83,10 @@ anything in this brief conflicts with the code, STOP and report rather than gues
 - Interrupt cleanup: the SIGTERM, bounded wait, SIGKILL group teardown is one helper (`_terminate_group`), used on timeout and by an `except BaseException` path around `communicate()` that tears the group down and re-raises. No SIGTERM handler is installed; a code comment records the accepted gap (plain SIGTERM to the parent orphans the child, as with the previous `subprocess.run`; #1146). Test: a fake `communicate` raising `KeyboardInterrupt`.
 - Test robustness: the child-gone check also accepts a zombie (`/proc/<pid>/stat` state `Z`).
 - Nit: a comment in the drain-timeout branch notes that out/err keep the earlier partial output.
+
+## Round 3 (second-review fixes)
+
+- Popen uses `encoding="utf-8", errors="replace"`, so non-UTF-8 test output cannot raise `UnicodeDecodeError` in either `communicate()`.
+- `_terminate_group`: SIGTERM the group, observe the leader's exit with `os.waitid(... WNOWAIT)` without reaping (so the pgid cannot be reused before the final group signal), then SIGKILL in a `finally`, then a bounded reap. Falls back to a plain bounded wait where `WNOWAIT` is unavailable. The interrupt path also closes the pipes before re-raising.
+- A SIGTERM handler raising `SystemExit(128 + SIGTERM)` is installed for the duration of the run (main thread only) and restored in a `finally`, so group-wide signals to this process trigger the teardown. The "accepted gap" comment is replaced; the remaining gap is SIGKILL of this process.
+- Test fixes: the timeout tail test no longer asserts the exact elapsed seconds; the `/proc` zombie check keeps polling on read errors.

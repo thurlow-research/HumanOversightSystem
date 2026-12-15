@@ -760,7 +760,7 @@ def test_inner_loop_timeout_reports_cap_and_kills_children(tmp_path, monkeypatch
             if Path(f"/proc/{child}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
                 break
         except (OSError, IndexError):
-            break
+            pass
         time.sleep(0.1)
     else:
         os.kill(child, signal.SIGKILL)
@@ -835,7 +835,8 @@ def test_inner_loop_timeout_tail_has_both_streams_last_15_lines(tmp_path, monkey
     )
     check = _check_inner_loop_tests(tmp_path)
     assert check.passed is False
-    assert "timed out after 1s (cap 1s" in check.detail
+    assert "timed out after " in check.detail
+    assert "(cap 1s;" in check.detail
     assert "o6" in check.detail and "o5\n" not in check.detail
     assert "e1\n" in check.detail and "e10" in check.detail
 
@@ -896,7 +897,7 @@ def test_inner_loop_timeout_escalates_sigterm_then_sigkill_and_reports_elapsed_a
     sent = _timeout_harness(tmp_path, monkeypatch, proc)
     check = _check_inner_loop_tests(tmp_path)
     assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
-    assert proc.wait_timeouts == [10]
+    assert proc.wait_timeouts == [5]
     assert proc.calls == [120, 5]
     assert check.passed is False
     assert "timed out after 5s (cap 120s;" in check.detail
@@ -951,7 +952,135 @@ def test_inner_loop_interrupt_tears_down_group_and_propagates(tmp_path, monkeypa
     with pytest.raises(KeyboardInterrupt):
         _check_inner_loop_tests(tmp_path)
     assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
-    assert proc.wait_timeouts == [10]
+    assert proc.wait_timeouts == [5]
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_inner_loop_non_utf8_output_does_not_crash(tmp_path, monkeypatch, code):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(
+        tmp_path, f"printf 'ok\\377\\376bad\\n'\nprintf 'e\\377\\n' >&2\nexit {code}\n"
+    )
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is (code == 0)
+    if code:
+        assert "exited 1" in check.detail and "\ufffd" in check.detail
+
+
+def test_terminate_group_kills_in_finally_and_reaps_after_grace_error(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+
+    def boom(pid, grace):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pr_readiness, "_wait_exited_unreaped", boom)
+    proc = _TimeoutProc(drain=("", ""))
+    with pytest.raises(KeyboardInterrupt):
+        pr_readiness._terminate_group(proc)
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert proc.wait_timeouts == [5]
+
+
+def test_wait_exited_unreaped_does_not_reap_the_leader():
+    proc = subprocess.Popen(["true"], start_new_session=True)
+    try:
+        pr_readiness._wait_exited_unreaped(proc.pid, 5)
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)  # still waitable
+        assert proc.poll() == 0
+    finally:
+        proc.wait()
+
+
+def test_interrupt_closes_pipes_after_teardown(tmp_path, monkeypatch):
+    class _InterruptedProc(_TimeoutProc):
+        def communicate(self, timeout=None):
+            raise KeyboardInterrupt
+
+    proc = _InterruptedProc(drain=("", ""))
+    _timeout_harness(tmp_path, monkeypatch, proc)
+    with pytest.raises(KeyboardInterrupt):
+        _check_inner_loop_tests(tmp_path)
+    assert proc.stdout.closed and proc.stderr.closed
+
+
+class _HandlerProbeProc(_TimeoutProc):
+    def __init__(self, behaviour=None):
+        super().__init__(drain=("", ""))
+        self.behaviour = behaviour
+        self.handler_during = "unset"
+        self.returncode = 0
+
+    def communicate(self, timeout=None):
+        self.handler_during = signal.getsignal(signal.SIGTERM)
+        if self.behaviour:
+            self.behaviour()
+        return "", ""
+
+
+def test_sigterm_handler_installed_during_run_and_restored(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    sentinel = lambda *a: None  # noqa: E731
+    old = signal.signal(signal.SIGTERM, sentinel)
+    try:
+        proc = _HandlerProbeProc()
+        monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: proc)
+        assert _check_inner_loop_tests(tmp_path).passed is True
+        assert proc.handler_during is pr_readiness._raise_on_sigterm
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
+def test_sigterm_handler_restored_when_communicate_raises(tmp_path, monkeypatch):
+    sent = _timeout_harness(tmp_path, monkeypatch, None)
+    sentinel = lambda *a: None  # noqa: E731
+    old = signal.signal(signal.SIGTERM, sentinel)
+    try:
+
+        class _Boom(_TimeoutProc):
+            def communicate(self, timeout=None):
+                raise RuntimeError("x")
+
+        proc = _Boom(drain=("", ""))
+        monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: proc)
+        with pytest.raises(RuntimeError):
+            _check_inner_loop_tests(tmp_path)
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+        assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
+def test_sigterm_during_run_tears_down_group_and_exits(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    proc = _HandlerProbeProc(behaviour=lambda: os.kill(os.getpid(), signal.SIGTERM))
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: proc)
+    with pytest.raises(SystemExit) as exc:
+        _check_inner_loop_tests(tmp_path)
+    assert exc.value.code == 128 + signal.SIGTERM
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+
+
+def test_sigterm_handler_not_installed_off_main_thread(tmp_path, monkeypatch):
+    import threading
+
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    proc = _HandlerProbeProc()
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: proc)
+    before = signal.getsignal(signal.SIGTERM)
+    result = []
+    th = threading.Thread(target=lambda: result.append(_check_inner_loop_tests(tmp_path)))
+    th.start()
+    th.join()
+    assert result[0].passed is True
+    assert proc.handler_during is before
+    assert signal.getsignal(signal.SIGTERM) is before
 
 
 def test_kill_group_signals_the_process_group_and_swallows_gone_or_denied(monkeypatch):

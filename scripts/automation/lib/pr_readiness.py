@@ -72,7 +72,9 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
+from time import sleep as _sleep
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,6 +96,8 @@ _INNER_LOOP_TIMEOUT_MIN = 60
 _INNER_LOOP_TIMEOUT_MAX = 7200
 _INNER_LOOP_TERM_GRACE_SECONDS = 10
 _INNER_LOOP_DRAIN_SECONDS = 5
+_INNER_LOOP_REAP_SECONDS = 5
+_INNER_LOOP_POLL_SECONDS = 0.05
 # run_tests_inner_loop.sh self-heals these in place before pytest runs (#1414).
 # REQ-W-01 must confirm the self-heal result made it into a commit, not just
 # that pytest exited 0 — the freshness tests read the post-self-heal working
@@ -395,14 +399,46 @@ def _kill_group(pid: int, sig: int) -> None:
         pass
 
 
+def _wait_exited_unreaped(pid: int, grace: float) -> None:
+    """Wait up to `grace` s for child `pid` to exit WITHOUT reaping it.
+
+    The leader stays an unreaped zombie so its pid, which is also the process-group id, cannot be
+    recycled before the final group SIGKILL (a reaped pgid could be reused by an unrelated group).
+    Without os.waitid/WNOWAIT (non-Linux) this falls back to a plain bounded wait.
+    """
+    flags = getattr(os, "WNOWAIT", None)
+    if not hasattr(os, "waitid") or flags is None:
+        return
+    for _ in range(max(1, int(grace / _INNER_LOOP_POLL_SECONDS))):
+        try:
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | flags) is not None:
+                return
+        except ChildProcessError:
+            return
+        _sleep(_INNER_LOOP_POLL_SECONDS)
+
+
 def _terminate_group(proc: "subprocess.Popen[str]") -> None:
-    """SIGTERM the child's process group, wait a bounded grace, then SIGKILL it."""
+    """SIGTERM the child's process group, wait a bounded grace, then SIGKILL it and reap."""
     _kill_group(proc.pid, signal.SIGTERM)
     try:
-        proc.wait(timeout=_INNER_LOOP_TERM_GRACE_SECONDS)
-    except subprocess.TimeoutExpired:
-        pass
-    _kill_group(proc.pid, signal.SIGKILL)
+        if hasattr(os, "waitid") and getattr(os, "WNOWAIT", None) is not None:
+            _wait_exited_unreaped(proc.pid, _INNER_LOOP_TERM_GRACE_SECONDS)
+        else:
+            try:
+                proc.wait(timeout=_INNER_LOOP_TERM_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        _kill_group(proc.pid, signal.SIGKILL)
+        try:
+            proc.wait(timeout=_INNER_LOOP_REAP_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _raise_on_sigterm(signum: int, frame: object) -> None:
+    raise SystemExit(128 + signum)
 
 
 def _as_text(value: Union[str, bytes, None]) -> str:
@@ -429,40 +465,53 @@ def _check_inner_loop_tests(repo_root: Path) -> CheckResult:
             cwd=repo_root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             start_new_session=True,
         )
     except OSError as exc:
         return CheckResult(
             "REQ-W-01", False, f"inner-loop test run failed to start: {type(exc).__name__}: {exc}"
         )
-    # Accepted gap: no SIGTERM handler is installed. A plain SIGTERM to this process skips
-    # Python cleanup and orphans the child group, exactly as the previous subprocess.run did
-    # (bin/hos-cron's HOS_CRON_MAX_SECONDS does no group kill, #1146).
+    # The suite runs in its own session, so a group-wide signal aimed at this process (GNU
+    # timeout without --foreground, a supervisor) no longer reaches it. Turn SIGTERM into
+    # SystemExit so the teardown below runs. Remaining gap: SIGKILL of this process cannot be
+    # handled and orphans the group. Signal handlers can only be set from the main thread.
+    previous = None
+    if threading.current_thread() is threading.main_thread():
+        previous = signal.signal(signal.SIGTERM, _raise_on_sigterm)
     try:
-        stdout, stderr = proc.communicate(timeout=cap)
-    except subprocess.TimeoutExpired as exc:
-        elapsed = int(time.monotonic() - started)
-        _terminate_group(proc)
-        out, err = _as_text(exc.stdout), _as_text(exc.stderr)
         try:
-            # A repeat communicate() returns the full buffered output, not just the remainder.
-            out, err = proc.communicate(timeout=_INNER_LOOP_DRAIN_SECONDS)
-        except subprocess.TimeoutExpired:
-            # out/err keep the earlier partial output.
+            stdout, stderr = proc.communicate(timeout=cap)
+        except subprocess.TimeoutExpired as exc:
+            elapsed = int(time.monotonic() - started)
+            _terminate_group(proc)
+            out, err = _as_text(exc.stdout), _as_text(exc.stderr)
+            try:
+                # A repeat communicate() returns the full buffered output, not just the remainder.
+                out, err = proc.communicate(timeout=_INNER_LOOP_DRAIN_SECONDS)
+            except subprocess.TimeoutExpired:
+                # out/err keep the earlier partial output.
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        pipe.close()
+            return CheckResult(
+                "REQ-W-01",
+                False,
+                f"inner-loop tests timed out after {elapsed}s (cap {cap}s; raise "
+                f"{_INNER_LOOP_TIMEOUT_ENV} if the suite has outgrown it)\n{_tail15(out, err)}",
+            )
+        except BaseException:
+            # Interrupted (KeyboardInterrupt, or SystemExit from the SIGTERM handler): never
+            # leave the test group running.
+            _terminate_group(proc)
             for pipe in (proc.stdout, proc.stderr):
                 if pipe is not None:
                     pipe.close()
-        return CheckResult(
-            "REQ-W-01",
-            False,
-            f"inner-loop tests timed out after {elapsed}s (cap {cap}s; raise "
-            f"{_INNER_LOOP_TIMEOUT_ENV} if the suite has outgrown it)\n{_tail15(out, err)}",
-        )
-    except BaseException:
-        # Interrupted (e.g. KeyboardInterrupt): never leave the test group running.
-        _terminate_group(proc)
-        raise
+            raise
+    finally:
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, previous if previous is not None else signal.SIG_DFL)
     if proc.returncode != 0:
         tail = _tail15(stdout, stderr)
         return CheckResult("REQ-W-01", False, f"inner-loop tests exited {proc.returncode}\n{tail}")
