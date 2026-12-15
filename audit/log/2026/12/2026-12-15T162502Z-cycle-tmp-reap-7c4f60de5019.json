@@ -1,0 +1,1 @@
+{"event":"cycle-tmp-reap","probe":"TMP_REAPER_PROBE low roots=/tmp","rc":0,"role":"worker","summary":"TMP_REAPER roots=4 reaped=0 freed_bytes=0 skipped=44 errors=0 truncated=0 user_bytes=- pytest_runs=15 empty_tmp_dirs=1 tmp_files=2 scratch_trees=21 dry_run=0","timestamp":"2026-12-15T16:25:02Z"}
