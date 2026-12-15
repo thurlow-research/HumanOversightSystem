@@ -487,6 +487,8 @@ class GateKit:
         }
 
     def record(self, vendorset, **over) -> dict:
+        pin = osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)
+        assert pin is not None
         required = osr.vendors_list(vendorset)
         verdict = "not-required" if vendorset == "none" else "approve"
         rec = {
@@ -511,6 +513,8 @@ class GateKit:
             "binary_files": None if vendorset == "none" else 0,
             "hold_label_applied": None,
             "vendor_failures": [],
+            "codex_model": pin.model if "codex" in required else None,
+            "codex_effort": pin.effort if "codex" in required else None,
             "created_at": "2026-11-18T01:02:03Z",
         }
         rec.update(over)
@@ -1457,3 +1461,14 @@ def test_mk_12_a_check_marker_failure_refuses_with_check_marker_unavailable(kit,
     assert outcome.exit_code == 1
     assert outcome.error.startswith("check_marker_unavailable:")
     assert kit.posted == []
+
+
+def test_g4e_a_refused_approve_reports_the_resolved_pin(kit):
+    """D9.4: the skew stall is visible in the refused payload (obligations 10 and 12)."""
+    pin = osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)
+    assert pin is not None
+    outcome = kit.submit(tier="MEDIUM")
+    _refused(outcome, "second_review_record_missing")
+    diag = outcome.payload["second_review"]
+    assert diag["codex_pin"] == "ok"
+    assert diag["codex_pin_value"] == f"{pin.model}|{pin.effort}"

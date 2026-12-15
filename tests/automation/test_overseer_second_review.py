@@ -9,7 +9,9 @@ Everything lives under pytest's tmp_path.
 
 from __future__ import annotations
 
+import ast
 import contextlib
+import inspect
 import json
 import multiprocessing
 import os
@@ -18,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -210,6 +213,8 @@ class Harness:
         self.calls: list[tuple[str, list[str]]] = []
         self.audits: list[dict] = []
         self.get_pull_calls = 0
+        self.pin = osr.CodexPin("gpt-6.2-sol", "high")
+        self.pin_calls = 0
         self._tick = 0
 
     # -- seams ------------------------------------------------------------------
@@ -219,7 +224,12 @@ class Harness:
             run_cmd=self._run_cmd,
             now=self._now,
             write_audit=lambda event, path: self.audits.append(event),
+            resolve_codex_pin=self._resolve_pin,
         )
+
+    def _resolve_pin(self, tools_root):
+        self.pin_calls += 1
+        return self.pin
 
     def _now(self):
         self._tick += 1
@@ -1548,7 +1558,7 @@ def test_t30e_an_unknown_tier_with_no_collision_reuses_no_final(h):
     assert h.record_path("agy").read_bytes() == before
 
 
-def test_t30e_a_hold_at_the_target_is_overwritten(h):
+def test_t30e_a_tier_carrying_hold_at_the_target_is_kept(h):
     osr._write_record(
         _stuck_ctx(h),
         status="hold",
@@ -1557,9 +1567,10 @@ def test_t30e_a_hold_at_the_target_is_overwritten(h):
         vendorset="agy+codex",
     )
     h.merge_base_rc = 1
+    before = h.record_path("agy+codex").read_bytes()
     third = _three_pendings(h, "base-unresolved")
-    assert third["reason"] == "pending-stuck"
-    assert h.record("agy+codex")["reason"] == "pending-stuck"
+    assert third["reason"] == "pending-stuck" and third["tier"] is None
+    assert h.record_path("agy+codex").read_bytes() == before  # S2 D8.1 (AR10)
 
 
 # -- T28 header tightening -----------------------------------------------------
@@ -3056,13 +3067,14 @@ def test_osr36_a_final_record_whose_reason_does_not_match_its_verdict_is_absent(
     _rewrite(h, reason="ok")
     assert _load(h) is not None
 
-    h.set_tier("LOW")
-    assert h.run()["verdict"] == "not-required"
-    assert _load(h, "none") is not None
-    osr_rec = h.record("none")
-    assert osr_rec["reason"] == "tier-below-medium"
-    _rewrite(h, "none", reason="ok")
-    assert _load(h, "none") is None
+    # A separate head state: on h the stored agy record would now (D7.3) lift a LOW phase to MEDIUM.
+    h0 = Harness(h.tmp_path, name="repo0")
+    h0.set_tier("LOW")
+    assert h0.run()["verdict"] == "not-required"
+    assert _load(h0, "none") is not None
+    assert h0.record("none")["reason"] == "tier-below-medium"
+    _rewrite(h0, "none", reason="ok")
+    assert _load(h0, "none") is None
 
     h2 = Harness(h.tmp_path, name="repo2")
     _rc_record(h2)
@@ -3536,3 +3548,1287 @@ def test_f2_severity_invalid_finding_cannot_reach_a_final_approve(tmp_path):
     outcome = osr.classify_run(osr.CmdResult(2, "", ""), run_dir, "agy", MB, HEAD)
     assert (outcome.kind, outcome.verdict) != ("final", "approve")
     assert (outcome.kind, outcome.reason) == ("hold", "review-inconsistent")
+
+
+# =============================================================================
+# #2631 S2: second-review records are bound to the Codex model pin
+# =============================================================================
+
+PIN1 = osr.CodexPin("m1", "high")
+PIN2 = osr.CodexPin("m2", "high")
+
+
+def _high_codex_review(h, pin=PIN1, **kw):
+    h.set_tier("HIGH")
+    h.pin = pin
+    result = h.run(**kw)
+    assert result["vendors"] == "agy+codex" and result["reused"] is False
+    return result
+
+
+def test_a1_a_changed_model_misses_the_cache_and_rewrites_the_record(h):
+    _high_codex_review(h)
+    assert h.record("agy+codex")["codex_model"] == "m1"
+    h.pin = PIN2
+    h.reset_calls()
+    result = h.run()
+    assert result["reused"] is False and h.n("review") == 1
+    assert h.record("agy+codex")["codex_model"] == "m2"
+
+
+def test_a2_a_changed_effort_misses_the_cache(h):
+    _high_codex_review(h)
+    h.pin = osr.CodexPin("m1", "medium")
+    h.reset_calls()
+    assert h.run()["reused"] is False and h.n("review") == 1
+    assert h.record("agy+codex")["codex_effort"] == "medium"
+
+
+def _legacy(h, vendorset="agy+codex"):
+    path = h.record_path(vendorset)
+    rec = json.loads(path.read_text())
+    del rec["codex_model"], rec["codex_effort"]
+    path.write_text(json.dumps(rec))
+
+
+def test_a3_a_legacy_codex_final_is_a_clean_miss_and_is_replaced(h):
+    _high_codex_review(h)
+    _legacy(h)
+    assert (
+        osr.load_record(
+            h.root, repo=SLUG, pr=PR, head_sha=HEAD, vendorset="agy+codex", codex_pin=PIN1
+        )
+        is None
+    )
+    h.reset_calls()
+    result = h.run()
+    assert (result["verdict"], result["status"], result["reused"]) == ("approve", "final", False)
+    assert h.n("review") == 1
+    rec = h.record("agy+codex")
+    assert (rec["codex_model"], rec["codex_effort"]) == ("m1", "high")
+    assert not osr._pending_path(h.root, PR, HEAD).exists()
+
+
+def test_a4_the_same_pin_is_reused_with_no_review_or_worktree(h):
+    _high_codex_review(h)
+    h.reset_calls()
+    result = h.run()
+    assert result["reused"] is True and h.n("review") == 0 and h.n("worktree") == 0
+
+
+def _request_changes_codex(h, codex_section):
+    h.reports(
+        "request_changes",
+        over={"unresolved_findings": 1, "blocking_count": 1, "new_blocking_count": 1},
+        sections=lambda vs: [section("agy", _rc()), codex_section],
+    )
+
+
+def test_a5_a_codex_request_changes_is_bound_too(h):
+    _request_changes_codex(h, section("codex", CODEX_APPROVE))
+    result = _high_codex_review(h)
+    assert result["verdict"] == "request_changes"
+    h.pin = PIN2
+    h.reset_calls()
+    assert h.run()["reused"] is False and h.n("review") == 1
+
+
+@pytest.mark.parametrize("resolver", [PIN2, None], ids=["changed-pin", "unresolved"])
+def test_a6_an_agy_only_record_is_never_bound(h, resolver):
+    h.set_tier("MEDIUM")
+    assert h.run()["vendors"] == "agy"
+    path = h.record_path()
+    rec = json.loads(path.read_text())
+    del rec["codex_model"], rec["codex_effort"]
+    path.write_text(json.dumps(rec))
+    h.pin = resolver
+    h.reset_calls()
+    assert h.run()["reused"] is True and h.n("review") == 0
+
+
+def test_a7_a_not_required_record_is_reused_when_the_pin_is_unresolved(h):
+    h.set_tier("LOW")
+    assert h.run()["vendors"] == "none"
+    h.pin = None
+    h.reset_calls()
+    assert h.run()["reused"] is True and h.n("review") == 0
+
+
+def test_a8_a_codex_failed_request_changes_is_unbound_and_survives_a_pin_change(h):
+    _request_changes_codex(h, section("codex", _failed("codex", "timeout")))
+    result = _high_codex_review(h)
+    assert result["verdict"] == "request_changes"
+    rec = h.record("agy+codex")
+    assert rec["vendors_run"] == ["agy"] and rec["codex_model"] is None
+    assert rec["codex_effort"] is None
+    h.pin = PIN2
+    h.reset_calls()
+    assert h.run()["reused"] is True and h.n("review") == 0
+
+
+def test_a9_an_unresolved_pin_never_reuses_and_never_writes_a_codex_record(h):
+    _high_codex_review(h)
+    before = h.record_path("agy+codex").read_bytes()
+    h.pin = None
+    h.reset_calls()
+    result = h.run()
+    assert result["reused"] is False and h.n("review") == 1
+    assert (result["verdict"], result["reason"]) == ("pending", "review-failed")
+    assert h.record_path("agy+codex").read_bytes() == before
+
+    fresh = Harness(h.tmp_path, name="repo-fresh")
+    fresh.set_tier("HIGH")
+    fresh.pin = None
+    result = fresh.run()
+    assert (result["verdict"], result["reason"]) == ("pending", "review-failed")
+    assert not fresh.record_path("agy+codex").exists()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"codex_model": 123},
+        {"codex_model": ""},
+        {"codex_model": "m1 "},
+        {"codex_model": None},
+        {"codex_effort": "HIGH"},
+    ],
+    ids=["int", "empty", "trailing-space", "null", "upper-effort"],
+)
+def test_a10_a_malformed_stored_pin_is_a_miss(h, changes):
+    _high_codex_review(h)
+    path = h.record_path("agy+codex")
+    rec = json.loads(path.read_text())
+    assert osr.load_record(
+        h.root, repo=SLUG, pr=PR, head_sha=HEAD, vendorset="agy+codex", codex_pin=PIN1
+    )
+    rec.update(changes)
+    path.write_text(json.dumps(rec))
+    assert (
+        osr.load_record(
+            h.root, repo=SLUG, pr=PR, head_sha=HEAD, vendorset="agy+codex", codex_pin=PIN1
+        )
+        is None
+    )
+    h.reset_calls()
+    assert h.run()["reused"] is False and h.n("review") == 1
+
+
+def test_a11_a_stale_pin_final_is_not_reused_by_the_stuck_path(h):
+    _high_codex_review(h)
+    ctx = _stuck_ctx(h)
+    h.pin = PIN2
+    third = _stuck(ctx)
+    assert third["verdict"] == "hold" and third["reason"] == "pending-stuck"
+    assert h.record("agy+codex")["reason"] == "pending-stuck"
+    assert h.record("agy+codex")["tier"] == "HIGH"
+
+
+def test_a11_control_a_current_pin_final_is_reused_by_the_stuck_path(h):
+    _high_codex_review(h)
+    third = _stuck(_stuck_ctx(h))
+    assert (third["verdict"], third["reused"]) == ("approve", True)
+
+
+def test_a12_mark_hold_label_ignores_the_pin_and_never_resolves_it(tmp_path, monkeypatch):
+    h = Harness(tmp_path)
+    h.set_tier("HIGH")
+    h.reports("error", reason="vendor-unavailable:agy", sections=[])
+    h.pin = PIN1
+    assert h.run()["verdict"] == "hold"
+    rec = h.record("agy+codex")
+    assert rec["codex_model"] is None and rec["codex_effort"] is None
+
+    def boom(_root):
+        raise AssertionError("mark_hold_label started a resolver")
+
+    monkeypatch.setattr(osr, "resolve_codex_pin", boom)
+    h.pin_calls = 0
+    assert osr.mark_hold_label(h.root, repo=SLUG, pr=PR, head_sha=HEAD, applied=True) == 0
+    assert h.pin_calls == 0
+    assert h.record("agy+codex")["hold_label_applied"] is True
+
+
+def test_a13_the_approval_gate_refuses_a_stale_pin(h, monkeypatch):
+    _high_codex_review(h)
+    monkeypatch.setattr(osr, "pinned_base", lambda root, tip, head: MB)
+
+    def gate():
+        return osr.approval_gate(
+            h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH"
+        )
+
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: PIN1)
+    assert gate().ok is True
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: PIN2)
+    stale = gate()
+    assert stale.ok is False and stale.reason == "second_review_record_missing"
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: None)
+    assert gate().reason == "second_review_record_missing"
+
+
+def test_a14_the_pin_is_resolved_at_most_once_per_run(h):
+    h.set_tier("HIGH")
+    h.run()
+    assert h.pin_calls == 1
+    h.run()
+    assert h.pin_calls == 2
+
+
+def test_a14_a_held_label_run_resolves_at_most_once(h):
+    h.labels = ["needs-human"]
+    h.run()
+    assert h.pin_calls <= 1
+
+
+# -- B: the real resolver ---------------------------------------------------------
+
+
+def _vi_default(name):
+    text = (REPO_ROOT / "scripts/oversight/lib/vendor_invoke.sh").read_text()
+    return re.search(rf'^{name}="([^"]+)"$', text, re.M).group(1)
+
+
+@pytest.fixture
+def clean_pin_env(monkeypatch):
+    monkeypatch.delenv("HOS_CODEX_MODEL", raising=False)
+    monkeypatch.delenv("HOS_CODEX_EFFORT", raising=False)
+    return monkeypatch
+
+
+def test_b1_unset_env_gives_the_vendor_invoke_defaults(clean_pin_env):
+    pin = osr.resolve_codex_pin(REPO_ROOT)
+    assert pin == osr.CodexPin(
+        _vi_default("_VENDOR_INVOKE_DEFAULT_CODEX_MODEL"),
+        _vi_default("_VENDOR_INVOKE_DEFAULT_CODEX_EFFORT"),
+    )
+
+
+def test_b2_env_overrides_the_pin(clean_pin_env):
+    clean_pin_env.setenv("HOS_CODEX_MODEL", "foo-1.2")
+    clean_pin_env.setenv("HOS_CODEX_EFFORT", "low")
+    assert osr.resolve_codex_pin(REPO_ROOT) == osr.CodexPin("foo-1.2", "low")
+
+
+_CRED = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1"
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"HOS_CODEX_MODEL": ""},
+        {"HOS_CODEX_MODEL": "a b"},
+        {"HOS_CODEX_EFFORT": "High"},
+        {"HOS_CODEX_MODEL": _CRED},
+    ],
+    ids=["empty-model", "space-model", "upper-effort", "credential-model"],
+)
+def test_b3_an_invalid_pin_is_none_and_never_echoed(clean_pin_env, capsys, env):
+    for key, value in env.items():
+        clean_pin_env.setenv(key, value)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    captured = capsys.readouterr()
+    for value in env.values():
+        if value:
+            assert value not in captured.out + captured.err
+
+
+def test_b3_the_credential_shape_really_is_one_the_bash_list_rejects():
+    proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1" && _vendor_invoke_is_credential "$2"',
+            "x",
+            str(REPO_ROOT / "scripts/oversight/lib/vendor_invoke.sh"),
+            _CRED,
+        ],
+        capture_output=True,
+        env=child_env(dict(os.environ)),
+    )
+    assert proc.returncode == 0
+
+
+def test_b4_a_missing_script_is_none_without_an_exception(tmp_path):
+    assert osr.resolve_codex_pin(tmp_path / "nowhere") is None
+
+
+class _FakePopen:
+    """Stands in for subprocess.Popen in resolve_codex_pin: one canned reply."""
+
+    pid = 2**22 + 12345  # never a live process group
+
+    def __init__(self, stdout=b"", rc=0, timeout=False):
+        self._stdout, self.returncode, self._timeout = stdout, rc, timeout
+        self.stdout = self.stderr = None
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    def communicate(self, timeout=None):
+        if self._timeout:
+            raise subprocess.TimeoutExpired("bash", timeout)
+        return self._stdout, b""
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+def _fake_popen(monkeypatch, stdout="", rc=0, timeout=False):
+    monkeypatch.setattr(
+        osr.subprocess, "Popen", _FakePopen(stdout.encode("utf-8"), rc, timeout), raising=True
+    )
+
+
+@pytest.mark.parametrize(
+    "stdout", ["a b\n", "a b", "a  b\n", "a b\nc d\n", "-a b\n", "a B\n", "a b c\n", "\n"]
+)
+def test_b4_a_malformed_reply_is_none(stdout, monkeypatch, capsys):
+    _fake_popen(monkeypatch, stdout)
+    if stdout == "a b\n":
+        assert osr.resolve_codex_pin(REPO_ROOT) == osr.CodexPin("a", "b")
+        return
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert "a b" not in capsys.readouterr().err.replace("codex pin unresolved", "")
+
+
+def test_b4_a_timeout_and_a_nonzero_exit_are_none(monkeypatch, capsys):
+    _fake_popen(monkeypatch, timeout=True)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    _fake_popen(monkeypatch, "x y\n", rc=1)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    err = capsys.readouterr().err
+    assert "codex pin unresolved" in err and "x y" not in err
+
+
+# -- C1: --authority ignores a config.sh pin ---------------------------------------
+
+
+def _config_sets_weak_pin(sh):
+    cfg = sh.work / "scripts" / "framework"
+    cfg.mkdir(parents=True)
+    (cfg / "config.sh").write_text("export HOS_CODEX_MODEL=weak-1\nexport HOS_CODEX_EFFORT=low\n")
+
+
+def _codex_argv(sh):
+    return (sh.tmp_path / "argv-codex").read_text().split()
+
+
+def test_c1_an_authority_run_ignores_a_pin_set_by_config_sh(sh):
+    _argv_stub(sh, "agy")
+    _argv_stub(sh, "codex")
+    _config_sets_weak_pin(sh)
+    notice = "--authority ignores HOS_CODEX_MODEL/HOS_CODEX_EFFORT set by config.sh"
+
+    proc = sh.run(sh.auth_cmd(tier="HIGH"))
+    assert proc.returncode == 0, proc.stderr
+    assert _codex_argv(sh)[:5] == ["exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high"]
+    assert notice in proc.stderr
+    assert "weak-1" not in proc.stderr
+
+    (sh.tmp_path / "argv-codex").unlink()
+    out2 = sh.tmp_path / "out2"
+    out2.mkdir()
+    proc = sh.run(sh.auth_cmd(tier="HIGH", out=out2), HOS_CODEX_MODEL="foo-1.2")
+    assert proc.returncode == 0, proc.stderr
+    assert _codex_argv(sh)[2] == "foo-1.2"
+    assert _codex_argv(sh)[4] == "model_reasoning_effort=high"
+    assert "foo-1.2" not in proc.stderr and "weak-1" not in proc.stderr
+
+
+def test_c1_an_authority_run_whose_config_sh_leaves_the_pin_alone_is_silent(sh):
+    _argv_stub(sh, "agy")
+    _argv_stub(sh, "codex")
+    cfg = sh.work / "scripts" / "framework"
+    cfg.mkdir(parents=True)
+    (cfg / "config.sh").write_text("PROJECT_NAME=x\n")
+    proc = sh.run(sh.auth_cmd(tier="HIGH"), HOS_CODEX_MODEL="foo-1.2")
+    assert proc.returncode == 0, proc.stderr
+    assert "ignores HOS_CODEX_MODEL" not in proc.stderr
+
+
+def test_c1_worker_mode_still_honours_config_sh(sh):
+    _argv_stub(sh, "agy")
+    _argv_stub(sh, "codex")
+    _config_sets_weak_pin(sh)
+    proc = sh.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--diff",
+            f"{sh.a}..{sh.b}",
+            "--step",
+            "3",
+            "--tier",
+            "HIGH",
+            "--score",
+            "0.9",
+        ]
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _codex_argv(sh)[2:5] == ["weak-1", "-c", "model_reasoning_effort=low"]
+    assert "ignores HOS_CODEX_MODEL" not in proc.stderr
+
+
+# -- S2 round-1 mutant-killing additions ------------------------------------------
+
+
+def test_a15_a_hold_record_in_which_codex_ran_is_not_bound_to_the_pin(h):
+    """Only a FINAL codex record is bound; a hold that names codex survives a pin change."""
+    _high_codex_review(h)
+    path = h.record_path("agy+codex")
+    rec = json.loads(path.read_text())
+    rec.update(
+        {
+            "status": "hold",
+            "verdict": "hold",
+            "reason": "vendor-unavailable:codex",
+            "hold_label_applied": False,
+            "codex_model": "stale-model",
+            "codex_effort": "low",
+        }
+    )
+    path.write_text(json.dumps(rec))
+    assert "codex" in rec["vendors_run"]
+    for pin in (PIN2, None):
+        got = osr.load_record(
+            h.root, repo=SLUG, pr=PR, head_sha=HEAD, vendorset="agy+codex", codex_pin=pin
+        )
+        assert got is not None and got["status"] == "hold"
+
+
+def test_a10_a_missing_stored_effort_is_a_miss_not_an_error(h):
+    _high_codex_review(h)
+    path = h.record_path("agy+codex")
+    rec = json.loads(path.read_text())
+    del rec["codex_effort"]
+    path.write_text(json.dumps(rec))
+    assert (
+        osr.load_record(
+            h.root, repo=SLUG, pr=PR, head_sha=HEAD, vendorset="agy+codex", codex_pin=PIN1
+        )
+        is None
+    )
+
+
+def test_a10_a_non_string_pin_is_never_matched_by_an_equal_stored_value(h):
+    """The stored fields must be str on their own, not merely equal to the pin's."""
+    _high_codex_review(h)
+    path = h.record_path("agy+codex")
+    base = json.loads(path.read_text())
+    for pin, stored in (
+        (osr.CodexPin("m1", 5), {"codex_effort": 5}),
+        (osr.CodexPin(5, "high"), {"codex_model": 5}),
+    ):
+        path.write_text(json.dumps({**base, **stored}))
+        assert (
+            osr.load_record(
+                h.root, repo=SLUG, pr=PR, head_sha=HEAD, vendorset="agy+codex", codex_pin=pin
+            )
+            is None
+        )
+
+
+def test_a14_find_records_never_resolves_when_given_a_pin(tmp_path, monkeypatch):
+    def boom(_root):
+        raise AssertionError("resolved despite an explicit pin")
+
+    monkeypatch.setattr(osr, "resolve_codex_pin", boom)
+    monkeypatch.setattr(osr, "load_record", lambda root, **kw: None)
+    assert osr.find_records(tmp_path, repo=SLUG, pr=PR, head_sha=HEAD, codex_pin=None) == []
+
+
+def test_a14_the_approval_gate_resolves_the_pin_exactly_once(h, monkeypatch):
+    _high_codex_review(h)
+    monkeypatch.setattr(osr, "pinned_base", lambda root, tip, head: MB)
+    calls = []
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: calls.append(root) or PIN1)
+    gate = osr.approval_gate(
+        h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH"
+    )
+    assert gate.ok is True
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("stdout", ["a bb", "ab c", "m high"])
+def test_b4_a_reply_without_the_trailing_newline_is_none_even_if_it_would_parse(
+    stdout, monkeypatch, capsys
+):
+    """Dropping the last char of an unterminated reply must not yield a (wrong) pin."""
+    _fake_popen(monkeypatch, stdout)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert "codex pin unresolved (malformed)" in capsys.readouterr().err
+
+
+# -- S2 D7: the tier floor ignores the pin; authorization does not ---------------------------
+
+
+def _stale_high(h, kind, *, with_agy=True):
+    """An agy MEDIUM approve plus an agy+codex HIGH record bound to a pin that has since rolled."""
+    if with_agy:
+        h.set_tier("MEDIUM")
+        assert h.run()["vendors"] == "agy"
+    h.set_tier("HIGH")
+    h.pin = PIN1
+    if kind == "request_changes":
+        h.reports(
+            "request_changes",
+            over=_RC_OVER,
+            sections=lambda vs: [section("agy", _rc()), section("codex", CODEX_APPROVE)],
+        )
+    result = h.run()
+    assert result["vendors"] == "agy+codex" and result["reused"] is False
+    assert h.record("agy+codex")["status"] == "final"
+    assert "codex" in h.record("agy+codex")["vendors_run"]
+    if kind == "legacy":
+        _legacy(h)
+    h.report = None
+    h.set_tier("MEDIUM")
+    h.pin = PIN2
+    h.reset_calls()
+
+
+def _gate(h, monkeypatch, tier, pin=PIN2):
+    monkeypatch.setattr(osr, "pinned_base", lambda root, tip, head: MB)
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: pin)
+    return osr.approval_gate(
+        h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier=tier
+    )
+
+
+_STALE_KINDS = ["approve", "request_changes", "legacy"]
+
+
+@pytest.mark.parametrize("kind", _STALE_KINDS)
+def test_d7_g1_a_stale_high_record_still_floors_the_gate(h, monkeypatch, kind):
+    _stale_high(h, kind)
+    gate = _gate(h, monkeypatch, "MEDIUM")
+    assert gate.ok is False and gate.reason == "second_review_tier_raise"
+    diag = gate.diag
+    assert (diag["required_tier"], diag["required_vendors"]) == ("HIGH", "agy+codex")
+    assert diag["record_path"] is None and diag["verdict"] is None
+    assert {"vendors": "agy+codex", "tier": "HIGH"} in diag["tier_sources"]["records"]
+    assert gate.raise_written is False
+
+
+@pytest.mark.parametrize("kind", _STALE_KINDS)
+def test_d7_g2_a_stale_high_record_floors_but_never_authorizes(h, monkeypatch, kind):
+    _stale_high(h, kind, with_agy=False)
+    gate = _gate(h, monkeypatch, "HIGH")
+    assert gate.ok is False and gate.reason == "second_review_record_missing"
+    assert gate.diag["required_tier"] == "HIGH"
+    assert gate.diag["record_path"] is None and gate.diag["verdict"] is None
+    assert gate.raise_written is False
+
+
+def test_d7_g3_control_a_current_pin_high_record_authorizes(h, monkeypatch):
+    _stale_high(h, "approve")
+    h.pin = PIN2
+    h.set_tier("HIGH")
+    assert h.run()["reused"] is False
+    gate = _gate(h, monkeypatch, "MEDIUM")
+    assert gate.ok is True and gate.record["vendors_run"] == ["agy", "codex"]
+    assert gate.record["codex_model"] == "m2"
+    assert _gate(h, monkeypatch, "HIGH").ok is True
+
+
+@pytest.mark.parametrize("kind", _STALE_KINDS)
+def test_d7_p1_the_phase_lifts_to_the_stale_record_tier_and_unsticks_the_gate(h, monkeypatch, kind):
+    _stale_high(h, kind)
+    h.report = None
+    result = h.run()
+    assert h.n("review") == 1
+    argv = [a for k, a in h.calls if k == "review"][0]
+    assert argv[argv.index("--tier") + 1] == "HIGH"
+    assert (result["tier"], result["vendors"], result["reused"]) == ("HIGH", "agy+codex", False)
+    rec = h.record("agy+codex")
+    assert rec["codex_model"] == "m2" and rec["tier_sources"]["record_floor"] == "HIGH"
+    assert _gate(h, monkeypatch, "MEDIUM").ok is True
+
+
+def test_d7_p2_the_phase_never_lowers(h):
+    h.set_tier("MEDIUM")
+    assert h.run()["vendors"] == "agy"
+    h.set_tier("HIGH")
+    result = h.run()
+    assert result["tier"] == "HIGH"
+    assert "record_floor" not in h.record("agy+codex")["tier_sources"]
+    h.set_tier("MEDIUM")
+    h.reset_calls()
+    reused = h.run()
+    assert (reused["reused"], reused["tier"]) == (True, "HIGH")
+    assert h.n("review") == 0 and h.n("worktree") == 0
+
+
+def test_d7_p3_the_unlocked_pending_counter_lifts_to_the_stale_record_tier(h, monkeypatch):
+    _stale_high(h, "approve")
+    ctx = _stuck_ctx(h, vendorset="agy", tier="MEDIUM")
+    ctx.tier_sources = {}
+    for _ in range(osr.PENDING_STUCK_AT - 1):
+        assert osr._count_pending(ctx, "fetch-failed", lock_held=False) is None
+    third = osr._count_pending(ctx, "fetch-failed", lock_held=False)
+    assert (third["verdict"], third["reason"]) == ("hold", "pending-stuck")
+    assert third["vendors"] == "agy+codex" and third["tier"] == "HIGH"
+    assert third["reused"] is not True
+    assert h.record("agy+codex")["tier"] == "HIGH"
+    pairs = osr._record_floor_tiers(h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_sha=MB)
+    assert ("agy+codex", "HIGH") in pairs
+    gate = _gate(h, monkeypatch, "MEDIUM")
+    assert gate.ok is False and gate.diag["required_tier"] == "HIGH"
+
+
+def test_d7_p4_the_floor_refresh_starts_no_resolver_and_writes_nothing(h):
+    _stale_high(h, "approve")
+    ctx = _stuck_ctx(h, vendorset="agy", tier="MEDIUM")
+    h.pin_calls = 0
+    before = sorted(p.name for p in h.root.rglob("*"))
+    osr._refresh_record_floor_locked(ctx)
+    assert (ctx.tier, ctx.vendorset) == ("HIGH", "agy+codex")
+    assert h.pin_calls == 0
+    assert sorted(p.name for p in h.root.rglob("*")) == before
+
+
+def test_d7_u1_unbound_reads_are_confined_to_the_floor_helper(h, monkeypatch):
+    import ast
+
+    path = Path(osr.__file__)
+    tree = ast.parse(path.read_text())
+    allowed_unbound = {
+        "load_record",
+        "find_records",
+        "_record_floor_tiers",
+        "_tiered_record_exists",
+    }
+    allowed_helper_users = {"approval_gate", "_refresh_record_floor_locked"}
+    definition_nodes = {
+        id(n.target)
+        for n in tree.body
+        if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", None) == "_UNBOUND"
+    }
+
+    def walk(node, enclosing):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Name):
+                if child.id == "_UNBOUND":
+                    if enclosing is None:
+                        # Only the module-level definition itself may sit outside a function.
+                        assert id(child) in definition_nodes
+                    else:
+                        assert enclosing in allowed_unbound, enclosing
+                if child.id == "_record_floor_tiers":
+                    assert enclosing in allowed_helper_users, enclosing
+                if child.id == "_tiered_record_exists":
+                    assert enclosing == "_count_pending_locked", enclosing
+            name = (
+                child.name
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                else enclosing
+            )
+            walk(child, name)
+
+    walk(tree, None)
+    top_level = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", None) == "_UNBOUND"
+    ]
+    assert len(top_level) == 1
+    outside = [
+        f
+        for f in (REPO_ROOT / "scripts").rglob("*")
+        if f.is_file()
+        and ".venv" not in f.parts
+        and f != path
+        and f.suffix in {".py", ".sh"}
+        and "_UNBOUND" in f.read_text()
+    ]
+    assert outside == []
+
+    with pytest.raises(ValueError):
+        osr.find_records(h.root, repo=SLUG, pr=PR, head_sha=HEAD, codex_pin=osr._UNBOUND)
+
+    _stale_high(h, "approve")
+    kw = dict(repo=SLUG, pr=PR, head_sha=HEAD, vendorset="agy+codex")
+    assert osr.load_record(h.root, codex_pin=osr._UNBOUND, **kw) is not None
+    assert osr.load_record(h.root, codex_pin=PIN2, **kw) is None
+    assert osr.load_record(h.root, codex_pin=None, **kw) is None
+    pairs = osr._record_floor_tiers(h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_sha=MB)
+    assert ("agy+codex", "HIGH") in pairs
+    assert not any(isinstance(p, dict) for p in pairs)
+
+    # (e) the omitted argument resolves through the module-level resolver, never Deps
+    seen = []
+    answer = {"pin": PIN2}
+
+    def fake_resolve(root):
+        seen.append(root)
+        return answer["pin"]
+
+    monkeypatch.setattr(osr, "resolve_codex_pin", fake_resolve)
+    assert osr.load_record(h.root, **kw) is None
+    assert seen == [osr._MODULE_TOOLS_ROOT]
+    answer["pin"] = PIN1
+    rec = osr.load_record(h.root, **kw)
+    assert rec is not None and rec["codex_model"] == "m1"
+    assert seen == [osr._MODULE_TOOLS_ROOT] * 2
+
+
+def test_d7_w1_only_a_final_codex_record_carries_the_codex_pin(h):
+    ctx = _stuck_ctx(h)
+    rec = osr._write_record(
+        ctx,
+        status="hold",
+        verdict="hold",
+        reason="binary-unreviewed",
+        vendorset="agy+codex",
+        vendors_run=("agy", "codex"),
+        codex_pin=PIN2,
+    )
+    assert rec["codex_model"] is None and rec["codex_effort"] is None
+    assert h.record("agy+codex")["codex_model"] is None
+    final = osr._write_record(
+        ctx,
+        status="final",
+        verdict="approve",
+        reason="ok",
+        vendorset="agy+codex",
+        vendors_run=("agy", "codex"),
+        codex_pin=PIN2,
+    )
+    assert (final["codex_model"], final["codex_effort"]) == ("m2", "high")
+
+
+def test_d7_p5_an_equal_tier_record_is_not_a_lift_and_leaves_no_marker(h):
+    assert h.run()["vendors"] == "agy"
+    ctx = _stuck_ctx(h, vendorset="agy", tier="MEDIUM")
+    ctx.tier_sources = {}
+    osr._refresh_record_floor_locked(ctx)
+    assert (ctx.tier, ctx.vendorset) == ("MEDIUM", "agy")
+    assert "record_floor" not in ctx.tier_sources
+
+
+def test_d7_p6_the_floor_lift_needs_a_base_and_binds_to_it(h):
+    _stale_high(h, "approve")
+    ctx = _stuck_ctx(h, base=None, vendorset="agy", tier="MEDIUM")
+    osr._refresh_record_floor_locked(ctx)
+    assert (ctx.tier, ctx.vendorset) == ("MEDIUM", "agy")
+    other = _stuck_ctx(h, base="f" * 40, vendorset="agy", tier="MEDIUM")
+    osr._refresh_record_floor_locked(other)
+    assert (other.tier, other.vendorset) == ("MEDIUM", "agy")
+
+
+def test_d7_p7_the_counter_does_not_lift_a_context_without_a_vendorset(h):
+    _stale_high(h, "approve")
+    ctx = _stuck_ctx(h, vendorset=None, tier="MEDIUM")
+    ctx.tier_sources = {}
+    for _ in range(osr.PENDING_STUCK_AT):
+        osr._count_pending(ctx, "fetch-failed", lock_held=False)
+    assert (ctx.tier, ctx.vendorset) == ("MEDIUM", None)
+    assert "record_floor" not in ctx.tier_sources
+
+
+def test_d7_n1_a_tierless_pending_stuck_record_is_skipped_by_every_floor_reader(h, monkeypatch):
+    third = _stuck(_stuck_ctx(h, base=MB, vendorset=None, tier=None))
+    assert third["reason"] == "pending-stuck"
+    assert h.record("agy+codex")["tier"] is None
+    pairs = osr._record_floor_tiers(h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_sha=MB)
+    assert pairs == [("agy+codex", None)]
+    ctx = _stuck_ctx(h, vendorset="agy", tier="MEDIUM")
+    osr._refresh_record_floor_locked(ctx)
+    assert (ctx.tier, ctx.vendorset) == ("MEDIUM", "agy")
+    gate = _gate(h, monkeypatch, "MEDIUM")
+    assert gate.diag["required_tier"] == "MEDIUM"
+    assert gate.diag["required_vendors"] == "agy"
+
+
+def test_d7_s1_an_inconsistent_record_is_absent_even_to_the_unbound_floor_read(h):
+    _stale_high(h, "approve")
+    _rewrite(h, "agy+codex", reason="not-the-approve-reason")
+    kw = dict(repo=SLUG, pr=PR, head_sha=HEAD, vendorset="agy+codex")
+    assert osr.load_record(h.root, codex_pin=osr._UNBOUND, **kw) is None
+    pairs = osr._record_floor_tiers(h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_sha=MB)
+    assert ("agy+codex", "HIGH") not in pairs
+
+
+# -- S2 D8: a pending-stuck hold never erases a tiered record; the pin is primed before the lock --
+
+
+def _no_head_fetch(h):
+    h.objects, h.worktree_rc = "missing", 3
+
+
+@pytest.mark.parametrize("kind", _STALE_KINDS)
+def test_d8_h1a_pre_classification_pending_stuck_keeps_a_stale_final(h, monkeypatch, kind):
+    _stale_high(h, kind)
+    before = h.record_path("agy+codex").read_bytes()
+    _no_head_fetch(h)
+    for _ in range(osr.PENDING_STUCK_AT):
+        result = h.run()
+    assert (result["verdict"], result["reason"]) == ("hold", "pending-stuck")
+    assert result["tier"] is None and result["vendors"] is None
+    assert h.record_path("agy+codex").read_bytes() == before
+    h.run()
+    assert h.record_path("agy+codex").read_bytes() == before
+    gate = _gate(h, monkeypatch, "MEDIUM")
+    assert gate.ok is False and gate.reason == "second_review_tier_raise"
+    assert gate.diag["required_tier"] == "HIGH"
+
+
+def _pre_classification_ctx(h):
+    ctx = _stuck_ctx(h, base=None, vendorset=None, tier=None)
+    return ctx
+
+
+def _drive_unlocked(ctx, times):
+    result = None
+    for _ in range(times):
+        result = osr._count_pending(ctx, "fetch-failed", lock_held=False)
+    return result
+
+
+def test_d8_h1b_an_unresolved_pin_cannot_make_the_final_look_absent(h):
+    _high_codex_review(h, pin=PIN1)
+    before = h.record_path("agy+codex").read_bytes()
+    h.pin = None
+    ctx = _pre_classification_ctx(h)
+    last = _drive_unlocked(ctx, osr.PENDING_STUCK_AT)
+    assert (last["verdict"], last["reason"]) == ("hold", "pending-stuck")
+    assert last["tier"] is None and last["vendors"] is None
+    assert h.record_path("agy+codex").read_bytes() == before
+    assert _counter(h) == osr.PENDING_STUCK_AT
+    pairs = osr._record_floor_tiers(h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_sha=MB)
+    assert ("agy+codex", "HIGH") in pairs
+
+
+def test_d8_h1c_control_a_tierless_pending_stuck_hold_is_still_overwritten(h):
+    h.pin = None
+    ctx = _pre_classification_ctx(h)
+    assert _drive_unlocked(ctx, osr.PENDING_STUCK_AT)["reason"] == "pending-stuck"
+    assert h.record("agy+codex")["tier"] is None and _counter(h) is None
+    h.pin = PIN2
+    assert _drive_unlocked(ctx, osr.PENDING_STUCK_AT - 1) is None
+    assert _counter(h) == osr.PENDING_STUCK_AT - 1
+    last = _drive_unlocked(ctx, 1)
+    assert last is not None and last["reason"] == "pending-stuck"
+    assert _counter(h) is None
+    rec = h.record("agy+codex")
+    assert rec["reason"] == "pending-stuck" and rec["tier"] is None
+
+
+def test_d8_h1d_a_tier_carrying_hold_is_kept(h, monkeypatch):
+    h.set_tier("MEDIUM")
+    assert h.run()["vendors"] == "agy"
+    h.set_tier("HIGH")
+    h.reports("error", reason="vendor-unavailable:agy", sections=[])
+    assert h.run()["verdict"] == "hold"
+    hold = h.record("agy+codex")
+    assert hold["status"] == "hold" and hold["reason"] == "vendor-unavailable:agy"
+    assert hold["tier"] == "HIGH"
+    before = h.record_path("agy+codex").read_bytes()
+    h.report = None
+    h.set_tier("MEDIUM")
+    h.pin = PIN2
+    ctx = _pre_classification_ctx(h)
+    last = _drive_unlocked(ctx, osr.PENDING_STUCK_AT)
+    assert (last["verdict"], last["reason"]) == ("hold", "pending-stuck")
+    assert last["tier"] is None and last["vendors"] is None
+    assert h.record_path("agy+codex").read_bytes() == before
+    assert _counter(h) == osr.PENDING_STUCK_AT
+    pairs = osr._record_floor_tiers(h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_sha=MB)
+    assert ("agy+codex", "HIGH") in pairs
+    gate = _gate(h, monkeypatch, "MEDIUM")
+    assert gate.ok is False and gate.diag["required_tier"] == "HIGH"
+
+
+def _probe_resolver_depth(h, monkeypatch):
+    """Record the head_lock nesting depth at every resolver call."""
+    depth = [0]
+    depths: list[int] = []
+    real = osr.head_lock
+
+    @contextlib.contextmanager
+    def counting(*a, **k):
+        with real(*a, **k):
+            depth[0] += 1
+            try:
+                yield
+            finally:
+                depth[0] -= 1
+
+    def resolve(tools_root):
+        depths.append(depth[0])
+        h.pin_calls += 1
+        return h.pin
+
+    monkeypatch.setattr(osr, "head_lock", counting)
+    monkeypatch.setattr(h, "_resolve_pin", resolve)
+    return depths
+
+
+def test_d8_l2a_the_phase_resolves_the_pin_before_taking_the_lock(h, monkeypatch):
+    _stale_high(h, "approve")
+    depths = _probe_resolver_depth(h, monkeypatch)
+    assert h.run()["reused"] is False
+    assert depths == [0]
+
+
+def test_d8_l2a_a_reused_record_also_resolves_before_the_lock(h, monkeypatch):
+    _high_codex_review(h)
+    h.reset_calls()
+    depths = _probe_resolver_depth(h, monkeypatch)
+    assert h.run()["reused"] is True
+    assert depths == [0]
+
+
+def test_d8_l2b_the_unlocked_counter_resolves_the_pin_before_the_lock(h, monkeypatch):
+    _stale_high(h, "approve")
+    depths = _probe_resolver_depth(h, monkeypatch)
+    ctx = _stuck_ctx(h, vendorset="agy", tier="MEDIUM")
+    ctx.tier_sources = {}
+    for _ in range(osr.PENDING_STUCK_AT):
+        osr._count_pending(ctx, "lock-unavailable", lock_held=False)
+    assert depths == [0]
+
+
+def test_d8_l2c_no_vendorset_means_no_resolution(h, monkeypatch):
+    _high_codex_review(h, pin=PIN1)
+    h.pin = PIN2
+    h.pin_calls = 0
+    depths = _probe_resolver_depth(h, monkeypatch)
+    ctx = _pre_classification_ctx(h)
+    _drive_unlocked(ctx, osr.PENDING_STUCK_AT)
+    assert depths == [] and h.pin_calls == 0
+
+
+def test_d8_w1b_a_phase_level_codex_hold_carries_no_codex_pin(h, monkeypatch):
+    h.set_tier("HIGH")
+    h.pin = PIN2
+    monkeypatch.setattr(
+        osr,
+        "classify_run",
+        lambda *a, **k: osr._hold(
+            "binary-unreviewed", vendors_run=["agy", "codex"], files_reviewed=1, binary_files=1
+        ),
+    )
+    result = h.run()
+    assert (result["verdict"], result["reason"]) == ("hold", "binary-unreviewed")
+    rec = h.record("agy+codex")
+    assert rec["status"] == "hold" and rec["vendors_run"] == ["agy", "codex"]
+    assert rec["codex_model"] is None and rec["codex_effort"] is None
+
+
+# =============================================================================
+# #2631 S2 D9: code-PR obligations (resolver hardening, lazy resolve, G1c pin diag)
+# =============================================================================
+
+_PIN_SCRIPT_REL = Path("scripts/oversight/lib/vendor_invoke.sh")
+
+
+def _fake_tools_root(tmp_path, body):
+    """A tools root whose vendor_invoke.sh defines only vendor_invoke_codex_pin."""
+    script = tmp_path / "tools" / _PIN_SCRIPT_REL
+    script.parent.mkdir(parents=True)
+    script.write_text(f"vendor_invoke_codex_pin() {{\n{body}\n}}\n")
+    return script.parents[3]
+
+
+def _pid_gone(pid, wait=5.0):
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        if state == "Z":  # dead, awaiting a reaper that may not exist in a sandbox
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_r1_a_timeout_kills_the_whole_process_group(tmp_path, monkeypatch, capsys):
+    pidfile = tmp_path / "child.pid"
+    root = _fake_tools_root(tmp_path, f"sleep 300 &\necho $! > {pidfile}\nsleep 300")
+    monkeypatch.setattr(osr, "_PIN_TIMEOUT_SECONDS", 1)
+    started = time.monotonic()
+    assert osr.resolve_codex_pin(root) is None
+    assert time.monotonic() - started < 10
+    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (timeout)\n"
+    assert _pid_gone(int(pidfile.read_text()))
+
+
+def test_r2_a_nonzero_exit_logs_the_status_and_never_the_value(tmp_path, capsys):
+    root = _fake_tools_root(tmp_path, "echo sk-VALUELIKE; echo sk-VALUELIKE >&2; return 7")
+    assert osr.resolve_codex_pin(root) is None
+    err = capsys.readouterr().err
+    assert err == "overseer_second_review: codex pin unresolved (7)\n"
+    assert "VALUELIKE" not in err
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    ["m1 high\nm2 high\n", "m1 high", "m１ high\n", "m1 high \n", "m1 HIGH\n"],
+    ids=["two-lines", "no-newline", "fullwidth-digit", "trailing-space", "upper-effort"],
+)
+def test_r3_a_malformed_reply_is_none_and_never_logged(stdout, monkeypatch, capsys):
+    _fake_popen(monkeypatch, stdout)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    err = capsys.readouterr().err
+    assert err == "overseer_second_review: codex pin unresolved (malformed)\n"
+
+
+def test_r3_the_patterns_are_unanchored_ascii_and_only_fullmatch_is_used():
+    assert osr._PIN_MODEL_RE.fullmatch("m1\n") is None
+    assert osr._PIN_EFFORT_RE.fullmatch("high\n") is None
+    for pattern in (osr._PIN_MODEL_RE.pattern, osr._PIN_EFFORT_RE.pattern):
+        assert "$" not in pattern and "^" not in pattern
+        assert "\\d" not in pattern and "\\w" not in pattern
+    tree = ast.parse(textwrap.dedent(inspect.getsource(osr.resolve_codex_pin)))
+    uses = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and n.attr in {"match", "search", "fullmatch"}
+    ]
+    assert uses and {n.attr for n in uses} == {"fullmatch"}
+    assert {n.value.id for n in uses} == {"_PIN_MODEL_RE", "_PIN_EFFORT_RE"}
+
+
+def test_r4_an_oserror_is_none_and_no_exception_escapes(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise FileNotFoundError("bash")
+
+    monkeypatch.setattr(osr.subprocess, "Popen", boom)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (malformed)\n"
+
+
+def test_b3_b4_no_exception_and_the_value_is_not_in_stderr(clean_pin_env, capsys):
+    clean_pin_env.setenv("HOS_CODEX_MODEL", _CRED)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert _CRED not in capsys.readouterr().err
+
+
+# -- G4: the G1c pin diag ------------------------------------------------------------
+
+
+def test_g4_the_gate_reports_the_resolved_pin(h, monkeypatch):
+    _high_codex_review(h, pin=PIN1)
+    gate = _gate(h, monkeypatch, "HIGH", pin=PIN1)
+    assert gate.ok is True
+    assert (gate.diag["codex_pin"], gate.diag["codex_pin_value"]) == ("ok", "m1|high")
+    stale = _gate(h, monkeypatch, "HIGH", pin=PIN2)
+    assert (stale.ok, stale.reason) == (False, "second_review_record_missing")
+    assert (stale.diag["codex_pin"], stale.diag["codex_pin_value"]) == ("ok", "m2|high")
+    gone = _gate(h, monkeypatch, "HIGH", pin=None)
+    assert gone.ok is False
+    assert (gone.diag["codex_pin"], gone.diag["codex_pin_value"]) == ("unresolved", None)
+
+
+def test_g4d_a_gate_that_returns_before_resolving_reports_none(h, monkeypatch):
+    monkeypatch.setattr(osr, "pinned_base", lambda root, tip, head: None)
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: PIN1)
+    gate = osr.approval_gate(
+        h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH"
+    )
+    assert gate.ok is False
+    assert gate.diag["codex_pin"] is None and gate.diag["codex_pin_value"] is None
+
+
+def test_g4_the_new_keys_are_appended_and_are_not_record_fields():
+    assert osr._DIAG_KEYS[-2:] == ("codex_pin", "codex_pin_value")
+    assert "codex_pin" not in osr._DIAG_RECORD_FIELDS
+    assert "codex_pin_value" not in osr._DIAG_RECORD_FIELDS
+
+
+def test_g4f_a_stored_credential_shaped_model_never_reaches_the_diag(h, monkeypatch, capsys):
+    _high_codex_review(h, pin=PIN1)
+    path = h.record_path("agy+codex")
+    rec = json.loads(path.read_text())
+    rec["codex_model"] = _CRED
+    path.write_text(json.dumps(rec))
+    gate = _gate(h, monkeypatch, "HIGH", pin=PIN1)
+    assert gate.ok is False
+    assert gate.diag["codex_pin_value"] == "m1|high"
+    assert _CRED not in json.dumps(gate.diag)
+    captured = capsys.readouterr()
+    assert _CRED not in captured.err and _CRED not in captured.out
+
+
+# -- Z1: lazy resolution in find_records / marker_record --------------------------------
+
+
+def _counting_resolver(monkeypatch, pin):
+    calls = []
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: calls.append(root) or pin)
+    return calls
+
+
+def _z1_calls(h, monkeypatch, pin=PIN2):
+    """Resolver calls made by find_records and by marker_record, each on its own."""
+    monkeypatch.setattr(osr, "pinned_base", lambda root, tip, head: MB)
+    calls = _counting_resolver(monkeypatch, pin)
+    found = osr.find_records(h.root, repo=SLUG, pr=PR, head_sha=HEAD)
+    n_find = len(calls)
+    marker = osr.marker_record(h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP)
+    return found, marker, n_find, len(calls) - n_find
+
+
+def test_z1a_no_records_resolves_nothing(h, monkeypatch):
+    found, marker, n_find, n_marker = _z1_calls(h, monkeypatch)
+    assert (found, marker, n_find, n_marker) == ([], None, 0, 0)
+
+
+def test_z1b_none_and_agy_records_resolve_nothing(h, monkeypatch):
+    h.set_tier("LOW")
+    h.run()
+    h.set_tier("MEDIUM")
+    h.run()
+    found, marker, n_find, n_marker = _z1_calls(h, monkeypatch)
+    assert sorted(tuple(r["vendors_required"]) for r in found) == [(), ("agy",)]
+    assert (n_find, n_marker) == (0, 0)
+
+
+def test_z1c_an_agy_codex_hold_resolves_nothing(h, monkeypatch):
+    h.set_tier("HIGH")
+    h.reports("error", reason="vendor-unavailable:agy", sections=[])
+    assert h.run()["verdict"] == "hold"
+    found, marker, n_find, n_marker = _z1_calls(h, monkeypatch)
+    assert [r["status"] for r in found] == ["hold"]
+    assert (n_find, n_marker) == (0, 0)
+
+
+def test_z1d_a_current_pin_codex_final_resolves_once_and_both_are_returned(h, monkeypatch):
+    _stale_high(h, "approve")
+    found, marker, n_find, n_marker = _z1_calls(h, monkeypatch, pin=PIN1)
+    assert {tuple(r["vendors_required"]) for r in found} == {("agy",), ("agy", "codex")}
+    assert (n_find, n_marker) == (1, 1)
+    assert marker is not None
+
+
+def test_z1e_a_stale_pin_codex_final_resolves_once_and_is_not_returned(h, monkeypatch):
+    _stale_high(h, "approve")
+    found, marker, n_find, n_marker = _z1_calls(h, monkeypatch, pin=PIN2)
+    assert [tuple(r["vendors_required"]) for r in found] == [("agy",)]
+    assert (n_find, n_marker) == (1, 1)
+
+
+def test_z1f_an_explicit_pin_never_resolves(h, monkeypatch):
+    _stale_high(h, "approve")
+    calls = _counting_resolver(monkeypatch, PIN1)
+    found = osr.find_records(h.root, repo=SLUG, pr=PR, head_sha=HEAD, codex_pin=PIN2)
+    assert [tuple(r["vendors_required"]) for r in found] == [("agy",)]
+    assert calls == []
+
+
+def test_z1g_an_inconsistent_codex_final_resolves_nothing(h, monkeypatch):
+    _stale_high(h, "approve")
+    path = h.record_path("agy+codex")
+    rec = json.loads(path.read_text())
+    rec["vendors_required"] = ["agy"]
+    path.write_text(json.dumps(rec))
+    found, marker, n_find, n_marker = _z1_calls(h, monkeypatch, pin=PIN1)
+    assert [tuple(r["vendors_required"]) for r in found] == [("agy",)]
+    assert (n_find, n_marker) == (0, 0)
+
+
+# -- D9.6 ------------------------------------------------------------------------------
+
+
+def test_d9_6_a_flaky_resolver_counts_toward_stuck_and_never_writes_a_record(tmp_path):
+    h = Harness(tmp_path, name="repo-flaky")
+    h.set_tier("HIGH")
+    h.pin = None
+    for _ in range(osr.PENDING_STUCK_AT - 1):
+        result = h.run()
+        assert (result["verdict"], result["reason"]) == ("pending", "review-failed")
+        assert not h.record_path("agy+codex").exists()
+    result = h.run()
+    assert (result["verdict"], result["reason"]) == ("hold", "pending-stuck")
+    assert h.record("agy+codex")["reason"] == "pending-stuck"
+
+
+# -- #2631 S2 mutant-killing tests (unit-test round) ------------------------------------------
+
+
+def test_r3_the_pin_patterns_are_length_bounded_at_their_documented_edges():
+    assert osr._PIN_EFFORT_RE.fullmatch("a" * 32) is not None
+    assert osr._PIN_EFFORT_RE.fullmatch("a" * 33) is None
+    assert osr._PIN_MODEL_RE.fullmatch("m" * 128) is not None
+    assert osr._PIN_MODEL_RE.fullmatch("m" * 129) is None
+
+
+def test_g4_the_diag_pin_value_goes_through_the_diag_cleaner(h, monkeypatch):
+    """Defence in depth: even a pin that bypassed the resolver's checks cannot put a raw
+    newline or an HTML comment opener into the G1c diag (D9.4: _clean_diag_value use)."""
+    _high_codex_review(h, pin=PIN1)
+    dirty = osr.CodexPin("m1\n<!-- x", "high")
+    gate = _gate(h, monkeypatch, "HIGH", pin=dirty)
+    value = gate.diag["codex_pin_value"]
+    assert "\n" not in value and "<!--" not in value
+    assert value == osr.sanitize("m1\n<!-- x|high")
+
+
+def test_a14_an_unresolved_pin_is_cached_and_resolved_once_per_run(tmp_path):
+    h = Harness(tmp_path, name="repo-none-cached")
+    h.set_tier("HIGH")
+    h.pin = None
+    result = h.run()
+    assert (result["verdict"], result["reason"]) == ("pending", "review-failed")
+    assert h.pin_calls == 1
+
+
+def test_a12_mark_hold_label_never_resolves_even_beside_a_codex_bound_final(h, monkeypatch):
+    _stale_high(h, "approve")
+    agy_path = h.record_path("agy")
+    rec = json.loads(agy_path.read_text())
+    rec.update(
+        status="hold",
+        verdict="hold",
+        reason="vendor-unavailable:agy",
+        vendors_run=[],
+        hold_label_applied=False,
+    )
+    agy_path.write_text(json.dumps(rec))
+    calls = _counting_resolver(monkeypatch, PIN1)
+    assert osr.mark_hold_label(h.root, repo=SLUG, pr=PR, head_sha=HEAD, applied=True) == 0
+    assert calls == []
+    assert h.record("agy")["hold_label_applied"] is True
+
+
+def test_r1_the_resolver_launch_contract_is_a_closed_stdin_new_session_and_bounded_wait(
+    monkeypatch,
+):
+    seen = {}
+
+    class _Spy(_FakePopen):
+        def __call__(self, *args, **kwargs):
+            seen.update(kwargs)
+            return self
+
+        def communicate(self, timeout=None):
+            seen["timeout"] = timeout
+            return b"m1 high\n", b""
+
+    monkeypatch.setattr(osr.subprocess, "Popen", _Spy(), raising=True)
+    assert osr.resolve_codex_pin(REPO_ROOT) == osr.CodexPin("m1", "high")
+    assert seen["stdin"] is subprocess.DEVNULL
+    assert seen["start_new_session"] is True
+    assert seen["stdout"] == subprocess.PIPE and seen["stderr"] == subprocess.PIPE
+    assert seen["timeout"] == osr._PIN_TIMEOUT_SECONDS and 0 < seen["timeout"] <= 30
+
+
+def test_r1_a_timeout_closes_both_pipes_after_killing_the_group(monkeypatch, capsys):
+    closed = []
+
+    class _Pipe:
+        def __init__(self, name):
+            self.name = name
+
+        def close(self):
+            closed.append(self.name)
+
+    fake = _FakePopen(timeout=True)
+    fake.stdout, fake.stderr = _Pipe("stdout"), _Pipe("stderr")
+    monkeypatch.setattr(osr.subprocess, "Popen", fake, raising=True)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert sorted(closed) == ["stderr", "stdout"]
+    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (timeout)\n"

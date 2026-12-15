@@ -25,6 +25,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -160,6 +161,83 @@ class Config:
     lock_timeout: float = OSR_LOCK_TIMEOUT_SECONDS
 
 
+_MODULE_TOOLS_ROOT = Path(__file__).resolve().parents[3]
+_PIN_TIMEOUT_SECONDS = 30
+# No ^/$ anchors: fullmatch is the anchor (Python's $ also matches before a final newline).
+# Explicit ASCII classes, never \d or \w, which match non-ASCII digits and letters.
+_PIN_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_PIN_EFFORT_RE = re.compile(r"[a-z]{1,32}")
+_PIN_RESOLVER_SCRIPT = 'source "$1" && vendor_invoke_codex_pin'
+
+
+class CodexPin(NamedTuple):
+    model: str
+    effort: str
+
+
+def resolve_codex_pin(tools_root: Path) -> Optional[CodexPin]:
+    """The effective, validated Codex pin as vendor_invoke.sh resolves it (#2631 S2), or None.
+
+    The defaults, the empty-value rule and the credential check live only in bash; this asks
+    vendor_invoke_codex_pin and re-checks the one-line reply. Any failure is None, meaning no
+    codex-bound record is valid now. Neither stdout nor stderr is ever logged: the value may
+    be credential-shaped.
+    """
+    script = Path(tools_root) / "scripts" / "oversight" / "lib" / "vendor_invoke.sh"
+    try:
+        # A new session, so a timeout can kill the whole group: subprocess.run's timeout kills
+        # only the direct bash, and a grandchild can keep the pipes open.
+        proc = subprocess.Popen(
+            ["bash", "-c", _PIN_RESOLVER_SCRIPT, "osr-pin", str(script)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except (OSError, ValueError):
+        _log("codex pin unresolved (malformed)")
+        return None
+    try:
+        out_bytes, _ = proc.communicate(timeout=_PIN_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+        _log("codex pin unresolved (timeout)")
+        return None
+    except (OSError, ValueError):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        _log("codex pin unresolved (malformed)")
+        return None
+    if proc.returncode != 0:
+        _log(f"codex pin unresolved ({proc.returncode})")
+        return None
+    try:
+        out = out_bytes.decode("ascii")
+    except UnicodeDecodeError:
+        out = ""
+    parts = out[:-1].split(" ") if out.endswith("\n") and "\n" not in out[:-1] else []
+    if len(parts) == 2 and _PIN_MODEL_RE.fullmatch(parts[0]) and _PIN_EFFORT_RE.fullmatch(parts[1]):
+        return CodexPin(parts[0], parts[1])
+    _log("codex pin unresolved (malformed)")
+    return None
+
+
+# Default of load_record/find_records' codex_pin: "resolve it now". Omitting the argument can
+# never skip the binding (fail closed).
+_RESOLVE: Any = object()
+
+# Tier-floor reads only: skips the codex pin check in load_record. It never authorizes anything;
+# only _record_floor_tiers may name it (and it returns tiers, never records). None keeps its
+# meaning "pin unresolved, every codex-bound record is invalid".
+_UNBOUND: Any = object()
+
+
 @dataclass(frozen=True)
 class Deps:
     get_pull: Callable[[str, str, int], Optional[dict]]
@@ -168,6 +246,7 @@ class Deps:
     ]
     now: Callable[[], datetime]
     write_audit: Callable[[dict, Path], None]
+    resolve_codex_pin: Callable[[Path], Optional[CodexPin]] = resolve_codex_pin
 
 
 def _default_run_cmd(
@@ -208,6 +287,7 @@ def default_deps() -> Deps:
         run_cmd=_default_run_cmd,
         now=lambda: datetime.now(timezone.utc),
         write_audit=_default_write_audit,
+        resolve_codex_pin=resolve_codex_pin,
     )
 
 
@@ -451,8 +531,13 @@ def load_record(
     head_sha: str,
     base_sha: Optional[str] = None,
     vendorset: str,
+    codex_pin: Any = _RESOLVE,
 ) -> Optional[dict]:
-    """A valid record for the key, or None meaning "treat as absent"."""
+    """A valid record for the key, or None meaning "treat as absent".
+
+    A final record in which Codex ran is bound to the Codex pin (#2631 S2): it is valid only
+    if its codex_model/codex_effort equal the current pin. A legacy record without them, or
+    any run with an unresolved pin (None), is therefore a clean miss."""
     if not _private_dir_ok(records_dir(repo_root)):
         return None
     rec = _read_json_dict(
@@ -507,14 +592,82 @@ def load_record(
         return None
     if not _record_consistent(rec, vendorset):
         return None
+    if codex_pin is _UNBOUND:
+        return rec
+    if status == "final" and "codex" in rec["vendors_run"]:
+        if codex_pin is _RESOLVE:
+            codex_pin = resolve_codex_pin(_MODULE_TOOLS_ROOT)
+        if not (
+            codex_pin is not None
+            and type(rec.get("codex_model")) is str
+            and rec["codex_model"] == codex_pin.model
+            and type(rec.get("codex_effort")) is str
+            and rec["codex_effort"] == codex_pin.effort
+        ):
+            return None
     return rec
 
 
-def find_records(repo_root: Path, *, repo: str, pr: int, head_sha: str) -> list[dict]:
+def _record_floor_tiers(
+    repo_root: Path, *, repo: str, pr: int, head_sha: str, base_sha: str
+) -> list[tuple[str, Optional[str]]]:
+    """(vendorset, tier) of every structurally valid same-head/same-base record, pin ignored.
+
+    Feeds the tier floor only. Returns pairs, never a record, so an unbound record cannot reach
+    an authorization path. The caller must hold head_lock.
+    """
+    pairs: list[tuple[str, Optional[str]]] = []
+    for vendorset in VENDORSETS:
+        rec = load_record(
+            repo_root,
+            repo=repo,
+            pr=pr,
+            head_sha=head_sha,
+            base_sha=base_sha,
+            vendorset=vendorset,
+            codex_pin=_UNBOUND,
+        )
+        if rec is not None:
+            pairs.append((vendorset, rec["tier"]))
+    return pairs
+
+
+def _tiered_record_exists(
+    repo_root: Path, *, repo: str, pr: int, head_sha: str, vendorset: str
+) -> bool:
+    """True when a structurally valid record carrying a tier exists, pin and base ignored.
+
+    A tierless pending-stuck hold may replace only an absent record or another tierless
+    pending-stuck hold; a record with a tier is part of the floor. Returns a bool only, so an
+    unbound record cannot reach an authorization path. The caller must hold head_lock.
+    """
+    rec = load_record(
+        repo_root,
+        repo=repo,
+        pr=pr,
+        head_sha=head_sha,
+        vendorset=vendorset,
+        codex_pin=_UNBOUND,
+    )
+    return rec is not None and rec["tier"] is not None
+
+
+def find_records(
+    repo_root: Path, *, repo: str, pr: int, head_sha: str, codex_pin: Any = _RESOLVE
+) -> list[dict]:
     """Every valid record for (repo, pr, head) across vendor sets, newest first."""
+    if codex_pin is _UNBOUND:
+        raise ValueError("codex_pin=_UNBOUND is not allowed")
     found = []
     for vendorset in VENDORSETS:
-        rec = load_record(repo_root, repo=repo, pr=pr, head_sha=head_sha, vendorset=vendorset)
+        rec = load_record(
+            repo_root,
+            repo=repo,
+            pr=pr,
+            head_sha=head_sha,
+            vendorset=vendorset,
+            codex_pin=codex_pin,
+        )
         if rec is not None:
             found.append(rec)
     found.sort(key=lambda r: str(r.get("created_at", "")), reverse=True)
@@ -1098,6 +1251,13 @@ class _Ctx:
     worktree_created: bool = False
     pending_count: Optional[int] = None
     pending_last_reason: Optional[str] = None
+    _pin: Any = _RESOLVE
+
+    def codex_pin(self) -> Optional[CodexPin]:
+        """The Codex pin for this run, resolved on first use (a None result is cached too)."""
+        if self._pin is _RESOLVE:
+            self._pin = self.deps.resolve_codex_pin(self.config.tools_root)
+        return self._pin
 
     @property
     def root(self) -> Path:
@@ -1212,6 +1372,7 @@ def _write_record(
     files_reviewed: Optional[int] = None,
     binary_files: Optional[int] = None,
     vendor_failures: Sequence[str] = (),
+    codex_pin: Optional[CodexPin] = None,
 ) -> dict:
     """Write the record atomically, clear the pending counter, emit the audit event."""
     assert ctx.head
@@ -1237,6 +1398,16 @@ def _write_record(
         "binary_files": binary_files,
         "hold_label_applied": False if status == "hold" else None,
         "vendor_failures": list(vendor_failures),
+        "codex_model": (
+            codex_pin.model
+            if status == "final" and codex_pin is not None and "codex" in vendors_run
+            else None
+        ),
+        "codex_effort": (
+            codex_pin.effort
+            if status == "final" and codex_pin is not None and "codex" in vendors_run
+            else None
+        ),
         "created_at": ctx.timestamp(),
     }
     _atomic_write_json(_record_path(ctx.root, ctx.pr, ctx.head, vendorset), rec)
@@ -1277,6 +1448,28 @@ def _refresh_raise_locked(ctx: _Ctx) -> None:
             ctx.tier_sources["defaulted"].append("raise-invalid")
 
 
+def _refresh_record_floor_locked(ctx: _Ctx) -> None:
+    """Lift the provisional tier to the highest stored-record tier; never lowers (TD-2631-S2 D7.3)."""
+    if ctx.head is None or ctx.base is None or ctx.tier is None:
+        return
+    tiers = [
+        t
+        for _, t in _record_floor_tiers(
+            ctx.root, repo=ctx.slug, pr=ctx.pr, head_sha=ctx.head, base_sha=ctx.base
+        )
+        if t is not None
+    ]
+    if not tiers:
+        return
+    candidate = max(tiers, key=TIERS.index)
+    if TIERS.index(candidate) <= TIERS.index(ctx.tier):
+        return
+    ctx.tier = candidate
+    ctx.vendorset = required_vendorset(candidate)
+    if ctx.tier_sources is not None:
+        ctx.tier_sources["record_floor"] = candidate
+
+
 def _count_pending_locked(ctx: _Ctx, reason: str) -> Optional[dict]:
     assert ctx.head
     count = _read_counter(ctx) + 1
@@ -1305,6 +1498,7 @@ def _count_pending_locked(ctx: _Ctx, reason: str) -> Optional[dict]:
             head_sha=ctx.head,
             base_sha=ctx.base,
             vendorset=vendorset,
+            codex_pin=ctx.codex_pin(),
         )
         if existing is not None and (
             existing["status"] == "final" or existing["reason"] in DETERMINISTIC_HOLDS
@@ -1314,19 +1508,17 @@ def _count_pending_locked(ctx: _Ctx, reason: str) -> Optional[dict]:
         target = vendorset
     else:
         target = vendorset or "agy+codex"
-        if vendorset is None:
-            collision = load_record(
-                ctx.root, repo=ctx.slug, pr=ctx.pr, head_sha=ctx.head, vendorset=target
+        if vendorset is None and _tiered_record_exists(
+            ctx.root, repo=ctx.slug, pr=ctx.pr, head_sha=ctx.head, vendorset=target
+        ):
+            return _result(
+                ctx,
+                verdict="hold",
+                status="hold",
+                reason="pending-stuck",
+                tier=None,
+                vendors=None,
             )
-            if collision is not None and collision["status"] == "final":
-                return _result(
-                    ctx,
-                    verdict="hold",
-                    status="hold",
-                    reason="pending-stuck",
-                    tier=None,
-                    vendors=None,
-                )
     rec = _write_record(
         ctx, status="hold", verdict="hold", reason="pending-stuck", vendorset=target
     )
@@ -1338,10 +1530,13 @@ def _count_pending(ctx: _Ctx, reason: str, *, lock_held: bool) -> Optional[dict]
     if lock_held:
         return _count_pending_locked(ctx, reason)
     assert ctx.head
+    if ctx.vendorset is not None:
+        ctx.codex_pin()  # resolve before the lock; the locked read is then a cache hit
     try:
         with head_lock(ctx.root, ctx.slug, ctx.pr, ctx.head, COUNTER_LOCK_TIMEOUT_SECONDS):
             if ctx.vendorset is not None:
                 _refresh_raise_locked(ctx)
+                _refresh_record_floor_locked(ctx)
             return _count_pending_locked(ctx, reason)
     except (KeyedLockTimeout, KeyedLockUnavailable, OSError) as exc:
         _log(f"WARN pending counter skipped ({type(exc).__name__})")
@@ -1470,6 +1665,7 @@ def _review_and_record(ctx: _Ctx, cache_only: bool) -> dict:
         head_sha=ctx.head,
         base_sha=ctx.base,
         vendorset=ctx.vendorset,
+        codex_pin=ctx.codex_pin(),
     )
     if rec is not None and (rec["status"] == "final" or rec["reason"] in DETERMINISTIC_HOLDS):
         return _result_from_record(ctx, rec, reused=True)
@@ -1523,6 +1719,9 @@ def _review_and_record(ctx: _Ctx, cache_only: bool) -> dict:
         REVIEW_TIMEOUT,
     )
     outcome = classify_run(cmd, run_dir, ctx.vendorset, ctx.base, ctx.head)
+    # A record in which Codex ran must carry the pin; never write one without it.
+    if "codex" in outcome.vendors_run and ctx.codex_pin() is None:
+        outcome = _pending("review-failed")
 
     if outcome.kind == "pending":
         return _pend(ctx, outcome.reason, lock_held=True)
@@ -1553,6 +1752,7 @@ def _review_and_record(ctx: _Ctx, cache_only: bool) -> dict:
         files_reviewed=outcome.files_reviewed,
         binary_files=outcome.binary_files,
         vendor_failures=outcome.vendor_failures,
+        codex_pin=ctx.codex_pin(),
     )
     return _result_from_record(ctx, written, reused=False)
 
@@ -1595,7 +1795,9 @@ def _run(ctx: _Ctx, cache_only: bool) -> dict:
     if label_names & HELD_LABELS:
         holds = [
             r
-            for r in find_records(ctx.root, repo=ctx.slug, pr=ctx.pr, head_sha=head)
+            for r in find_records(
+                ctx.root, repo=ctx.slug, pr=ctx.pr, head_sha=head, codex_pin=ctx.codex_pin()
+            )
             if r["status"] == "hold"
         ]
         if holds:
@@ -1622,9 +1824,11 @@ def _run(ctx: _Ctx, cache_only: bool) -> dict:
     )
     ctx.vendorset = required_vendorset(ctx.tier)
 
+    ctx.codex_pin()  # resolve before the lock; the locked read is then a cache hit
     try:
         with head_lock(ctx.root, ctx.slug, ctx.pr, head, config.lock_timeout):
             _refresh_raise_locked(ctx)
+            _refresh_record_floor_locked(ctx)
             return _review_and_record(ctx, cache_only)
     except KeyedLockTimeout:
         return _result(ctx, verdict="pending", reason="lock-busy")
@@ -1686,6 +1890,8 @@ _DIAG_KEYS = (
     "raise_invalid",
     "raise_written",
     "raise_error",
+    "codex_pin",
+    "codex_pin_value",
 )
 _DIAG_RECORD_FIELDS = (
     "status",
@@ -1747,6 +1953,11 @@ def approval_gate(
     if base is None:
         return refuse("second_review_record_missing")
     argv = "LOW" if argv_tier == "SAFE" else argv_tier
+    codex_pin = resolve_codex_pin(_MODULE_TOOLS_ROOT)
+    # Reporting only: only a validated CodexPin reaches the diag, never a stored record value.
+    diag["codex_pin"] = "ok" if codex_pin is not None else "unresolved"
+    if codex_pin is not None:
+        diag["codex_pin_value"] = _clean_diag_value(f"{codex_pin.model}|{codex_pin.effort}")
     try:
         with head_lock(repo_root, repo, pr, head_sha, lock_timeout):
             raised, raise_invalid = read_raise(repo_root, slug=repo, pr=pr, head=head_sha)
@@ -1761,15 +1972,19 @@ def approval_gate(
                         head_sha=head_sha,
                         base_sha=base,
                         vendorset=vendorset,
+                        codex_pin=codex_pin,
                     )
                 )
                 is not None
             }
+            floor_pairs = _record_floor_tiers(
+                repo_root, repo=repo, pr=pr, head_sha=head_sha, base_sha=base
+            )
     except (KeyedLockTimeout, KeyedLockUnavailable, OSError):
         return refuse("second_review_record_unverifiable")
 
     raise_floor = "HIGH" if raise_invalid else raised
-    record_tiers = [r["tier"] for r in found.values() if r["tier"] is not None]
+    record_tiers = [t for _, t in floor_pairs if t is not None]
     stored = [t for t in (raise_floor, *record_tiers) if t is not None]
     tier = max([argv, *stored], key=TIERS.index)
     needed = required_vendorset(tier)
@@ -1782,9 +1997,7 @@ def approval_gate(
         tier_sources={
             "argv": argv,
             "raise": raised,
-            "records": [
-                {"vendors": vendorset, "tier": r["tier"]} for vendorset, r in found.items()
-            ],
+            "records": [{"vendors": vendorset, "tier": t} for vendorset, t in floor_pairs],
         },
     )
 
@@ -1897,7 +2110,7 @@ def mark_hold_label(repo_root: Path, *, repo: str, pr: int, head_sha: str, appli
     with head_lock(repo_root, repo, pr, head_sha, OSR_LOCK_TIMEOUT_SECONDS):
         holds = [
             r
-            for r in find_records(repo_root, repo=repo, pr=pr, head_sha=head_sha)
+            for r in find_records(repo_root, repo=repo, pr=pr, head_sha=head_sha, codex_pin=None)
             if r["status"] == "hold"
         ]
         if not holds:

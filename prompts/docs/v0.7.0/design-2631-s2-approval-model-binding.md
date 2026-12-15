@@ -17,8 +17,8 @@ The two documents were authored and approved on 2026-12-14 with the S2 code on l
 branch `worker-2631-approval-model-binding-s2-261214080501-798845` (head `89a482010`,
 cut from `origin/main` at `6c95caabe`):
 
-- `technical-design` wrote TD-2631-S2 and the ADR-2357 amendment from #2631 item 1 and the
-  #2616 pin design.
+- `technical-design` wrote TD-2631-S2, and `architect` wrote the ADR-2357 amendment, from
+  #2631 item 1 and the #2616 pin design.
 - `architect` reviewed them over four iterations: APPROVED WITH CHANGES AR1-AR6 (iteration 1),
   the `config.sh` residual note (iteration 2), D7 / AR7-AR9 after second-review finding F1
   (iteration 3), and D8 / AR10-AR12 after second-review finding H1 (iteration 4).

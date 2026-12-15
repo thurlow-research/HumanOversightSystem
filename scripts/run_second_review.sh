@@ -510,7 +510,99 @@ fi
 SPEC_CONTEXT=""
 # Load project identity from config.sh (#685 — was hardcoded to CondoParkShare)
 PROJECT_NAME="" PROJECT_STACK="" SPEC_FILE="" THREAT_MODEL_FILE=""
+# #2631 S2 (AR2, AR13): an authority run's Codex pin comes only from the process environment,
+# so config.sh may not change it. Save before, restore and verify after; fail closed (the
+# closed reason review-inconsistent) when the restore cannot be shown to hold. No message
+# here ever prints a value.
+_pin_vars=(HOS_CODEX_MODEL HOS_CODEX_EFFORT)
+_pin_set=(0 0) _pin_val=("" "") _pin_exp=(0 0) _pin_changed=0 _PIN_ATTR=""
+
+# _pin_attr <var>: sets _PIN_ATTR to the attribute token (second field of `declare -p`, such
+# as -x or --), never a substring of the whole line. Returns 1 when <var> is undeclared. The
+# read sits inside an `if`, so an undeclared variable cannot trip errexit.
+_pin_attr() {
+    local _o
+    if _o=$(declare -p "$1" 2>/dev/null); then
+        _o="${_o#* }"
+        _PIN_ATTR="${_o%% *}"
+        return 0
+    fi
+    _PIN_ATTR=""
+    return 1
+}
+
+_pin_restore_fail() {
+    echo "run_second_review: --authority could not restore HOS_CODEX_MODEL/HOS_CODEX_EFFORT after config.sh (#2631 S2)" >&2
+    authority_fail review-inconsistent
+}
+
+# Step 1. ${VAR+x}, never ${VAR:+x}: a set-but-empty value counts as set.
+_pin_save() {
+    local i v
+    for i in 0 1; do
+        v="${_pin_vars[$i]}"
+        if [[ -n "${!v+x}" ]]; then
+            _pin_set[i]=1
+            _pin_val[i]="${!v}"
+            if _pin_attr "$v" && [[ "$_PIN_ATTR" == "-x" ]]; then _pin_exp[i]=1; fi
+        fi
+    done
+}
+
+# Step 3's single assignment: value, then the saved export state.
+_pin_assign() {
+    printf -v "$1" '%s' "$2" || return 1
+    if [[ "$3" -eq 1 ]]; then export "$1"; else export -n "$1"; fi
+}
+
+# Step 4: the restored state must equal the saved state, attribute token included.
+_pin_verify() {
+    local i v want
+    for i in 0 1; do
+        v="${_pin_vars[$i]}"
+        if [[ "${_pin_set[$i]}" -eq 1 ]]; then
+            want="--"
+            if [[ "${_pin_exp[$i]}" -eq 1 ]]; then want="-x"; fi
+            [[ "${!v+x}" == "x" ]] || _pin_restore_fail
+            [[ "${!v}" == "${_pin_val[$i]}" ]] || _pin_restore_fail
+            _pin_attr "$v" || _pin_restore_fail
+            [[ "$_PIN_ATTR" == "$want" ]] || _pin_restore_fail
+        elif _pin_attr "$v"; then
+            _pin_restore_fail
+        fi
+    done
+}
+
+# Steps 2-5, called on the line right after `source config.sh`.
+_pin_restore() {
+    local i v
+    # Step 2: before any assignment or unset. A readonly, nameref or integer variable would
+    # exit through errexit/nounset, or write elsewhere, instead of through authority_fail.
+    for v in "${_pin_vars[@]}"; do
+        if _pin_attr "$v"; then
+            [[ "$_PIN_ATTR" == "-x" || "$_PIN_ATTR" == "--" ]] || _pin_restore_fail
+        fi
+    done
+    for i in 0 1; do
+        v="${_pin_vars[$i]}"
+        if [[ "${_pin_set[$i]}" -eq 1 ]]; then
+            [[ "${!v+x}" == "x" && "${!v}" == "${_pin_val[$i]}" ]] || _pin_changed=1
+            _pin_assign "$v" "${_pin_val[$i]}" "${_pin_exp[$i]}" || _pin_restore_fail
+        else
+            [[ -z "${!v+x}" ]] || _pin_changed=1
+            unset "$v" || _pin_restore_fail
+        fi
+    done
+    _pin_verify
+    if [[ "$_pin_changed" -eq 1 ]]; then
+        echo "run_second_review: --authority ignores HOS_CODEX_MODEL/HOS_CODEX_EFFORT set by config.sh (#2631 S2)" >&2
+    fi
+}
+
+# --- D2a mainline (the save and restore calls bracket the config.sh source) ---
+if [[ "$AUTHORITY" -eq 1 ]]; then _pin_save; fi
 [[ -f "scripts/framework/config.sh" ]] && source scripts/framework/config.sh
+if [[ "$AUTHORITY" -eq 1 ]]; then _pin_restore; fi
 # Consumer projects may define SPEC_FILE in their config.sh
 SPEC_CONTEXT=""
 if [[ -n "${SPEC_FILE:-}" && -f "$SPEC_FILE" ]]; then

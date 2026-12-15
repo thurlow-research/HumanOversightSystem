@@ -88,6 +88,9 @@
 # (and invalid), never as absent; so does one with no blank after the colon
 # ("model:x" is the reported value "x"), so a mismatch fails closed (#2616 r6, human ruling).
 #
+# The effective pin is resolved in ONE place, _vendor_invoke_resolve_codex_pin; the public
+# vendor_invoke_codex_pin prints it (validated) for the second-review record binding (#2631 S2).
+#
 # HARDENING (#2631 S1). (1) A credential-shaped model value (a substring matching one of
 # _vendor_invoke_cred_patterns — the SAME list the stderr tail is redacted with) is
 # invalid: HOS_CODEX_MODEL is refused as `model_config_invalid` (the message never echoes
@@ -205,6 +208,9 @@ _VENDOR_INVOKE_DEFAULT_CODEX_EFFORT="high"
 # survive in the caller's shell).
 _VENDOR_INVOKE_CEILING=""
 _VENDOR_INVOKE_CEILING_LOWERED_BY=""
+# Set by _vendor_invoke_resolve_codex_pin (same reason: no command substitution).
+_VENDOR_INVOKE_PIN_MODEL=""
+_VENDOR_INVOKE_PIN_EFFORT=""
 
 # _vendor_invoke_resolve_ceiling <vendor> — the ONLY implementation of the
 # lower-only clamp. Sets _VENDOR_INVOKE_CEILING and, when an env var lowered it,
@@ -602,6 +608,27 @@ _vendor_invoke_nocase_isolated() {
     return "$rc"
 }
 
+# _vendor_invoke_resolve_codex_pin — the ONLY place the effective Codex pin is resolved
+# (#2631 S2): sets _VENDOR_INVOKE_PIN_MODEL / _VENDOR_INVOKE_PIN_EFFORT from
+# ${HOS_CODEX_MODEL-default} / ${HOS_CODEX_EFFORT-default}. Resolves only, never
+# validates, always returns 0. The codex launch and vendor_invoke_codex_pin share it, so
+# launch and the second-review record binding cannot drift apart.
+_vendor_invoke_resolve_codex_pin() {
+    _VENDOR_INVOKE_PIN_MODEL="${HOS_CODEX_MODEL-$_VENDOR_INVOKE_DEFAULT_CODEX_MODEL}"
+    _VENDOR_INVOKE_PIN_EFFORT="${HOS_CODEX_EFFORT-$_VENDOR_INVOKE_DEFAULT_CODEX_EFFORT}"
+    return 0
+}
+
+# vendor_invoke_codex_pin — print the effective, VALIDATED Codex pin as one line,
+# `<model> <effort>`, and return 0. An invalid pin prints nothing (stdout or stderr: the
+# value may be credential-shaped) and returns 1. Used by the second-review record binding
+# (#2631 S2).
+vendor_invoke_codex_pin() {
+    _vendor_invoke_resolve_codex_pin
+    _vendor_invoke_codex_config_valid "$_VENDOR_INVOKE_PIN_MODEL" "$_VENDOR_INVOKE_PIN_EFFORT" || return 1
+    printf '%s %s\n' "$_VENDOR_INVOKE_PIN_MODEL" "$_VENDOR_INVOKE_PIN_EFFORT"
+}
+
 # _vendor_invoke_codex_config_valid MODEL EFFORT — the #2616 charset/length check.
 # LC_ALL=C so ranges are ASCII and ${#x} counts bytes. Bash builtins only. Return 1:
 # the model is invalid (empty, >128 bytes, outside the charset, or credential-shaped per
@@ -857,8 +884,8 @@ _vendor_invoke_impl() {
         codex)
             # #2616: pin the model and effort on every codex launch; refuse bad
             # config before anything is started.
-            local cfg_model="${HOS_CODEX_MODEL-$_VENDOR_INVOKE_DEFAULT_CODEX_MODEL}"
-            local cfg_effort="${HOS_CODEX_EFFORT-$_VENDOR_INVOKE_DEFAULT_CODEX_EFFORT}"
+            _vendor_invoke_resolve_codex_pin
+            local cfg_model="$_VENDOR_INVOKE_PIN_MODEL" cfg_effort="$_VENDOR_INVOKE_PIN_EFFORT"
             local cfg_rc=0 cfg_var=""
             _vendor_invoke_codex_config_valid "$cfg_model" "$cfg_effort" || cfg_rc=$?
             if [[ "$cfg_rc" -eq 1 ]]; then cfg_var="HOS_CODEX_MODEL"
