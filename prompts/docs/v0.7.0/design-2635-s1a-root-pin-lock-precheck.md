@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `docs/v0.7.0/TD-2635-S1a-root-pin-lock-precheck.md`; ADR-2635 Round 11 amendment in `docs/v0.7.0/ADR-2635-installer-write-containment.md` |
+| **Generated file** | `docs/v0.7.0/TD-2635-S1a-2-checked-set-precheck.md` (split under ruling "2635 D" from the pre-split `TD-2635-S1a-root-pin-lock-precheck.md`; the sibling `TD-2635-S1a-1-root-pin-lock-git-hygiene.md` ships in the next design PR); ADR-2635 Rounds 11 to 13 in `docs/v0.7.0/ADR-2635-installer-write-containment.md` |
 | **Description** | Slice S1a technical design for #2635 (ADR-2635 §8): root pin, lock, contained read primitive, checked-set precheck in `bootstrap/hos_install.sh` + new `bootstrap/install_txn.py` (the prompt below named `bootstrap/lib/`; ADR Round 11 R11-1 moved it) |
 | **Date** | 2026-12-15 |
 | **Model** | claude-opus-5-5 |
@@ -164,3 +164,26 @@ S1a-1 (at most 10) and S1a-2 file counts. Docs only, the TD and this file.
 Result: TD iteration 7; no file added (S1a-1 10, S1a-2 7).
 
 Round 7b (delta-review text fixes, 2026-12-15): apply pm MF-1/MF-2, SF-1 to SF-5, N-1 to N-3, code-review SHOULD_FIX-1 to 3 and NIT-1, reliability NIT-1/3/4 and security NIT-3 as text only; defer reliability NIT-2 and security NIT-1/NIT-2 (mechanism changes). Result: TD iteration 7b (section 10 map), one ADR Round 12 "Verified" pointer; no file added (S1a-1 10, S1a-2 7).
+
+## Round 8 (overseer second review of PR #2675, #2654 ruling 3, 2026-12-15)
+
+Trigger: the human proxy sent PR #2675 back for exactly one fix round
+(PR comment 2026-12-15T23:04Z), limited to four HIGH findings. Instruction
+to technical-design:
+- (1) R12-5/C4 and TD D8: a `b`-implied ancestor must never re-type a path
+  declared F or A. A regular file there means the `b` entries are absent, a
+  directory is walked, and a link or special entry is exit 6. Add the
+  `AGENTS.md/x` and `audit/escalations/x` cases to C3. One architect pass is
+  allowed.
+- (2) R12-3: hash and source the same bytes.
+- (3) D11 (codex CWE-61): the Python and bash `requires` whitespace rules must
+  agree, C7 must cover the difference, and bash must not read a dependency
+  `pack.toml` that the precheck did not check.
+- (4) R11-5 CWE-15: record the dispute rationale for `GIT_CONFIG_GLOBAL` and
+  `GIT_CONFIG_SYSTEM`.
+
+Out of scope: #2674 and every MEDIUM or LOW item. Docs only; no commit.
+
+Result: ADR-2635 Round 13 (R13-1 to R13-4, with R13-1's architect
+verification pending), TD-2635-S1a-2 iteration 8 (§10 map), and R13-2 in the
+staged S1a-1 TD. No file added (S1a-1 10, S1a-2 7).

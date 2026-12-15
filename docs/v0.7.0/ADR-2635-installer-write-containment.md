@@ -1057,3 +1057,71 @@ Verified against `TD-2635-S1a` iteration 6 at `9d7d06520`. This is the last arch
     - The same, with `old` a symlink to a directory: exit 6, naming `old`.
     - `.hos-manifest` lists `.claude/agents/x.md`, and `.claude/agents` is a regular file: exit 6 (a1 E wins).
   - **TD §10 "Observation, not fixed here".** Replace it with a pointer to R12-5 and C4.
+
+---
+
+## Round 13 (overseer second review on PR #2675, #2654 ruling 3, 2026-12-15)
+
+**Trigger:** the overseer's cross-vendor second review of PR #2675 at `64b571581` raised four HIGH findings. Under ScottThurlow's #2654 ruling 3, the human proxy sent the PR back for exactly one fix round (PR #2675 comment, 2026-12-15T23:04Z), limited to those four. `TD-2635-S1a-2` iteration 8 and the S1a-1 TD apply them. **Status: proposed by technical-design.** R13-1 needs the architect's verification (one pass, ruling 3). R13-2 and R13-3 apply existing rules. R13-4 records a dispute and changes no rule.
+
+**Scope:** append-only. No earlier text is edited. R13-1 and R13-3 bind S1a-2. R13-2 binds S1a-1. Out of scope, as the send-back states: the `hos_install.sh:2485` retention loop (#2674) and every MEDIUM or LOW ledger item. **Group I:** no ruling changes.
+
+### R13-1 (agy and overseer, logic error): a `b`-implied ancestor contributes A, never D. Amends R12-5 and condition C4
+
+**Architect verification: pending (one pass, ruling 3).**
+
+- **Defect.** C4's last sentence, "An ancestor also implied by any other entry stays D (merging)", lets a `.hos-manifest` line re-type a path HOS declares:
+  - `AGENTS.md/x` makes `AGENTS.md` both F (a7) and D. That hits D8's "F and D conflict" internal error, exit 1, on a layout that installs cleanly today.
+  - `prompts/README.md/x` and `audit/escalations/x` turn the A of c6 and c7 back into D. A regular file there then becomes exit 6, which undoes the R11-4 downgrade.
+- **Rule.** C4's D8 text, from "Exception (ADR R12-5)" to "stays D (merging).", is replaced by the following text:
+
+  > Exception (ADR R12-5, as amended by R13-1): in the walk of a `b` entry, every ancestor is an **A-ancestor**. A regular file there means the `b` entries below it are absent: no finding, and the walk stops on that branch, because `-e` at `:2371` is false through `ENOTDIR`. A directory is walked as usual. A symlink or special entry is still exit 6 (AD-6), because `-e` follows a link. In merging, an ancestor implied by a `b` entry contributes **A**, never D. A declared entry contributes its own type, and an ancestor of any other entry contributes D, as before. The stricter type wins. So a path declared F, A, D or E keeps that type. It is checked against that type by its own entry, or by the walk of a non-`b` entry below it. A path that is only an ancestor of `b` entries stays A. Findings for one path are de-duplicated (D8 refusal semantics).
+
+- **Why no check is lost.** Every `b` site acts only on `_orphans` (GD9). `_orphans` is filled only where `-e` holds for the full path. A regular-file ancestor makes `-e` false, whatever type HOS declares at that ancestor. Every other site at that path is covered by the path's own type (R11-4). D8's "No entry above causes such a conflict" then holds for every manifest, because a `b` entry never contributes D.
+- **Unchanged.** C4's D2 step-2 text, the GD9 row, and T2 are unchanged. The three C3 cases from C4 keep their expected results.
+
+### R13-2 (codex CWE-367): hash and source one private copy of the helper. Amends R12-3 "Rule"
+
+- **Defect.** R12-3 hashes `<bundle>/lib/sandbox_paths.sh` by pathname and then sources the pathname again. A writer between the two steps can make the shell run bytes that were never hashed.
+- **Rule.** At AD-3 step 4(e), if `[[ -f "$_SBP" ]]` holds:
+  1. bash creates a private directory with `mktemp -d "${TMPDIR:-/tmp}/hos-sbp.XXXXXX"` and adds it to `CLEANUP_DIRS`;
+  2. it copies the helper there once, with `cp -- "$_SBP" "<dir>/sandbox_paths.sh"`;
+  3. it hashes that copy with `_sha256_file`;
+  4. if the digest equals `_SBP_SHA256`, it sources that copy.
+
+  `_SBP` is read once, by `cp`. It is never hashed or sourced. If `mktemp` or `cp` fails, the case is handled as a digest that cannot be computed: the helper is not loaded, and the R12-3 warning is printed.
+- **Why this closes the gap.** `mktemp -d` creates the directory with mode 0700, owned by the operator, under `$TMPDIR`. §2 lists `$TMPDIR` as trusted. No other principal can replace the copy between the hash and the `source`, so the bytes that are sourced are the bytes that were hashed. `cp` follows a final symbolic link at `_SBP`, as `-f` and `source` do today. That is safe, because the digest authenticates the copy's bytes, not their origin.
+- **Not chosen.** Hashing through an inherited fd and sourcing `/dev/fd/N`. On Linux that reopens the file by inode, but on macOS it shares the file offset, so the behaviour would differ by platform.
+- **Scope.** Only the helper changes. The `install_txn.py` check-time statement (S1a-1 D1) was not raised in this review and is not reopened.
+
+### R13-3 (codex CWE-61): `requires` parity by bytes, and no bash read of an unchecked pack. Amends the §8 S1a closure equality assertion (AD-4(d2))
+
+- **Defect.** D11's Python class is ASCII, but `_pack_requires` (`bootstrap/hos_install.sh:1131-1144`) runs `grep` and `sed` with `[[:space:]]` under the operator's locale. In a UTF-8 locale, GNU grep counts U+2003 as `[[:space:]]`, so bash can derive a dependency that the precheck did not. Bash then resolves that pack and reads its `pack.toml`, possibly through a consumer `packs/<p>` link that the precheck never saw. All of this happens before the equality assertion, which runs only after R3.
+- **Rule 1 (parity).** The `grep` and `sed` in `_pack_requires` run with `LC_ALL=C`. `[[:space:]]` is then exactly space, TAB, LF, VT, FF and CR, the class D11 states. Python splits lines on `\n` only and strips the same six bytes.
+- **Rule 2 (order).** In `_pack_closure_visit`, after `_resolve_pack_dir` succeeds and before `_pack_requires` runs, bash checks that the pack is in `_TXN_CLOSURE`. If it is not, the run exits 1 with the D11 mismatch message.
+  - **Effect.** Bash reads no `pack.toml`, at R2c or at R3, of a pack the precheck did not check, whatever parse difference remains.
+  - **Unchanged.** The final equality assertion stays. Today's cycle and unknown-pack messages come first, as today. `_resolve_pack_dir` tests `-d` only and reads no file content.
+- **Precheck output.** So that Rule 2 never fires where today's messages apply, the precheck's output on an incomplete closure lists every pack it resolved. An unknown pack is left out. A pack that requires an unknown pack is still listed.
+
+### R13-4 (codex CWE-15, R11-5): `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` stay inherited. Disputed; no rule change
+
+This is recorded as a **dispute** so that the overseer can weigh it. R11-5 stands.
+- **Who can set them.** Only the principal that started the installer can set them. §2 lists the operator as **trusted**. A1 makes the checkout's *content* untrusted, and content cannot set the operator's environment. R12-2 is about which repository's config git reads, and that config is all outside the target (Round 12 architect verification, R12-2). These two variables name operator config files, not repository config.
+- **Scrubbing would not remove the risk.** Each variable replaces a config file the operator already has. Without it, git reads `~/.gitconfig` and `/etc/gitconfig`, which can hold the same executable keys (`core.sshCommand`, `credential.helper`). So scrubbing would swap one operator file for another, and it would change commit identity and credentials for `--pr` (R11-5).
+- **The attacker gains nothing.** An attacker who can set the operator's environment already controls `PATH` (which `git`, `python3` and `gh` run), `HOME` (which `~/.gitconfig` is read), and more. Scrubbing two names does not reduce that power. The case is outside §2.
+- **How this differs from codex F6 (r10).** `GIT_CONFIG_PARAMETERS` is exported by git itself to the commands it runs, so it can carry a repository's `-c` context into the installer. git never sets `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM`.
+- **If the overseer does not accept this,** the point goes to the human. No further design round is open under ruling 3.
+
+### Startup-gap and affected sign-offs
+
+- **Startup gap.**
+  - **R13-1: yes.** It corrects Round 12's own C4 merging clause for R12-5, which was already a startup gap.
+  - **R13-3: yes.** The comparison order belonged in the initial D11 design.
+  - **R13-2: no.** It fixes the iteration-6 mechanism of R12-3, not earlier installer behaviour.
+  - The worker annotates the `startup-artifact-gap` record on #2635.
+- **Code sign-offs:** none orphaned. No S1a code exists.
+- **Design sign-offs.**
+  - The Round 12 architect approval of R12-5 is superseded only for C4's merging clause. The architect verifies R13-1.
+  - code-review and security re-check `TD-2635-S1a-2` D8, D11, C3, C7 and T5 as a delta, and the S1a-1 TD "Paired helper" and S1.
+  - pm-agent re-checks the new §5 behaviour bullet (S1a-2, ESC-3(a)).
+- **Not changed here:** CWE-862 stays deferred to #2655. The retention loop stays with #2674.
