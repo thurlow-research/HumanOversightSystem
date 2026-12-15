@@ -74,10 +74,10 @@ import subprocess
 import sys
 import threading
 import time
-from time import sleep as _sleep
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from time import sleep as _sleep  # by name: tests swap pr_readiness.time for a fake lacking sleep
 from typing import Optional, Union
 
 from scripts.automation.lib.gate_compliance import gates_required as _gates_required_flag
@@ -404,7 +404,8 @@ def _wait_exited_unreaped(pid: int, grace: float) -> None:
 
     The leader stays an unreaped zombie so its pid, which is also the process-group id, cannot be
     recycled before the final group SIGKILL (a reaped pgid could be reused by an unrelated group).
-    Without os.waitid/WNOWAIT (non-Linux) this falls back to a plain bounded wait.
+    Without os.waitid/WNOWAIT (non-Linux) this returns immediately; _terminate_group does the
+    plain bounded-wait fallback.
     """
     flags = getattr(os, "WNOWAIT", None)
     if not hasattr(os, "waitid") or flags is None:
@@ -511,6 +512,7 @@ def _check_inner_loop_tests(repo_root: Path) -> CheckResult:
             raise
     finally:
         if threading.current_thread() is threading.main_thread():
+            # previous is None when the old handler was installed from C and cannot be re-installed.
             signal.signal(signal.SIGTERM, previous if previous is not None else signal.SIG_DFL)
     if proc.returncode != 0:
         tail = _tail15(stdout, stderr)
