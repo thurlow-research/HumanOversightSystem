@@ -184,6 +184,9 @@ to technical-design:
 
 Out of scope: #2674 and every MEDIUM or LOW item. Docs only; no commit.
 
-Result: ADR-2635 Round 13 (R13-1 to R13-4, with R13-1's architect
-verification pending), TD-2635-S1a-2 iteration 8 (§10 map), and R13-2 in the
+Result: ADR-2635 Round 13 (R13-1 to R13-4), TD-2635-S1a-2 iteration 8 (§10 map), and R13-2 in the
 staged S1a-1 TD. No file added (S1a-1 10, S1a-2 7).
+
+Then the single architect pass (ruling 3) verified R13-1 with conditions C5 to C7
+("Round 13 architect verification"). Technical-design applied them verbatim as
+iteration 8b (D8 :75 `b`-only entry, :171 E beats A, C3 bootstrap/lib case).
