@@ -23,6 +23,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -678,6 +679,98 @@ def test_check_inner_loop_tests_fails_when_selfheal_left_uncommitted_diff(git_re
     assert check.passed is False
     assert "SCRIPTS-INDEX.md" in check.detail
     assert "uncommitted" in check.detail
+
+
+def _write_inner_loop_stub(repo, body):
+    scripts_dir = repo / "scripts" / "framework"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    (scripts_dir / "run_tests_inner_loop.sh").write_text(body)
+
+
+class _FakeProc:
+    pid = 1
+    returncode = 0
+
+    def __init__(self, seen):
+        self.seen = seen
+
+    def communicate(self, timeout=None):
+        self.seen.append(timeout)
+        return "", ""
+
+
+@pytest.mark.parametrize("env", [None, ""])
+def test_inner_loop_default_cap_when_unset_or_empty(tmp_path, monkeypatch, env):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    if env is None:
+        monkeypatch.delenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", raising=False)
+    else:
+        monkeypatch.setenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", env)
+    seen = []
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: _FakeProc(seen))
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert seen == [1800]
+
+
+def test_inner_loop_valid_override_honoured(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", "3600")
+    seen = []
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: _FakeProc(seen))
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert seen == [3600]
+
+
+@pytest.mark.parametrize(
+    "bad", ["abc", "-5", "59", "7201", " 900", "900\n", "1e3", "\x1b[31m" + "9" * 60]
+)
+def test_inner_loop_invalid_cap_fails_closed(tmp_path, monkeypatch, bad):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", bad)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "HOS_PR_READINESS_INNER_LOOP_TIMEOUT" in check.detail
+    assert "60" in check.detail and "7200" in check.detail
+    assert "\x1b" not in check.detail
+    assert "9" * 33 not in check.detail
+
+
+def test_inner_loop_timeout_reports_cap_and_kills_children(tmp_path, monkeypatch):
+    pidfile = tmp_path / "child.pid"
+    _write_inner_loop_stub(
+        tmp_path,
+        f"echo started\nsleep 300 &\necho $! > {pidfile}\nsleep 300\n",
+    )
+    monkeypatch.setattr(pr_readiness, "_INNER_LOOP_TIMEOUT_MIN", 1)
+    monkeypatch.setenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", "1")
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "timed out after" in check.detail
+    assert "cap 1s" in check.detail
+    assert "HOS_PR_READINESS_INNER_LOOP_TIMEOUT" in check.detail
+    assert "failed to execute" not in check.detail
+    child = int(pidfile.read_text().strip())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(child, signal.SIGKILL)
+        pytest.fail("background child survived the timeout")
+
+
+def test_inner_loop_oserror_at_launch(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+
+    def boom(*a, **k):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", boom)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "failed to start: PermissionError: denied" in check.detail
 
 
 # ---------------------------------------------------------------------------

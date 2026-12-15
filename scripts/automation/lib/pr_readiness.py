@@ -55,6 +55,10 @@ CLI: python -m scripts.automation.lib.pr_readiness --cid C --base-sha B \
     --head-sha H --step N --risk-tier TIER [--system-test-applicable] \
     [--manifest PATH] [--repo-root PATH] [--no-write-state]
 Exit 0 = PASS, 1 = FAIL, 2 = operational error (bad arguments/environment).
+
+Environment: HOS_PR_READINESS_INNER_LOOP_TIMEOUT (integer seconds, 60..7200,
+default 1800) caps the REQ-W-01 inner-loop test run (#2660). An unset or empty
+value uses the default; any other invalid value fails REQ-W-01 closed.
 """
 
 from __future__ import annotations
@@ -65,8 +69,10 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,6 +87,13 @@ from scripts.automation.lib.merge_authority import RiskTier
 # ---------------------------------------------------------------------------
 
 _INNER_LOOP_TEST_SCRIPT = "scripts/framework/run_tests_inner_loop.sh"
+# REQ-W-01 wall-clock cap (#2660): the suite outgrew the old hard-coded 900 s.
+_INNER_LOOP_TIMEOUT_ENV = "HOS_PR_READINESS_INNER_LOOP_TIMEOUT"
+_INNER_LOOP_TIMEOUT_DEFAULT = 1800
+_INNER_LOOP_TIMEOUT_MIN = 60
+_INNER_LOOP_TIMEOUT_MAX = 7200
+_INNER_LOOP_TERM_GRACE_SECONDS = 10
+_INNER_LOOP_DRAIN_SECONDS = 5
 # run_tests_inner_loop.sh self-heals these in place before pytest runs (#1414).
 # REQ-W-01 must confirm the self-heal result made it into a commit, not just
 # that pytest exited 0 — the freshness tests read the post-self-heal working
@@ -358,20 +371,87 @@ def _parse_required_signoffs(manifest_path: Path, step: Union[str, int]) -> list
 # ---------------------------------------------------------------------------
 
 
+def _inner_loop_timeout() -> Union[int, str]:
+    """The REQ-W-01 cap in seconds, or an error message when the env value is invalid."""
+    raw = os.environ.get(_INNER_LOOP_TIMEOUT_ENV)
+    if raw is None or raw == "":
+        return _INNER_LOOP_TIMEOUT_DEFAULT
+    if re.fullmatch(r"[0-9]+", raw):
+        value = int(raw)
+        if _INNER_LOOP_TIMEOUT_MIN <= value <= _INNER_LOOP_TIMEOUT_MAX:
+            return value
+    shown = "".join(c for c in raw[:32] if c.isprintable())
+    return (
+        f"{_INNER_LOOP_TIMEOUT_ENV} must be an integer number of seconds between "
+        f"{_INNER_LOOP_TIMEOUT_MIN} and {_INNER_LOOP_TIMEOUT_MAX} (got {shown!r})"
+    )
+
+
+def _kill_group(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _as_text(value: Union[str, bytes, None]) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value or ""
+
+
+def _tail15(*streams: Optional[str]) -> str:
+    return "\n".join("".join(s or "" for s in streams).splitlines()[-15:])
+
+
 def _check_inner_loop_tests(repo_root: Path) -> CheckResult:
     script = repo_root / _INNER_LOOP_TEST_SCRIPT
     if not script.exists():
         return CheckResult("REQ-W-01", False, f"missing {_INNER_LOOP_TEST_SCRIPT}")
-    result = _run(["bash", str(script)], cwd=repo_root, timeout=900)
-    if result is None:
-        return CheckResult(
-            "REQ-W-01", False, "inner-loop test run failed to execute (timeout/OS error)"
+    cap = _inner_loop_timeout()
+    if isinstance(cap, str):
+        return CheckResult("REQ-W-01", False, cap)
+    started = time.monotonic()
+    try:
+        proc = subprocess.Popen(
+            ["bash", str(script)],
+            cwd=repo_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
         )
-    if result.returncode != 0:
-        tail = "\n".join((result.stdout + result.stderr).splitlines()[-15:])
+    except OSError as exc:
         return CheckResult(
-            "REQ-W-01", False, f"inner-loop tests exited {result.returncode}\n{tail}"
+            "REQ-W-01", False, f"inner-loop test run failed to start: {type(exc).__name__}: {exc}"
         )
+    try:
+        stdout, stderr = proc.communicate(timeout=cap)
+    except subprocess.TimeoutExpired as exc:
+        elapsed = int(time.monotonic() - started)
+        _kill_group(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=_INNER_LOOP_TERM_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        _kill_group(proc.pid, signal.SIGKILL)
+        out, err = _as_text(exc.stdout), _as_text(exc.stderr)
+        try:
+            # A repeat communicate() returns the full buffered output, not just the remainder.
+            out, err = proc.communicate(timeout=_INNER_LOOP_DRAIN_SECONDS)
+        except subprocess.TimeoutExpired:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+        return CheckResult(
+            "REQ-W-01",
+            False,
+            f"inner-loop tests timed out after {elapsed}s (cap {cap}s; raise "
+            f"{_INNER_LOOP_TIMEOUT_ENV} if the suite has outgrown it)\n{_tail15(out, err)}",
+        )
+    if proc.returncode != 0:
+        tail = _tail15(stdout, stderr)
+        return CheckResult("REQ-W-01", False, f"inner-loop tests exited {proc.returncode}\n{tail}")
     stale = _uncommitted_self_heal_artifacts(repo_root)
     if stale:
         return CheckResult(
@@ -999,7 +1079,12 @@ def assess_pr_readiness(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Worker pre-PR deterministic self-assessment gate (#317)."
+        description="Worker pre-PR deterministic self-assessment gate (#317).",
+        epilog=(
+            f"Environment: {_INNER_LOOP_TIMEOUT_ENV} = REQ-W-01 inner-loop test cap in seconds "
+            f"({_INNER_LOOP_TIMEOUT_MIN}..{_INNER_LOOP_TIMEOUT_MAX}, "
+            f"default {_INNER_LOOP_TIMEOUT_DEFAULT})."
+        ),
     )
     parser.add_argument("--cid", required=True)
     parser.add_argument("--base-sha", required=True)
