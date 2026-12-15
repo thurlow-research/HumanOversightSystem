@@ -992,6 +992,110 @@ def test_wait_exited_unreaped_does_not_reap_the_leader():
         proc.wait()
 
 
+def test_inner_loop_valid_utf8_output_is_decoded_not_mangled(tmp_path, monkeypatch):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(tmp_path, "printf 'caf\\303\\251\\n'\nexit 1\n")
+    check = _check_inner_loop_tests(tmp_path)
+    assert "caf\u00e9" in check.detail
+
+
+def test_wait_exited_unreaped_returns_after_grace_when_child_keeps_running():
+    proc = subprocess.Popen(["sleep", "4"], start_new_session=True)
+    try:
+        start = time.monotonic()
+        pr_readiness._wait_exited_unreaped(proc.pid, 0.5)
+        elapsed = time.monotonic() - start
+        assert 0.3 <= elapsed < 3
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_wait_exited_unreaped_returns_at_once_for_an_already_reaped_child():
+    proc = subprocess.Popen(["true"], start_new_session=True)
+    proc.wait()
+    start = time.monotonic()
+    pr_readiness._wait_exited_unreaped(proc.pid, 5)
+    assert time.monotonic() - start < 1
+
+
+def test_wait_exited_unreaped_without_wnowait_returns_immediately(monkeypatch):
+    monkeypatch.delattr(pr_readiness.os, "WNOWAIT")
+    proc = subprocess.Popen(["sleep", "4"], start_new_session=True)
+    try:
+        start = time.monotonic()
+        pr_readiness._wait_exited_unreaped(proc.pid, 5)
+        assert time.monotonic() - start < 1
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_terminate_group_passes_term_grace_to_unreaped_wait(monkeypatch):
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: None)
+    seen = []
+    monkeypatch.setattr(pr_readiness, "_wait_exited_unreaped", lambda pid, g: seen.append((pid, g)))
+    proc = _TimeoutProc(drain=("", ""))
+    pr_readiness._terminate_group(proc)
+    assert seen == [(4242, 10)]
+    assert proc.wait_timeouts == [5]
+
+
+def test_terminate_group_falls_back_to_plain_wait_without_wnowait(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(
+        pr_readiness,
+        "_wait_exited_unreaped",
+        lambda pid, g: pytest.fail("waitid path used without WNOWAIT"),
+    )
+    monkeypatch.delattr(pr_readiness.os, "WNOWAIT")
+    proc = _TimeoutProc(drain=("", ""))
+    pr_readiness._terminate_group(proc)
+    assert proc.wait_timeouts == [10, 5]
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+
+
+def test_sigterm_handler_restored_to_default_when_previous_unknown(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    calls = []
+
+    def fake_signal(sig, handler):
+        calls.append((sig, handler))
+        return None
+
+    monkeypatch.setattr(pr_readiness.signal, "signal", fake_signal)
+    proc = _HandlerProbeProc()
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: proc)
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert calls == [
+        (signal.SIGTERM, pr_readiness._raise_on_sigterm),
+        (signal.SIGTERM, signal.SIG_DFL),
+    ]
+
+
+def test_interrupt_closes_pipes_only_after_group_teardown(tmp_path, monkeypatch):
+    class _InterruptedProc(_TimeoutProc):
+        def communicate(self, timeout=None):
+            raise KeyboardInterrupt
+
+    events = []
+
+    class _OrderedPipe(_Pipe):
+        def close(self):
+            events.append("close")
+            super().close()
+
+    proc = _InterruptedProc(drain=("", ""))
+    proc.stdout, proc.stderr = _OrderedPipe(), _OrderedPipe()
+    _timeout_harness(tmp_path, monkeypatch, proc)
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: events.append("kill"))
+    with pytest.raises(KeyboardInterrupt):
+        _check_inner_loop_tests(tmp_path)
+    assert events == ["kill", "kill", "close", "close"]
+
+
 def test_interrupt_closes_pipes_after_teardown(tmp_path, monkeypatch):
     class _InterruptedProc(_TimeoutProc):
         def communicate(self, timeout=None):
