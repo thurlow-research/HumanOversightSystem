@@ -773,6 +773,163 @@ def test_inner_loop_oserror_at_launch(tmp_path, monkeypatch):
     assert "failed to start: PermissionError: denied" in check.detail
 
 
+_CAP_ENV = "HOS_PR_READINESS_INNER_LOOP_TIMEOUT"
+
+
+@pytest.mark.parametrize("edge", [60, 7200])
+def test_inner_loop_cap_bounds_are_inclusive(tmp_path, monkeypatch, edge):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv(_CAP_ENV, str(edge))
+    seen = []
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: _FakeProc(seen))
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert seen == [edge]
+
+
+def test_inner_loop_invalid_cap_echo_is_truncated_to_32_printable_chars(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv(_CAP_ENV, "\x1b" + "x" * 60)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "x" * 31 in check.detail
+    assert "x" * 32 not in check.detail
+    assert "x1b" not in check.detail
+
+
+def test_inner_loop_nonzero_exit_reports_code_and_last_15_lines_of_both_streams(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(
+        tmp_path,
+        "for i in $(seq 1 10); do echo o$i; echo e$i >&2; done\nexit 3\n",
+    )
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "exited 3\n" in check.detail
+    # stdout is followed by stderr; last 15 lines of the concatenation are o6..o10, e1..e10.
+    assert "o6" in check.detail and "o5\n" not in check.detail
+    assert "e1\n" in check.detail and "e10" in check.detail
+
+
+def test_inner_loop_signal_death_is_a_failure(tmp_path, monkeypatch):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(tmp_path, "kill -KILL $$\n")
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "exited -9" in check.detail
+
+
+def test_inner_loop_timeout_tail_has_both_streams_last_15_lines(tmp_path, monkeypatch):
+    monkeypatch.setattr(pr_readiness, "_INNER_LOOP_TIMEOUT_MIN", 1)
+    monkeypatch.setenv(_CAP_ENV, "1")
+    _write_inner_loop_stub(
+        tmp_path,
+        "for i in $(seq 1 10); do echo o$i; echo e$i >&2; done\nexec sleep 300\n",
+    )
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "timed out after 1s (cap 1s" in check.detail
+    assert "o6" in check.detail and "o5\n" not in check.detail
+    assert "e1\n" in check.detail and "e10" in check.detail
+
+
+class _TimeoutProc:
+    """Popen stand-in whose first communicate() times out."""
+
+    pid = 4242
+    returncode = None
+
+    def __init__(self, drain, partial_out=b"", partial_err=b""):
+        self.drain = drain
+        self.partial = (partial_out, partial_err)
+        self.calls = []
+        self.wait_timeouts = []
+        self.stdout = _Pipe()
+        self.stderr = _Pipe()
+
+    def communicate(self, timeout=None):
+        self.calls.append(timeout)
+        if len(self.calls) == 1:
+            raise subprocess.TimeoutExpired(
+                "cmd", timeout, output=self.partial[0], stderr=self.partial[1]
+            )
+        if isinstance(self.drain, BaseException):
+            raise self.drain
+        return self.drain
+
+    def wait(self, timeout=None):
+        self.wait_timeouts.append(timeout)
+        raise subprocess.TimeoutExpired("cmd", timeout)
+
+
+class _Pipe:
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def _timeout_harness(tmp_path, monkeypatch, proc, clock=(100, 105)):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv(_CAP_ENV, "120")
+    ticks = iter(clock)
+    monkeypatch.setattr(
+        pr_readiness, "time", type("T", (), {"monotonic": staticmethod(lambda: next(ticks))})
+    )
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", lambda *a, **k: proc)
+    return sent
+
+
+def test_inner_loop_timeout_escalates_sigterm_then_sigkill_and_reports_elapsed_and_cap(
+    tmp_path, monkeypatch
+):
+    proc = _TimeoutProc(drain=("OUT\n", "ERR\n"))
+    sent = _timeout_harness(tmp_path, monkeypatch, proc)
+    check = _check_inner_loop_tests(tmp_path)
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert proc.wait_timeouts == [10]
+    assert proc.calls == [120, 5]
+    assert check.passed is False
+    assert "timed out after 5s (cap 120s;" in check.detail
+    assert check.detail.endswith("OUT\nERR")
+
+
+def test_inner_loop_timeout_falls_back_to_partial_bytes_and_closes_pipes(tmp_path, monkeypatch):
+    proc = _TimeoutProc(
+        drain=subprocess.TimeoutExpired("cmd", 5),
+        partial_out=b"partial\xff",
+        partial_err=None,
+    )
+    _timeout_harness(tmp_path, monkeypatch, proc)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.detail.endswith("partial�")
+    assert "b'" not in check.detail
+    assert proc.stdout.closed and proc.stderr.closed
+
+
+def test_kill_group_signals_the_process_group_and_swallows_gone_or_denied(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pr_readiness.os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    pr_readiness._kill_group(7, signal.SIGTERM)
+    assert sent == [(7, signal.SIGTERM)]
+    for exc in (ProcessLookupError, PermissionError):
+
+        def raiser(pid, sig, exc=exc):
+            raise exc()
+
+        monkeypatch.setattr(pr_readiness.os, "killpg", raiser)
+        pr_readiness._kill_group(7, signal.SIGKILL)
+
+
+def test_tail15_keeps_last_15_lines_and_tolerates_none():
+    text = "".join(f"l{i}\n" for i in range(1, 21))
+    assert pr_readiness._tail15(text, None, "") == "\n".join(f"l{i}" for i in range(6, 21))
+    assert pr_readiness._tail15(None) == ""
+
+
 # ---------------------------------------------------------------------------
 # End-to-end wiring
 # ---------------------------------------------------------------------------
