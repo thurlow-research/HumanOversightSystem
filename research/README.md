@@ -9,6 +9,7 @@ This directory contains curated research artifacts from the Human Oversight Syst
 ```
 research/
 ├── README.md          ← you are here
+├── CANDIDATE-FINDINGS.md ← register of claims awaiting data (graduate to findings/)
 ├── sessions/          ← per-session logs (one file per working session)
 │   └── YYYY-MM-DD-short-title.md
 └── findings/          ← durable learnings extracted from sessions
@@ -43,6 +44,12 @@ Durable learnings extracted from one or more sessions and written in a form suit
 **When to add a finding:** When a session reveals something non-obvious about AI-assisted development governance that would stand as a research contribution on its own — not just "we fixed a bug" but "this class of bug is structurally invisible to existing review approaches."
 
 **Naming:** `finding-slug.md` — descriptive, no date (findings are durable, not time-stamped)
+
+---
+
+## `CANDIDATE-FINDINGS.md`
+
+A register of claims we believe but cannot yet support with data, each with what would settle it and when to look again. When the data arrives, the claim becomes a file in `findings/` and its row is deleted; if the data contradicts it, the row records that in one line.
 
 ---
 

@@ -1,0 +1,53 @@
+# Finding: A Deterministic Verifier Makes a Cheapest-First Model Cascade Safe
+
+**Role:** oversight-mechanism. When code decides whether a model's output is acceptable, the cheap models can go first and the expensive model only gets the work they failed. The safety comes from the check, not from trusting the cheap model, so a cascade of this kind cannot lower quality below the verifier's own standard. In the mutant-killing trial, a local → cloud → Sonnet cascade matched Sonnet's coverage with about one seventh of the Claude calls.
+
+**Evidence strength:** one trial, one repository, 30 mutants, one round. The cascade was **simulated** from recorded attempts, not run live. It counts calls, not tokens.
+
+**First observed:** 2026-12-16, mutant-killing trial round 2 (human-proxy research for #2670). Follow-ups filed from it: seriatim#324 and seriatim#325.
+
+---
+
+## The trial
+
+- **Task:** write a pytest test that kills one surviving mutant of Seriatim's node package. 30 behavioural survivors, 8 models, one call at a time, up to 3 attempts per mutant with the previous error fed back.
+- **Verdict, by code only:** a test kills a mutant only if it passes 3 times on the original code, fails on the mutant, and a deterministic brittleness screen is clean. No model judges anything.
+- **Cascade simulation:** for each mutant, take the first tier whose recorded attempts produced a kill; count the Claude (Haiku and Sonnet) calls spent on the way.
+
+## Results
+
+| Cascade | Kills | Claude calls | Claude calls per kill |
+|---|---|---|---|
+| Sonnet alone | 27 | 44 | 1.63 |
+| Haiku alone | 19 | 62 | 3.26 |
+| gpt-oss:20b → Sonnet | 27 | 26 | 0.96 |
+| gpt-oss:20b → Haiku → Sonnet | 27 | 54 | 2.00 |
+| qwen4 → Haiku → Sonnet | 27 | 63 | 2.33 |
+| **gpt-oss:20b → Hydrogen → Sonnet** | **28** | **6** | **0.21** |
+| gpt-oss:20b → Hydrogen → Haiku → Sonnet | 28 | 12 | 0.43 |
+
+1. **The cheapest-first cascade lost nothing.** It killed 28, one more than Sonnet alone, with 6 Claude calls against 44. Two of the 30 mutants were later proved equivalent (see `raw-mutation-survivor-counts-overstate-test-gaps.md`), so 28 is every killable mutant.
+2. **A tier that adds no kills only adds cost.** Inserting Haiku before Sonnet added Claude calls and no kills in every cascade measured.
+3. **Why it is safe.** A weak tier's bad output is rejected by the verifier and escalated; it is never accepted on the model's word. The worst a cheap tier can do is waste its own call. Lowering the tier of a *judgment* step has no such floor, which is why the same pattern does not apply to review verdicts (`local-models-fail-toward-approval.md`).
+
+## Limits
+
+- One repository, one module family, 30 mutants, one round. Differences of one or two kills are noise.
+- Simulated from recorded attempts; the live cascade waits on Seriatim's coding harness (#2670 comment, 2026-12-16).
+- Calls, not tokens. Local and Hydrogen costs are ignored. R0 on #2670 has to confirm the saving in tokens.
+- Sonnet and Haiku had no repository access (their scores are floors). Hydrogen's file confinement was by instruction only (its score is an upper bound).
+- The verifier is only as good as its acceptance check, and the hand check showed the screen misses some weak tests (`the-acceptance-check-needs-a-brittleness-screen.md`). The cascade inherits that gap; it does not add one.
+
+## Implications for HOS
+
+1. **Route by verifiability, not by importance alone.** Where a deterministic verifier exists (tests, gates, a parser), try the cheapest tier first and escalate only on a verified failure, passing the last attempt and its error up. Ruled for v0.7.2 as the default cascade local → Hydrogen → Sonnet (#2670 R5); model-per-task routing is #2678.
+2. **No cascade without a verifier.** Verdicts and findings stay on the strong tier; a cheap tier never produces one.
+3. **Measure each tier's marginal kills.** A tier earns its place only if it adds results the next tier would not get more cheaply.
+
+## Related findings
+
+- `llms-belong-inside-deterministic-orchestration.md`: the general principle; this is its cost case
+- `local-models-fail-toward-approval.md`: proposer, never judge
+- `cost-gating-autonomous-oversight-loops.md`: gate the expensive call behind a cheap deterministic one
+- `the-acceptance-check-needs-a-brittleness-screen.md`: the limit of the verifier this relies on
+- `model-size-is-not-test-writing-capability.md`: the per-model results behind the tiers

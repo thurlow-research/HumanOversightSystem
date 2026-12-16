@@ -4,6 +4,8 @@ The files in this directory are the **experiences** — concrete, dated, issue-n
 
 The synthesis *over* these — the high-level observations each evidences — lives in `../OBSERVATIONS.md`. This README maps the two together, then lists every finding with a one-line description.
 
+Claims we believe but cannot yet support with data live in `../CANDIDATE-FINDINGS.md` until data arrives; a candidate that graduates gets a file here.
+
 > **Status:** the observation layer is a FIRST DRAFT for Scott to refine for `../../VibeOversightDissertation`.
 
 ---
@@ -112,7 +114,7 @@ These are experiences referenced by the observations that do **not** yet have a 
 | `a-blocked-gate-redirects-autonomous-work-instead-of-stopping-it.md` | oversight-mechanism | An environment-scoped gate red on every code PR did not stop the worker; it substituted design work (12 of 13 merged PRs were documents, ~45 code branches parked) and raised human escalation load while merged code was zero. |
 | `a-clean-first-pass-is-the-cheapest-answer.md` | oversight-mechanism | On Seriatim #119, codex answered "no blockers" to an open question, then confirmed all three of agy's defects when a second run was given those claims and their evidence pointers. Single incident; the change of question and the new information are confounded. Hypothesis: a clean verdict can be the cheapest answer, and specific, source-tied questions draw deeper checking. Response: a confirm-or-refute round (#1471, in human-proxy pre-reviews; pipeline design proposed), clean verdicts carry a coverage map (#2481, proposed), artifacts trace to their source with claims read after an independent pass (#2482, proposed). External evidence: traceability completeness is associated with fewer defects (Rempel & Mäder); unaided self-correction is unreliable on reasoning (Huang et al.); author framing anchors LLM reviewers (Mitropoulos et al.); verifying claims in a separate call recovered detection under false tool assurances (Liu & Gao). |
 | `a-confidently-wrong-error-message-costs-more-than-no-message.md` | diagnostic-surface | A Confidently Wrong Error Message Costs More Than No Message |
-| `a-decision-records-intent-not-enforcement.md` | oversight-mechanism | A Decision Records Intent, Not Enforcement |
+| `a-deterministic-verifier-makes-a-cheapest-first-cascade-safe.md` | oversight-mechanism | When code accepts or rejects a model's output, the cheapest model can go first. Mutant-killing trial round 2 (simulated): gpt-oss:20b → Hydrogen → Sonnet killed 28 with 6 Claude calls; Sonnet alone 27 with 44. A Haiku tier added calls and no kills. Calls, not tokens; one repo, 30 mutants (#2670, #2678). || `a-decision-records-intent-not-enforcement.md` | oversight-mechanism | A Decision Records Intent, Not Enforcement |
 | `a-gate-must-not-confuse-unreadable-with-unsafe.md` | oversight-mechanism | A gate has four outcomes (approve/request-changes/unparseable/error); collapsing "unparseable" into "fail-closed" discards real independent judgment (a Postgres NULL-sort bug). |
 | `a-guard-that-doesnt-halt-is-not-a-guard.md` | framework-installer | A guard that records an error but doesn't halt is not a guard — it's a comment |
 | `a-proxys-draft-of-the-humans-ruling-is-mistaken-for-the-humans-act.md` | oversight-mechanism | A relay comment quoting the human's paste-ready ruling made the human believe they had posted it; relays must carry no ruling text, and "done" must be verified against the human's own-account comment. (Single incident.) |
@@ -177,6 +179,7 @@ These are experiences referenced by the observations that do **not** yet have a 
 | `llms-belong-inside-deterministic-orchestration.md` | oversight-mechanism | Naming a technique in a prompt is not applying it: LLM output "looks correct but fails mathematically". Orchestrate the LLM inside deterministic structure (navigation, combinatorics, write-path checks). External: Trong et al., IEEE Access 2026. |
 | `local-models-fail-toward-approval.md` | signal | On a 12-model ground-truth review benchmark, every local model's errors were misses toward "safe" (6–9 dangerous calls in 24, 0 false alarms); commercial defaults made 0. Size bought nothing; one model never finished (DNF is a result). As test proposers with a real capture and a harness, the two best local models caught the bug every time. Role ruled: proposer, never judge. Update 2026-12-06: under failure framing, `qwen3-coder:30b` reversed direction: 0 of 7 claims on a real PR held, all false or fabricated, and it missed both real highs. |
 | `maintenance-class-changes-carry-higher-agentic-risk-than-generation.md` | oversight-mechanism | Maintenance-Class Changes Carry Higher Agentic Risk Than Generation |
+| `model-size-is-not-test-writing-capability.md` | signal | In the mutant-killing trial, kills of 30: Sonnet 27, Hydrogen 25, Haiku 19, gpt-oss:20b 14, gpt-oss:120b 13, qwen4 12, qwen3.8 5, qwen3-coder 3. The 120b did no better than the 20b; the usual local failure was a test that fails on the original code. Choose models per task by measured results (#2670, #2678). |
 | `more-context-makes-llm-review-worse-not-better.md` | oversight-mechanism | More context makes LLM code review worse, not better — the large-context assumption is empirically disconfirmed |
 | `more-rules-more-skipped-rules.md` | oversight-mechanism | Each gap was patched with another prose rule until ~160–170 KB (~40k tokens) of instructions loaded per cycle; two consecutive PRs then skipped the required review chain, and the overseer approved despite the disclosure. Response: move checks into code and delete the prose (#1643), give stopgap rules an expiry (#2339, #1973), cap instruction size (#2340), and do deterministic orchestration next (v0.7.2). |
 | `nondeterministic-review-gate-converges-on-zero-new.md` | oversight-mechanism | An LLM reviewer converges on "zero-NEW" (all dispositioned), never "zero findings"; that is its definition of "pass." |
@@ -188,6 +191,7 @@ These are experiences referenced by the observations that do **not** yet have a 
 | `post-pr-behavior-gap-in-agent-specs.md` | oversight-mechanism | Agent Specs That Gate Before an Action Often Leave Post-Action Behavior Undefined — the Agent Fills the Gap with the Most Salient Available Action |
 | `prompt-resident-governance-is-unattributable.md` | oversight-mechanism | Governance That Lives in Prompt Text Produces Unattributable Decisions |
 | `ratchet-principle.md` | oversight-mechanism | Automation may only tighten oversight; reducing it always requires an explicit human decision — the core safety invariant. |
+| `raw-mutation-survivor-counts-overstate-test-gaps.md` | signal-generation | About 80% of 323 mutmut survivors on Seriatim's node package were message wording, equivalent or Windows-only (roughly 5× overstatement), and both never-killed mutants in the trial set proved equivalent (denominator 28, not 30). Filter deterministically before any model sees the list (#2670 R7). |
 | `real-data-not-reviewer-diversity-caught-the-bug.md` | oversight-mechanism | Every lane, cross-vendor included, approved a gate bug that only real data reveals. In a 12-model benchmark (v2), the Claude models, codex and Gemini's default made 0 dangerous calls given the real capture; local models made 6–9 in 24. Generated tests: spec-only caught it in 1 of 30 runs, and with the capture in every commercial run. The answer key, and two of the author's own fix designs, were wrong; the strong reviewers caught it. Qualifies cross-vendor decorrelation: necessary, not sufficient. |
 | `refactor-to-reusable-is-a-quality-audit.md` | oversight-mechanism | Refactoring an artifact into a reusable/layered form audits the original — it surfaces hidden coupling and hidden gaps. |
 | `release-gate-catches-its-own-missing-oversight.md` | oversight-mechanism | Ship a pinned, re-validated tag, not trunk-HEAD; the release gate re-found the anti-gaming controls stranded off main. |
@@ -207,6 +211,7 @@ These are experiences referenced by the observations that do **not** yet have a 
 | `summaries-are-the-oversight-surface.md` | oversight-mechanism | When the human approves from summaries rather than code, the summary is the oversight surface, and nothing reviews it. Proposed critique stage (#2567): fidelity checked by code, a local-model naive-reader comprehension test judged by code, a cross-vendor critique, and a frontier adversarial final pass. Design proposal; a local-model benchmark is in progress. |
 | `system-tests-run-on-the-real-host-by-code-not-by-agents.md` | oversight-mechanism | CI-runnable tiers are blind to environment-dependent behaviour; a check with no category is optional by construction. System tests form their own category: they run on the real host, are executed by code at fixed pipeline points, and are re-executed independently. The LLM interprets results and never decides whether a test ran. |
 | `the-1point7x-defect-rate-claim-has-a-precise-empirical-source.md` | research provenance / citation hygiene | The 1.7× agentic defect rate claim has a precise empirical source — cite it correctly or the premise weakens |
+| `the-acceptance-check-needs-a-brittleness-screen.md` | oversight-mechanism | A kill alone is not proof of a good test. A hand check of 10 screened kills: 6 sound, 2 weak, 1 contrived, 1 invalid (a tuple passed to a `str`-typed function; a type check would catch it). The deterministic screen misses inputs outside the type contract, self-recomputing oracles, private-state asserts and constant patches, so kill counts are upper bounds (#2670). |
 | `the-distrust-check-exempted-its-most-important-target.md` | oversight-mechanism | An anti-gaming re-derivation check carved out code-review — its most important target; coverage must be scoped by threat model. |
 | `the-gate-must-time-out-its-own-dependencies.md` | oversight-mechanism | Every external call an oversight gate makes must be hard-bounded; a hung dependency is a dead gate (invisible denial of oversight). |
 | `the-ratchet-counts-human-attention-as-free.md` | oversight-mechanism | The ratchet classifies "escalate to the human" as tightening, so safety-first agents freely added human steps; on PR #2211 the human took 10 acts, 1 of them a decision. Oversight invariants need a human-load cost term. |
@@ -227,10 +232,11 @@ Rows added on 2026-10-20 use the finding's own title as the description. 10 find
 
 ## Not yet mapped to an observation
 
-69 of 111 findings are not cited under any observation above or under the lens. Most postdate the observation draft. Mapping them is Scott's synthesis call; listed here so the gap is visible.
+73 of 115 findings are not cited under any observation above or under the lens. Most postdate the observation draft. Mapping them is Scott's synthesis call; listed here so the gap is visible.
 
 - `a-confidently-wrong-error-message-costs-more-than-no-message.md`
 - `a-decision-records-intent-not-enforcement.md`
+- `a-deterministic-verifier-makes-a-cheapest-first-cascade-safe.md`
 - `a-guard-that-doesnt-halt-is-not-a-guard.md`
 - `a-quality-target-no-code-executes-decays-silently.md`
 - `a-suspension-conditioned-on-external-state-never-lifts.md`
@@ -276,10 +282,12 @@ Rows added on 2026-10-20 use the finding's own title as the description. 10 find
 - `llms-belong-inside-deterministic-orchestration.md` (candidate: O3, since the cheap independent check gets skipped unless forced, or O4)
 - `local-models-fail-toward-approval.md`
 - `maintenance-class-changes-carry-higher-agentic-risk-than-generation.md`
+- `model-size-is-not-test-writing-capability.md`
 - `more-context-makes-llm-review-worse-not-better.md`
 - `more-rules-more-skipped-rules.md`
 - `post-pr-behavior-gap-in-agent-specs.md`
 - `prompt-resident-governance-is-unattributable.md`
+- `raw-mutation-survivor-counts-overstate-test-gaps.md`
 - `real-data-not-reviewer-diversity-caught-the-bug.md` (candidate: O2, since the pipeline had no layer that put real environment data in front of a reviewer; it also qualifies O1/O8's reliance on decorrelation)
 - `reviewer-output-contract.md`
 - `richer-ai-explanations-may-increase-overreliance-not-reduce-it.md`
@@ -291,6 +299,7 @@ Rows added on 2026-10-20 use the finding's own title as the description. 10 find
 - `summaries-are-the-oversight-surface.md`
 - `system-tests-run-on-the-real-host-by-code-not-by-agents.md` (candidate: O3, since a check with no test category is skipped unless forced, and the category is how it gets forced)
 - `the-1point7x-defect-rate-claim-has-a-precise-empirical-source.md`
+- `the-acceptance-check-needs-a-brittleness-screen.md`
 - `the-ratchet-counts-human-attention-as-free.md` (candidate: a qualification of O7, since the ratchet needs a human-load cost term)
 - `the-recorder-must-not-be-in-the-recorded-set.md`
 - `three-tier-review-cost-model.md`
