@@ -1,0 +1,1 @@
+{"conditional_items":11,"conditional_threads_opened":11,"event":"conditional_proceed","head_sha":"bcbd06b91ed1a646923239f66cfaaddfa0e19e26","pr":2679,"review_requested":"refused: no_qualifying_trigger (HIGH within ceiling, no protected path)","role":"worker","step":"2653-S2a1-design"}
