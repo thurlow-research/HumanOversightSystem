@@ -182,6 +182,35 @@ The S1 TD record is `docs/v0.7.0/TD-2542-S1-osr-not-installed.md`, not `TD-2542-
     - **Not fixed here.** R1 (CWE-829) is appended to #2636. R2 to R5 (CWE-345, CWE-862, CWE-841, CWE-754) are filed as #2637 (v0.7.0, priority:high). R3 is a different gap from round 8's F1: F1 added the acceptance gate, and R3 is about which slices must re-check it. So it is filed, not deduplicated. Edited: §11.8 (intro and item 9) only. No other decision changes.
     - **Product boundary.** None. Only sequencing changes: every shipping slice now waits on #2637.
     - **Startup gap and sign-offs.** Nothing has been built against §11. Only the item-9 text needs a one-shot code-review check. The other approvals stand.
+- **2026-12-15 (#2653, S2a TD round 1, architect): two human rulings recorded, and the seven inconsistencies that TD-2542-S2a §18 reports are resolved.** No §11 decision is reversed. Where this bullet conflicts with earlier §11 text, this bullet governs, and only on the point it names.
+  - **Recorded, not decided here.**
+    - (i) ScottThurlow accepted ESC-1 = A and the D5.3 residual, including the round-11 C2 addendum, from his own account on #2593 (2026-12-11T20:18:32Z). #2593 was closed by hand on 2026-12-13 with a link to that acceptance. The pending-acceptance wording in the Status line and in §11.5 "Status" is superseded. Each S2b and S2c PR still links the acceptance, and §11.8 item 7 and #2637 R3 still apply to them.
+    - (ii) Ruling A on #2653 (ScottThurlow, 2026-12-13T08:57:59Z): S2a has no `blocked_by` edge to #2636 or #2637. Their S2a-bound items are **S2a PR acceptance gates** (TD-2542-S2a §13), and the overseer and the human check them on the PR. The R4/C3 "fix on `main`" evidence applies to kind-(a) prerequisites, meaning fixes to pre-existing code that must land first (S2b's #2635), and to #2637's own gates for S2b and S2c. It does not apply to design obligations that a slice's own TD and tests discharge. The edge text in the §11.6 S2a row, in "Landing" and in §11.8 items 8 and 9 is superseded **for S2a only**. The S2b and S2c edges are unchanged.
+  - **§11.1 seed source.** The seeds are the fixture cases in `d7249ccff` §4 **and** §5.
+  - **D3.6 seed `$REPO_ROOT/.claudetmp/$ID/x`.** This is no node only when every expansion in the suffix is segment-safe (#2637 C4, TD-2542-S2a §8.2.7). Otherwise it is drift. This moves the seed toward drift under §11.1.
+  - **D4.7 paired controls.**
+    - "The defence for that case" means the minimal set of defences each of which stops the plant on its own. The mutant disables that whole set.
+    - Every defence also has at least one case in which it is the only defence disabled.
+    - The plant is identical in the intact leg and the mutant leg.
+  - **D4.8 exemption 2 (#2637 L-1).**
+    - New text: the one launch function in the check directory starts the pinned interpreter on the scratch copy of the runner, with `-I -B`, a fresh `pycache_prefix` and the D4.7 allowlisted environment. It may instead start a venv built from the pinned interpreter inside the scratch directory.
+    - The production runner gains no argument, mode or variable that runs another script or disables a defence.
+    - Exemption 1 is unchanged. There are still exactly three exemptions, and each is pinned by location.
+  - **§11.6 "fixtures only".** This means no extraction, closure or completeness run over the real declared ship set. The D4.8 self-import test still runs over the real check directory and runner, and the D4.9 matcher still runs over the real `protected_surfaces.txt`. Both are required.
+  - **§11.8 item 8 N1 boundary (TD-ESC-1): option 2, as R1 constrains it.**
+    - The protected installer and its protected dependencies run from the anchor.
+    - Unprotected files the installer executes are sha256-pinned in the protected check directory.
+    - Python runs through an `-I` shim.
+    - A static execution closure refuses any executed file that is unpinned, unprotected or unresolved.
+    - This adds no `protected_surfaces.txt` entry beyond `tests/framework/install_refs/**`, so it stays within ESC-1 = A.
+    - **Cost.** A change to a pinned dependency needs a human-approved pin bump before the authoritative tier passes. Measured: 0 changes to `regions.py` or `brownfield.py` in about 350 `main` merges since 2026-09-15. The S2c PR body reports this burden.
+    - **Network.** Item 2's "no network access" has no fallback: S2c's authoritative tier fails closed when isolation is unavailable.
+  - **Slicing.** S2a splits now into S2a-1 (runner, protection, wiring, self-import and loader) and S2a-2 (extractor, catalogue grammar rows, N1/N2/C4), under §11.6's "any split". Neither half ships anything. S2b and S2c wait for S2a-2 and for the §11.8 item 3 confirmation. **Design records (2026-12-15 split, under the standing ruling on #2119, option A, applied by the human-proxy decision on #2653 at 18:04Z):** the S2a-1 design is `docs/v0.7.0/TD-2542-S2a-1-completeness-check.md`. TD-2542-S2a-2 follows in a separate design PR. The original combined TD-2542-S2a (`docs/v0.7.0/TD-2542-S2a-completeness-check.md`) stays at commit `6798c6ab2`, and the "TD-2542-S2a §n" references in this bullet are to that text. Its S2a-1 material moves to TD-2542-S2a-1 with unchanged section numbers. Its S2a-2 material (§8 to §10, and the S2a-2 rows and conditions in the other sections) moves to TD-2542-S2a-2. TD-2542-S2a-1 adds conditions C-25 to C-28, records the architect's ruling TD-Q-17 = B (a `.pth`-free check interpreter for the local inner loop, provisioned per run after design-PR review round 2), and records the Codex second-review residuals under D5.3.
+  - **Startup gap.**
+    - (i) and (ii): no. They are human rulings made after the review.
+    - Exemption 2: yes. L-1 is a defect in the round-5 text. Nothing has been built against it, so no sign-off is orphaned.
+    - The other §11 approvals stand.
+  - **Product boundary.** Nothing new. The split adds a second protected-surface human approval to the S2a chain. Both halves were already human-gated, and together they carry the same content as one S2a PR.
 
 ## 11. S2 decisions (#2593)
 
