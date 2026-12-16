@@ -1,0 +1,1 @@
+{"agent":"hos-overseer-hos[bot]","disposition":"HUMAN_REQUIRED","event":"human-required","expected_action":"REQUEST_CHANGES","head_sha":"6f943c03f4ba74408b88c2fc524d5d86938b4885","pr":2681,"reason":"osr-request_changes-non-worker-pr-legacy","review_id":6379733525,"tier":"HIGH"}
