@@ -1,6 +1,6 @@
 # ADR-2635: Installer write containment and transactional upgrade
 
-**Status:** Accepted for design, round 10 (ruling B2, 2026-12-14: AD-7 and AD-5 corrected, codex F4 and F6 bound to slice TDs; see the Round 10 table in §10). Group I is ruled (Q-I.1 to Q-I.4 all A; Q-I.3 decided A, "keep the access ACL or fail", by the human-proxy on 2026-12-13, not overruled, and accepted by the human's approval of this design PR). The technical decisions (AD-1 to AD-12) bind. §5 splits the human questions by timing. **Group I** (ESC-1, ESC-3(d), (e) and (l), including the named REQ-1 exception) carries the design itself, and the human must answer it **before this design PR merges**. A non-default answer reworks this ADR. **Group II** (ESC-2 with the S1a interim containment, and the remaining ESC-3 items) is cleared before the code PR of the slice that delivers each item merges. It does not block any TD or build. Every item has a recommended default, and the design is buildable under the defaults.
+**Status:** Accepted for design, round 10 (ruling B2, 2026-12-14: AD-7 and AD-5 corrected, codex F4 and F6 bound to slice TDs; see the Round 10 table in §10). Amended by **Round 11** (S1a TD, 2026-12-15: the flat `bootstrap/install_txn.py` bundle and S1a's escalations, R11-1 to R11-7, new ESC-3(p)) and **Round 11b** (S1a design-PR review, 2026-12-15: the bundle pair is bound by content digest, the `BASH_SOURCE` precondition, pre-lock network calls stay unbounded, new ESC-3(q)); both sections are at the end of the document. Neither changes a Group I ruling. Group I is ruled (Q-I.1 to Q-I.4 all A; Q-I.3 decided A, "keep the access ACL or fail", by the human-proxy on 2026-12-13, not overruled, and accepted by the human's approval of this design PR). The technical decisions (AD-1 to AD-12) bind. §5 splits the human questions by timing. **Group I** (ESC-1, ESC-3(d), (e) and (l), including the named REQ-1 exception) carries the design itself, and the human must answer it **before this design PR merges**. A non-default answer reworks this ADR. **Group II** (ESC-2 with the S1a interim containment, and the remaining ESC-3 items) is cleared before the code PR of the slice that delivers each item merges. It does not block any TD or build. Every item has a recommended default, and the design is buildable under the defaults.
 **Date:** 2026-12-11. **Author:** architect (autonomous worker cycle, no human present).
 **Input:** `docs/v0.7.0/REQUIREMENTS-2635-installer-write-containment.md` (pm-agent, `b5ac54429`; amended in round 2, see §Amendments there). Tree read at `fc43468c7`.
 **Binds:** `technical-design`, `coder`, `code-reviewer` and the reviewers for every #2635 slice. It also binds #2542 S2 for its sequencing (§9).
@@ -54,8 +54,8 @@
 
 ### AD-1: One stdlib Python module is the only writer to the target
 
-- **`bootstrap/lib/install_txn.py`** (new) is stdlib only.
-  - It is invoked as `python3 -I "<bundle>/lib/install_txn.py"`. `<bundle>` is the physical directory of the running `hos_install.sh`. The release's copy is never used.
+- **`bootstrap/lib/install_txn.py`** (new) is stdlib only. **(r11: the path, the bundle layout and the release packaging are superseded by Round 11 R11-1. The module is `bootstrap/install_txn.py`, resolved only as `<bundle>/install_txn.py`.)**
+  - It is invoked as `python3 -I "<bundle>/lib/install_txn.py"` (r11: now `python3 -I "<bundle>/install_txn.py"`, see R11-1). `<bundle>` is the physical directory of the running `hos_install.sh`. The release's copy is never used.
   - It is **not** shipped to consumers. It is not in `framework_consumer_files.txt`, just as `hos_install.sh` is not.
   - A bundle-completeness test asserts the file exists beside `hos_install.sh` in the repo and in the release bundle.
   - If the module is missing, the run exits 1 ("installer bundle incomplete") before any target access. There is no bash fallback.
@@ -77,7 +77,7 @@
     - A copy-fallback backup (AD-8) follows the same procedure with `m = pre.mode`, which reproduces the original ACL exactly.
     - Default ACLs live only on directories. A directory created by publish inherits its parent's default ACL, as today's `mkdir -p` does. Other xattrs are not carried (Q-I.3).
   - Deletes use `unlinkat` for files and `rmdir` for directories, relative to the verified fd. From S2 on, a directory delete is a journaled `rmdir` op (AD-8).
-- **Contained read primitive** (S1a on), used for every target read:
+- **Contained read primitive** (S1a on), used for every target read. **(r11: the open order is refined by Round 11 R11-3. Classify with `lstat` first, and open only a regular leaf.)**
   - Open with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY`, then `fstat`. Refuse anything that is not `S_ISREG` (exit 6).
   - Clear `O_NONBLOCK`, read, and hash **the bytes read**. There is never a second read.
   - A FIFO therefore never blocks, and a device is never opened with side effects (SEC-S1).
@@ -185,7 +185,7 @@
     - It resolves simple `VAR="$TARGET_REPO/…"` assignments, so derived variables count.
     - Each category-1 path must be in the staged set.
     - Each `find`/`ls`/glob/`grep -r` over a target directory must be in (d).
-    - No category-3 string may contain `$TARGET_REPO`.
+    - No category-3 string may contain `$TARGET_REPO`. **(r11: delivered in S1b's static test, not S1a's; Round 11 R11-2.)**
     - No `TARGET_REPO` may appear above the repoint line.
   - **(ii) Differential (S1b).** Run the installer on a fixture, once plain and once with unstaged consumer files planted at every path literal the script names. Assert identical published bytes, modes and exit code. A read the static test missed then shows up as a behaviour difference.
   - **(iii)** The publisher's fail-closed diff rules and the staging-path scan (AD-2).
@@ -459,6 +459,13 @@ A non-default answer to any question in this group reworks this ADR (AD-1, AD-6 
   - (n) **(r5)** an invalid path in `.hos-manifest` (absolute, `..`, or `.git`) refuses the run with exit 1, and nothing is written. Today it would be acted on [S1a]
   - (h) addendum **(r5)**: the HOS-source `install.sh` is called with `--tool-root` and `--no-validate`. When the installer launches it, it never runs the target's `hos_tmp_root.py` or `check_agents_static.sh`, and it prints the validation hint instead [S1b]
   - (o) **(r8, codex CWE-281 and CWE-61)** new pre-publish refusals, each exit 1 with nothing written: a managed file or directory the run would replace or delete that is owned by another user, or whose group the operator cannot set. Today such a file is overwritten in place and keeps its owner. An invalid pack name from `--pack`, `config.sh` `PACK=` or a `requires` entry is still exit 1, as today, but is now refused before any lookup rather than after the closure walk. A symlink or special entry in an active consumer pack refuses with exit 6 (as for every checked path); today it is read through. Also new: a stderr NOTICE when `.git/` is writable by another principal (AD-8) [S1a for the pack checks; S1b for owner and group; S2 for the NOTICE]
+  - (p) **(r11, Round 11 R11-1)** the installer bundle gains a file. Consumers download `install_txn.py` from the same release into the same folder as `hos_install.sh`, and every documented download loop names it. A `hos_install.sh` run without it exits 1 before it touches the target ("installer bundle incomplete"), with instructions to download it. So does a run with an `install_txn.py` from a release whose interface differs ("installer bundle mismatch"). **(r11b: from any release whose `install_txn.py` bytes differ; see Round 11b R11b-2.)** An operator who refreshes only `hos_install.sh` from an old download folder sees this once. [S1a-1]
+  - (q) **(r11b, Round 11b R11b-1; pm-agent PM-1)** the installer's git and gh calls run in a fixed environment, with time limits. What a consumer sees:
+    - **Environment.** The installer's git calls on the target, and its pre-lock source-fetch git calls, ignore `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_EXEC_PATH`, and env-supplied `git -c` config (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`/`KEY`/`VALUE`). Transport settings in git config (`core.sshCommand`, a credential helper, `core.askPass`) still apply.
+    - **No git credential prompt.** `GIT_TERMINAL_PROMPT=0` is set. A `--pr` push over HTTPS with no credential helper now fails ("push failed", the install stays in place) instead of prompting for a username and password. On a terminal, ssh's own passphrase or host-key prompt still works (R11-5).
+    - **Time limits under the lock.** The remote-branch probe is 60 s, the push 300 s, `gh pr create` 120 s, `gh pr edit` 60 s, and the adjacency `gh api` call 60 s. A call that runs longer is stopped and takes today's failure branch for that call.
+    - **Not limited.** The release fetch before the lock is not time-limited (R11b-3).
+    - [S1a-1]
 
   **Default for Group II ESC-3 items: proceed.** Everything listed narrows behaviour, fixes a bug, or is small and documented.
 
@@ -515,8 +522,8 @@ A non-default answer to any question in this group reworks this ADR (AD-1, AD-6 
 ## 8. Slice plan (each at most 15 files; each slice's TD is written when it is built)
 
 **S1a: root pin, lock, contained read, checked-set precheck.** REQ-1.1, REQ-1.3 to REQ-1.5 and REQ-1.8 under A1 (AD-11), REQ-1.9, REQ-2.9 (lock).
-- **Files (10):**
-  - `bootstrap/lib/install_txn.py` (new: `lock`, `read`, `check`, the checked-set declaration, `S_ISREG` gating);
+- **Files (10):** **(r11: superseded by the S1a-1/S1a-2 split in `TD-2635-S1a` §0, see R11-1. The release packaging adds `scripts/framework/cut_release.sh`, `README.md`, `docs/QUICKSTART.md` and `docs/SETUP.md` to S1a-1.)**
+  - `bootstrap/lib/install_txn.py` (r11: now `bootstrap/install_txn.py`, see R11-1) (new: `lock`, `read`, `check`, the checked-set declaration, `S_ISREG` gating);
   - `bootstrap/hos_install.sh` (`pwd -P`, the prerequisite block moved, the bundle check and NOTICE, fd 9 and lock, `_tgit`/`_tgh` with timeouts and `core.hooksPath=/dev/null`, `TARGET_ROOT` above the precheck, the precheck immediately before `:677`, exits 6 and 8; **r5:** `python3 -I` on every `-c`/stdin call, `.hos-manifest` path validation, the source-side symlink walk for REQ-1.9; **r8:** the `:976-977` counters take the path from `sys.argv`, pack-name validation before lookup and the closure equality assertion, the brownfield `<ts>` computed before the precheck);
   - `tests/framework/test_install_txn_unit.py` (new; includes FIFO and device, and bundle completeness);
   - `tests/framework/test_install_containment.py` (new; AC-1 for every writer class including `--pr` and a sentinel outside the target; the lock gives exit 8; **r6:** an invalid `.hos-manifest` path gives exit 1 with nothing written (ESC-3(n)); `core.hooksPath=/dev/null` on the S1a-owned git calls (ESC-3(m)); the source-side symlink walk gives exit 1, and `--dry-run` reports it too (AD-6); **r8:** a symlink in an active consumer pack, and in a dependency pack reached through `requires`, gives exit 6 with nothing written on a flagless upgrade; a pack name such as `../x` in `config.sh` `PACK=` or in `requires` gives exit 1 before any lookup; a `--brownfield` agent filename containing `'`, `;` and `)` is handled as data (AD-3));
@@ -734,7 +741,8 @@ CONFIDENCE: HIGH on the mechanism (staging + contained publish, .git/-anchored j
   mechanical checks guard it) and on the exact category-3 site list (TD re-anchors)
 CHANGE CLASSIFICATION: additive/narrowing; ESC-3 lists the user-visible changes
 BLAST RADIUS: every consumer install and upgrade (bootstrap/hos_install.sh, new
-  bootstrap/lib/install_txn.py, protected surface); gates #2542 S2b
+  bootstrap/lib/install_txn.py (r11: now bootstrap/install_txn.py, see R11-1),
+  protected surface); gates #2542 S2b
 ```
 
 ## Human Review Required
@@ -747,4 +755,411 @@ BLAST RADIUS: every consumer install and upgrade (bootstrap/hos_install.sh, new
 
 **Before the delivering slice's code PR merges (§5 Group II):**
 - **ESC-2:** accept (2a) S1a's interim check-time containment (before S1a) and (2b) the post-commit check-then-invoke residual (before S1b), with the follow-ups filed.
-- **ESC-3:** clear (a), including that slice's AC-2c test-change list, (b), (c), (f), (g), (h) with its r5 addendum, (i), (j), (k), (m), (n) and (o) (r8), each before its delivering slice's code PR merges.
+- **ESC-3:** clear (a), including that slice's AC-2c test-change list, (b), (c), (f), (g), (h) with its r5 addendum, (i), (j), (k), (m), (n), (o) (r8), (p) (r11) and (q) (r11b), each before its delivering slice's code PR merges.
+
+---
+
+## Round 11 (S1a TD, 2026-12-15)
+
+**Trigger:** `docs/v0.7.0/TD-2635-S1a-root-pin-lock-precheck.md`, iteration 1, §9, escalations E1 to E7. These are architect rulings.
+
+**Scope:** this round is append-only. Where it supersedes earlier text, that text carries an `(r11 …)` marker (AD-1, AD-4(i)).
+
+**What it does not change:**
+- **Group I.** It changes no Group I ruling. Q-I.1 (refusal scope), Q-I.2 (backups in `.git/`), Q-I.3 (inode replacement and the access ACL) and Q-I.4 (`.git` layouts) are untouched. Bundle packaging and the read-open order are orthogonal to all four.
+- **Mechanisms.** It changes no staging, publish, journal or recovery mechanism.
+
+### R11-1 (E1): bundle layout and release packaging. Supersedes AD-1's path, its "release bundle" completeness clause, and its invocation line
+
+**The defect.** AD-1 named `<bundle>/lib/install_txn.py` with no fallback. But the published release assets are flat:
+- `cut_release.sh` `ASSET_NAMES` is `hos_install.sh hos_bootstrap.sh setup_clis.sh tmp_reaper.py`, each taken from `bootstrap/$n`;
+- the documented download loops in `README.md`, `docs/QUICKSTART.md` and `docs/SETUP.md` fetch only those files into one flat folder.
+
+As written, the first release after S1a would make every documented standalone install exit 1.
+
+**Decision.**
+- **Module path.** The module is **`bootstrap/install_txn.py`**, at the top level of `bootstrap/`, beside `hos_install.sh`. It is not under `bootstrap/lib/`. The repo layout and the release asset layout are then identical.
+- **Resolution.** There is exactly one candidate: `<bundle>/install_txn.py`.
+  - `<bundle>` is the physical directory of the running `hos_install.sh`. It is resolved with `CDPATH` cleared and `--` before the operand, so an operator `CDPATH` cannot redirect a relative `dirname` to another directory's `bootstrap/`.
+  - There is no second candidate. There is no fallback to `HOS_SOURCE`, to the fetched release tree, or to anything else.
+  - If the file is absent, the run exits 1 ("installer bundle incomplete") before fd 9 is opened.
+- **Single file.** The module is one stdlib-only file that imports no sibling module.
+  - `python3 -I` already keeps the script's directory off `sys.path`.
+  - A later slice that needs more code adds it to this file. Otherwise it amends this ADR, because a multi-file bundle reopens this ruling.
+- **Release.**
+  - `install_txn.py` joins `ASSET_NAMES`. The existing `bootstrap/$n` loop then publishes it, and `SHA256SUMS` covers it.
+  - It also joins the release summary's "Latest assets" and "Get started" text.
+  - Every consumer download loop (`README.md`, `docs/QUICKSTART.md`, `docs/SETUP.md`, and the `cut_release.sh` get-started text) names every `ASSET_NAMES` entry. A test asserts this, so the loops cannot drift again. `README.md`'s loop already lacks `tmp_reaper.py`, and the same edit fixes that.
+- **Version pairing.** **(r11b: superseded by Round 11b R11b-2. The pair is bound by a content digest, and `PROTOCOL` is removed.)** The flat layout fetches the two files separately, so they can come from different releases.
+  - The module defines an integer interface version, `PROTOCOL`.
+  - `hos_install.sh` holds one constant and passes it on every call.
+  - The module checks it before anything else. A mismatch exits 1 ("installer bundle mismatch"), before any target access.
+  - `PROTOCOL` is incremented by every change to the module's CLI contract: a subcommand, a flag, an exit code, or the stdout format. S1a-2 increments it, because it adds `check`.
+  - A static test pins the bash constant to the module's value.
+- **Trust model (§2): unchanged.** The module sits in the same directory as `hos_install.sh`. So the §2 bundle condition, and the ESC-3(i) NOTICE when the bundle is inside the target, cover both files with one test.
+
+**Options not chosen.**
+- **(a) `lib/` first, then the flat path.** This has two candidates. Take a bundle that sits inside the target in a directory with a `lib/` subdirectory, for example a consumer's own `bootstrap/`. There, a committed `lib/install_txn.py` would take precedence over the copy the operator had just downloaded, and a fresh download does not overwrite `lib/`. The repo and release layouts would also differ, so the completeness test would have to check two layouts.
+- **(b) A tarball asset.** It changes the documented download flow more, for no containment gain.
+- **(c) Deferring the packaging to a later PR.** `main` would be unreleasable between the two merges. A release cut is a human action that is not sequenced on PR merges.
+- **The `HOS_SOURCE` copy.** Older releases have none (`--release v0.6.0`). It would also break AD-1's rule that the running bundle, not the fetched release, is the code that acts on the target.
+
+**Slice consequence.**
+- The packaging adds `cut_release.sh` and three consumer docs. That takes S1a past the 10-file code-PR limit.
+- S1a is therefore built as **S1a-1** and **S1a-2**, as `TD-2635-S1a` §0 sets out. That table supersedes the §8 S1a file list.
+- Each part's code PR is at most 10 changed files, including its prompt artifact. Each leaves `main` working and releasable, and carries its own tests.
+- S1a-1 carries the packaging, because it is the first PR that makes the module mandatory.
+- The §5 `[S1a]` brackets mean the S1a part that delivers each item, per `TD-2635-S1a` §7.
+
+**Consumer-visible change.** This is new Group II item **ESC-3(p)** (§5), delivered by S1a-1. The default is to proceed. pm-agent and the human clear it before the S1a-1 code PR merges.
+
+### R11-2 (E2): AD-4(i)'s category-3 rule moves to S1b
+
+**Ruling.** The category-3 rule moves to S1b's static test, together with the re-anchored category-3 site list (CR-M1), which is already an S1b obligation. In S1a, `TARGET_REPO` equals `TARGET_ROOT` at run time, so the rule protects nothing yet.
+
+**What S1a keeps:**
+- the repoint marker;
+- the rule "no `TARGET_REPO` above the repoint line";
+- the category-1 and enumeration rules.
+
+**S1b obligation (added):** the S1b static test asserts that no category-3 string contains `$TARGET_REPO`, over the re-anchored list.
+
+### R11-3 (E3): contained-read open order. Refines AD-1's contained read primitive
+
+Opening a device node can have side effects. AD-1's own aim is that no device is ever opened. So the order is:
+
+1. `lstat` the leaf relative to the verified parent fd.
+2. A non-regular leaf is refused, exit 6, without being opened.
+3. A regular leaf is opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC` relative to the parent fd.
+4. `fstat` the open fd. It must be `S_ISREG`, with the same `(st_dev, st_ino)` as the `lstat`. Otherwise exit 1, "target changed during install".
+5. Clear `O_NONBLOCK`, and read once.
+
+The outcomes under A1 are unchanged. `O_NONBLOCK` stays as the second line against a swap between steps 1 and 3.
+
+### R11-4 (E4): a wrong type at a checked path is exit 6
+
+**The rule.** A directory where the installer manages a file, or a regular file where it needs a directory (#2659-bounce F3), is a containment refusal: **exit 6**, nothing written, every finding reported. AD-6 and the AD-9 exit-6 row cover it.
+
+**Why it is containment.** `cp <src> <dst>` onto a directory `<dst>` writes `<dst>/<name>`, which is a path outside the checked set.
+
+**Typing rule (binding on the S1a-2 declaration):**
+- A path is typed F or D only if some installer site writes it, copies onto it, reads it, or enumerates it.
+- A path that every site only tests for existence is typed A, so S1a does not refuse a layout that installs cleanly today without going through that path.
+- **Guarded sites (clarified in round 2 of the S1a TD review, 2026-12-15).** A site counts toward F or D only if it can act on a *present* entry of the wrong type:
+  - A site guarded by `-f`, `is_file()` or `-d` on the same path does not act on the other type.
+  - A site that runs only when the path, or one of its ancestors, is absent never meets a present entry.
+  - A link or special entry is still exit 6 at every entry, of every type (AD-6).
+  - **A downgrade to A holds only while its guard exists.** The slice's static test pins each guard that justifies a downgrade, so removing a guard fails the test and forces the path to be re-typed.
+
+The S1a-2 presentation of ESC-3(a) names the wrong-type refusal.
+
+### R11-5 (E5): the extent of the env scrub, and network timeouts on a terminal
+
+**The scrub list is not extended.**
+- `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` select operator configuration files. They have the same standing as `~/.gitconfig`, and scrubbing them would change commit identity. Codex F6 was about per-invocation overrides, and those are already scrubbed.
+- `SSH_ASKPASS` and git-config `core.askPass` are also left alone.
+- **Consequence for the docs.** The consumer text must not claim that the installer "never prompts". It says that git's own terminal credential prompt is disabled (`GIT_TERMINAL_PROMPT=0`). An askpass helper configured by the operator may still be used. Network calls are time-bounded.
+
+**Network timeouts when stdin is a terminal.** This is a new constraint on REL-S1.
+- **The failure.** Without `--foreground`, coreutils `timeout` moves its child into a background process group. On a terminal, an ssh passphrase or host-key prompt then gets `SIGTTIN`. The push stalls silently until the timeout and then fails. That is a regression for an interactive operator whose key needs a passphrase.
+- **The rule.** When stdin is a terminal, every wrapped network call (`_tgit --timeout`, `_tgh`, `_ngh`) uses `timeout --foreground`. Otherwise it uses the default process-group mode.
+- **Why this is safe.** Lock safety rests on `9<&-`, not on the timeout, so a lingering child cannot hold the lock. Unattended runs keep the process-group kill.
+
+### R11-6 (E6): the adjacency `gh api` call under the lock
+
+**Ruling: accepted, within REL-S1.** The call goes through `_ngh`, with:
+- a 60 s timeout;
+- `9<&-`;
+- `GH_PROMPT_DISABLED=1`;
+- the R11-5 terminal rule.
+
+A timeout takes today's "cannot verify upgrade sequence" exit 1.
+
+### R11-7 (E7): S1a's AD-4(e) condition
+
+**Ruling: accepted as `TD-2635-S1a` D8 e1 and e2.**
+- **The condition.** The tools run from the checkout under today's conditions (`:1735`, `:1803`).
+- **What is checked.** Their write sets, and the tool files themselves, are type-checked, so the run never executes a tool through a link (REQ-1.5).
+- **What is not claimed.** S1a claims nothing about what the tools' code does. That is the stated #2659-bounce F2 gap.
+- **S1b.** S1b replaces both rows with AD-4(e) and AD-7.
+
+### Startup-gap and affected sign-offs
+
+**Was R11-1 a startup gap? Yes.** The flat release layout predates this design, and the initial review should have settled packaging. The worker annotates the `startup-artifact-gap` record on #2635 with E1.
+
+**Affected sign-offs.**
+- **Code sign-offs:** none orphaned. Nothing has been built against AD-1's bundle path, and S1a has no code sign-offs.
+- **ADR design approvals:** they stand. R11-1 moves one file and adds a release asset. It does not change which code runs, or the trust condition on it (same directory, same NOTICE). R11-2 to R11-7 refine order, timing or wording within the decisions already approved.
+- **pm-agent and the human:** they clear ESC-3(p) before the S1a-1 code PR merges.
+- **Group I:** unaffected.
+
+---
+
+## Round 11b (S1a design-PR review, 2026-12-15)
+
+**Trigger:** the reviewer lanes on the S1a design PR at `b548e3815`. code-review, security and reliability approved. pm-agent returned CHANGES_REQUIRED. Section A of the consolidated findings needed architect rulings: PM-1, PM-2, REL-3 and SEC-1.
+
+**Scope:** append-only. Superseded text carries an `(r11b …)` marker: R11-1 "Version pairing", and the ESC-3(p) wording.
+
+**Group I:** no ruling changes. These are bundle pairing, a launch precondition, network timing, and a consumer-visible clearance item. None of them touches the refusal scope, the backups, inode replacement or the `.git` layouts.
+
+### R11b-1 (PM-1): a Group II item for the git environment and the time limits
+
+**Ruling:** this is a new item, **ESC-3(q)**, not an extension of (m).
+- (m) is about hooks.
+- The environment scrub (r10, codex F6), `GIT_TERMINAL_PROMPT=0`, and the REL-S1 time limits are separate behaviours that a consumer can see. A `--pr` push over HTTPS with no credential helper used to prompt, and now fails. A long push or `gh pr create` used to finish, and now stops at its limit.
+- R11-5 and r10b required the docs to describe this, but no clearance item covered it. That was the gap.
+
+ESC-3(q) is delivered by S1a-1. The default is to proceed. pm-agent and the human clear it before the S1a-1 code PR merges.
+
+### R11b-2 (PM-2): the bundle pair is bound by content digest. Supersedes R11-1 "Version pairing" and removes `PROTOCOL`
+
+**The defect.** `PROTOCOL` covers only the module's CLI. The checked-set declaration and the expected types live in `install_txn.py`, while the writes they protect live in `hos_install.sh`. Take a pair from two releases with the same CLI but a different declaration. It passes the handshake, yet checks one set of paths while bash writes another. That is a silent containment gap.
+
+**Ruling:** bind the pair exactly, by content. A version number a person has to remember to bump is not enough.
+- `hos_install.sh` holds one constant, `_TXN_SHA256`: the lowercase hex sha256 of the `bootstrap/install_txn.py` that ships with it.
+- **When.** At AD-3 step 4, after the single-candidate resolution and before fd 9 is opened, bash computes the module's sha256. It uses a fixed, single-quoted `python3 -I -c` program (python3 is already a prerequisite, and the T1 rule applies) that reads the path from `sys.argv`.
+- **Mismatch.** The run exits 1: "installer bundle mismatch: hos_install.sh and install_txn.py come from different releases. Download every bootstrap file from the same release and re-run. Nothing was changed." No module code runs.
+- **Repo test.** A static test asserts that `_TXN_SHA256` equals the sha256 of `bootstrap/install_txn.py`. Every edit to the module, a comment included, must update the constant in the same commit. A mismatched pair inside the repo is caught by the test suite before it can be released.
+- **`PROTOCOL` is removed,** along with the `--protocol` argument and its module-side check. One exact mechanism replaces one partial mechanism, and no bump rule is left to forget.
+
+**What it is not.**
+- It is pairing, not authentication. The bundle is trusted (§2), and anyone able to replace both files can update both.
+- `SHA256SUMS` stays the operator's integrity check on the download.
+
+**Consequence for ESC-3(p).** Any `install_txn.py` from a release whose module bytes differ now gives the mismatch exit, even if its interface would have been compatible. The documented flow already says to download every file from the same release. The ESC-3(p) text is marked accordingly.
+
+**Bonus.** A module found beside a symlinked or relocated `hos_install.sh` that is not its own release's copy now fails closed. It is never executed.
+
+### R11b-3 (REL-3): network calls before the lock stay unbounded in S1a
+
+**Ruling:** the pre-lock network calls stay unbounded, and that is recorded here as a decision. These are the source and release fetch: `gh api`, `ls-remote`, `gh release download`/`view`, `curl` and `git fetch` in `resolve_hos_source` and its helpers.
+
+**Why:**
+- **No lock is held**, so a stall blocks no other run. REL-S1 is about waits under the lock.
+- **No target state exists yet.**
+- **The operator can interrupt.**
+- **Behaviour is unchanged from today.**
+- **The download sizes vary.** A release-tarball download on a slow link can legitimately take a long time, so any fixed limit is either too tight for some operators or meaningless.
+- **Out of scope.** Bounding these calls is a reliability change to release fetching, outside #2635's containment scope.
+
+**Follow-ups.**
+- The worker files a follow-up issue for generous bounds on pre-lock fetches, for unattended or CI installs.
+- The S1a TD states this residual next to the D7 timeout matrix.
+
+### R11b-4 (SEC-1): `BASH_SOURCE` must name a regular file
+
+**Ruling:** accepted. It is a precondition of R11-1 and consistent with it.
+
+**Why.** R11-1 defines `<bundle>` as the physical directory of the running `hos_install.sh`.
+- Under `bash -s`, `curl … | bash` or `bash -c`, `BASH_SOURCE[0]` is empty. `dirname ""` is `.`, so the "bundle" would silently become the current directory, which is often the consumer checkout (CWE-426/427).
+- Under `bash <(curl …)`, it names a pipe (`/dev/fd/N`), and its directory holds no bundle.
+
+**The precondition.** At AD-3 step 4, before any other bundle step:
+- `BASH_SOURCE[0]` must be non-empty and must name a regular file. `-f` follows a link, so a symlinked `hos_install.sh` is allowed, and R11b-2 then checks its neighbour.
+- Otherwise the run exits 1: "hos_install.sh must be run from a downloaded file, not from standard input or a pipe. Download the bootstrap files from the release and run ./hos_install.sh. Nothing was changed."
+- This runs before `_BUNDLE_DIR` is computed and before fd 9 is opened.
+
+**Consistency.** The single candidate, the absence of a fallback, and the NOTICE are unchanged. This only refuses the case where "the running file" does not exist.
+
+### Startup-gap and affected sign-offs
+
+**Was this a startup gap?**
+- **R11b-2: partly.** The pairing mechanism was decided in R11-1, during this slice's design and before any code. The defect is that the pairing was too narrow, not that it was missing.
+- **R11b-1: yes, as a process gap.** The worker annotates the `startup-artifact-gap` record on #2635 for both.
+- **R11b-3 and R11b-4: no.** They record or tighten behaviour.
+
+**Affected sign-offs.**
+- **Code sign-offs:** none orphaned. No code exists.
+- **Design sign-offs on TD-2635-S1a and the ADR at `b548e3815`:**
+  - code-review, security and reliability stand for everything except the D1 version-pairing text, which R11b-2 replaces. They re-check D1, U4, B2 and S1 as a delta in the next lane run.
+  - pm-agent re-checks ESC-3(p) as reworded, and the new ESC-3(q).
+- **The human** clears ESC-3(q), with (p), before the S1a-1 code PR merges.
+
+---
+
+## Round 12 (S1a second review, ruling A, 2026-12-15)
+
+**Trigger:** the full-range second review of the S1a design at `bdc115398` (`.claudetmp/second-review/step2635-S1a-20261215T101523.md`), and ScottThurlow's ruling "2635 A" (2026-12-15T17:32Z): one cap-lifted design round to fix its findings. `TD-2635-S1a` iteration 6 applies them (TD §10). This round records only the fixes that change an ADR rule. **Status: proposed by technical-design; the architect verifies each ruling below.**
+
+**Verified:** see "Round 12 architect verification" below (architect round 6; conditions C1 to C4 applied in TD iteration 7).
+
+**Scope:** append-only. No earlier text is edited. **Group I:** no ruling changes (none of these touches refusal scope, backups, inode replacement or the `.git` layouts).
+
+### R12-1 (codex CWE-706): lossless root capture; fd 9 bound by the original argument. Amends AD-3 "Root" and "Pin"
+
+- **Defect.** `$(cd "$arg" && pwd -P)` strips every trailing newline, so a target named `t<newline>` resolves to a sibling `t`, which is then locked and checked.
+- **Rule.** A target argument, a resolved target path, or an installer path containing a newline is refused with exit 1 before anything is opened. Directory values are captured losslessly (a sentinel appended inside the substitution; exactly one newline removed). The argument's default is `.`, not `$(pwd)`.
+- **Pin.** fd 9 is opened from the **original argument** (`exec 9<"$_TARGET_ARG"`), and `lock` verifies by `(st_dev, st_ino)` that it is the directory `TARGET_ROOT` names, before any reopen by path. AD-3's "Pin: `exec 9<"$TARGET_ROOT"`" is superseded to that extent; the fixed fd number and the static fd-9 rule are unchanged.
+
+### R12-2 (codex CWE-59): no pre-lock git on the target. Amends AD-3 ordering step 2; bounds R11b-3
+
+- **Defect.** In the in-checkout layout `HOS_REPO_ROOT` is the target (or inside it), and step 2 ran `fetch`/`archive`/`remote get-url` on the target's repository before the lock and before the `.git` link test, so checkout-controlled git configuration could act with the operator's privileges. Two `ls-remote` calls discovered a repository from the working directory.
+- **Rule.** Before the lock, no git command runs on `HOS_REPO_ROOT`, or with working-directory discovery, unless `<HOS_REPO_ROOT>/.git` is a real directory (`lstat`) and no directory on its physical path has the target's `(st_dev, st_ino)`. Otherwise the `HOS_REPO` derivation and the local fast path are skipped, and the checksummed release tarball is used.
+- **Why not "after the pin and the `.git` test".** Running the fast path under the lock would put the release fetch under the lock (contrary to R11b-3). Pinning before step 2 would open fd 9 before the bundle checks (contrary to R11b-2 and R11b-4). The identity gate is stronger for this purpose: pre-lock git never uses the target's `.git` or anything under the target. R11b-3 stands for every pre-lock call that the gate allows.
+
+### R12-3 (codex CWE-426): `lib/sandbox_paths.sh` joins the paired set. Extends R11b-2; amends R11-1 "Resolution"
+
+- **Defect.** `hos_install.sh` sourced `lib/sandbox_paths.sh` beside itself before the bundle check and the NOTICE, outside `_TXN_SHA256`. In an in-checkout layout that file is checkout content.
+- **Rule.** `hos_install.sh` holds a second digest, `_SBP_SHA256`. The helper has one candidate, `<bundle>/lib/sandbox_paths.sh` (the R11-1 bundle directory, link not resolved), and is sourced only at AD-3 step 4, after the module digest check and the NOTICE, and only if its sha256 matches. Absent: not loaded, as today. Present but different: not loaded, with a warning; **not fatal**, because the helper was already optional and its absence already skips the `--human` sandbox block. A static test pins the constant to the file.
+- **Not chosen.** Embedding the functions (it would switch sandbox generation on for flat-bundle `--human` runs, an uncleared consumer-visible change); loading it later without a digest (it moves the CWE-426 site, it does not close it).
+- **R11-1 consequence.** "Exactly one candidate" still holds per paired file. The flat release bundle still has no `lib/`; `ASSET_NAMES` is unchanged. The module stays one file (R11-1 "Single file" is not reopened: the helper is not module code).
+
+### R12-4 (codex CWE-441, CWE-367): the `--pr` push and PR target. Amends AD-5 post-commit step (i)
+
+AD-5 step (i) said the `--pr` code is "unchanged apart from `_tgit` and the timeouts". Two changes are added:
+- **PR repository.** `_tgh` clears `GH_REPO` and `GH_HOST` and passes `--repo <host>/<owner>/<name>`, parsed from `git remote get-url --push origin` (the destination the push uses). The returned PR URL must be in that repository before `gh pr edit` runs. An unparsable push URL pushes the branch and skips PR creation with a recorded failure, the same outcome class as today's PR-creation failure.
+- **Create-only push.** The first push is `--force-with-lease=refs/heads/<b>:` (empty expected value: the ref must not exist). If the ref exists with another commit, a fresh name is chosen (at most three attempts); if it holds the installer's own commit, the push counts as done. The PR is opened only after the installer's own create succeeded.
+- **Consumer-visible.** These are listed under ESC-3(a) for S1a-1 (TD §5, §7), including one regression: an ssh host alias in origin's URL is not resolved, so the PR must then be opened by hand.
+
+### Startup-gap and affected sign-offs
+
+- **Startup gap: yes** for R12-1 to R12-4. Each is pre-existing installer behaviour within S1a's surface that the S1a design should have settled. The worker annotates the `startup-artifact-gap` record on #2635.
+- **Code sign-offs:** none orphaned. No S1a code exists.
+- **Design sign-offs on `TD-2635-S1a` iterations 4 and 5 and on Rounds 11/11b:** they stand outside the sections TD §10 lists. code-review, security and reliability re-check those sections as a delta; pm-agent re-checks the ESC-3(a) additions and the README sentence. The architect verifies R12-1 to R12-4.
+- **Not changed here:** codex CWE-862 (the stale-agent move) stays deferred to #2655.
+
+### Round 12 architect verification (round 6, cap-lifted under ruling "2635 A", 2026-12-15)
+
+Verified against `TD-2635-S1a` iteration 6 at `9d7d06520`. This is the last architect round for the S1a design. Every item below is either approved or carries exact text that technical-design applies verbatim; the code-review delta lane confirms verbatim application. No further architect round is needed for these conditions.
+
+- **R12-1: approved, with condition C1.** Newline refusal, the lossless `_abs_dir` capture, the `.` default and fd 9 bound by the original argument are correct. One gap: `_abs_dir` resolves `..` logically (as `cd` does, and as today), while `exec 9<"$_TARGET_ARG"` resolves it physically. For an argument with `..` after a symbolic link the two differ. The D5 step-1 identity check then refuses with exit 1, which is the right outcome (it keeps today's selection wherever the two agree and never installs into the other directory), but its text says "internal error" for a user-reachable condition. **C1** fixes the text and the TD's claim that the two resolutions are always the same.
+- **R12-2: approved.** The identity gate closes the codex CWE-59 scenario. If `HOS_REPO_ROOT` is the target or inside it, rule 2 is false. If the target's `.git` links into checkout content, rule 1 is false. When the gate passes, git's discovery from `HOS_REPO_ROOT` stops at a real `.git` directory, or walks physical ancestors that rule 2 has checked. So every config file git reads, including the filter, credential and transport keys that can run code, belongs to a repository outside the target. **Race:** the gate compares the target with `HOS_REPO_ROOT` and the ancestors of its `.git`, all of which are outside the target. Swapping or renaming the target after the gate does not change what `git -C "$HOS_REPO_ROOT"` reads. Changing those outside paths needs write access to the operator's installer location, which is A3 (trusted source and bundle), not AD-3. No lock is needed, and none would help: `flock` is advisory. The departure from "after the pin and `gitcheck`" is accepted for the reasons R12-2 gives.
+- **R12-3: approved, warn-and-skip.** Fail-closed would add no protection. Anyone who can change checkout content can delete the helper, and absence already skips sandbox generation with a warning. Refusing a modified copy would only turn an optional step into a refused install. The security property, that unauthenticated helper code never runs, holds either way.
+- **R12-4: approved, with condition C2.** The `--repo` binding, the PR-URL check, the unparsable-URL path and the create-only push are correct. The empty-expect lease is enforced by `receive-pack` as the old value under the ref lock, so the race the second review describes is closed at the server. The ssh host-alias regression is accepted as an architecture call. It is fail-visible (the branch is pushed, the failure is recorded, and a working manual command is printed), and fixing it would mean running `ssh -G` from the installer. It is a consumer-visible `--pr` change, so it binds only once ESC-3(a) is cleared (pm-agent and the human) before the S1a-1 merge, where TD §5 and §7 already list it. **C2:** the `ls-remote` disambiguation must match the exact ref name.
+- **R12-5 (new; settles the TD §10 open observation). Implicit ancestors of `b` entries are A, not D.** This applies R11-4. Every use of a `b` path goes through `_orphans`, and `_orphans` is filled only by `[[ -n "$_p" && -e "$TARGET_REPO/$_p" ]]` (`:2371`, the only assignment). A regular file at an ancestor makes `-e` false (`ENOTDIR`), so no site ever acts below it. A symbolic link or special entry at such an ancestor is still exit 6 (AD-6), because `-e` follows links. When an ancestor is also implied by any other entry, merging keeps D. This is fixed now, in S1a-2's design (**C4**), not deferred.
+- **Items 1, 2, 8 and 11: approved as written.** Item 1 applies the d5 pattern. Item 2 closes the filter-before-walk gap and matches bash's `-f` on `ENOTDIR`. Item 8 keeps D8's "exit 6 lists every refusal" invariant. Item 11 gives one defined outcome and no message change.
+- **Item 7: approved, with condition C3.** G2 must not depend on the developer's checkout layout.
+
+**Affected sign-offs.** R12-5 changes S1a-2's declaration (D8, D2, C3, T2). No code exists, so no code sign-off is orphaned. code-review and security re-check D8 and D2 as a delta, together with the TD §10 sections. C1 to C3 are text-level changes within S1a-1 sections that those lanes already re-check. **Startup gap: yes** for R12-5, which the initial declaration should have settled. The worker annotates the `startup-artifact-gap` record on #2635.
+
+**Conditions. Exact text for technical-design to apply to `TD-2635-S1a` (iteration 7, no architect round).**
+
+- **C1 (S1a-1, R12-1).**
+  - **D5 step 1.** Replace "A mismatch is exit 1, `internal error: fd 9 is not <root>`." with: "A mismatch is exit 1: `ERROR: the target path does not open as <root> (this happens when the path contains '..' after a symbolic link, or when the directory was replaced during the run). Pass the target's real path and re-run. Nothing was changed.` Since R12-1 a user can reach this check: `_abs_dir` resolves `..` logically, as `cd` does today, while `exec 9<` resolves it physically. Refusing keeps today's target for every argument where the two agree, and never installs into the other directory."
+  - **D3 step 5.** Replace "(the same resolution `cd` performed at step 1; a redirection does not consult `CDPATH`)" with "(the directory `cd` selected at step 1, for every argument without `..` after a symbolic link; a redirection does not consult `CDPATH`; where the two differ, D5 step 1 refuses)".
+  - **D14.** Add the new message.
+  - **U1.** Expects the new text for the identity mismatch.
+  - **B6.** Add case (v): "Argument `<tmp>/lnk/..`, where `lnk` is a symlink to `<tmp>/x/y` (a git repo at `<tmp>/x`): exit 1 with the D5 step-1 text. `<tmp>/x`, `<tmp>/x/y` and the working directory are unchanged."
+- **C2 (S1a-1, R12-4).**
+  - **D7 "On a non-zero push".** Replace "capturing the first field." with: "Of its output, only a line whose second field is exactly `refs/heads/$_rb` counts. `ls-remote` patterns match the tail of a ref name, so a longer ref can also match. That line's first field is the remote SHA. Exit 0 with no such line is handled as 'anything else' below."
+  - **G7.** Add a variant: the bare origin also holds `refs/heads/x/refs/heads/<the selected name>` at the installer's commit, and the run must still choose a fresh name.
+- **C3 (S1a-1, item 7).**
+  - **G2 fixture.** Replace "The run is `--local --pr` from the repo checkout (so `_SRC_GIT=true`)" with: "The run is `--local --pr` from a copy of the tracked working-tree files (§4 rule), placed in a temporary directory initialised with `git init`. That gives a real `.git` directory, so `_SRC_GIT=true` does not depend on the developer's checkout layout. A `git worktree` checkout has a `.git` file, which would make `_SRC_GIT=false`."
+  - **G2 (a).** Add: "the `:237` `_sgit` call is present in the log (the assertion is not vacuous)."
+- **C4 (S1a-2, R12-5).**
+  - **D8, "Absent is always acceptable. Every ancestor of an entry is implicitly D."** Append: "Exception (ADR R12-5): an ancestor implied **only** by `b` entries is an **A-ancestor**. No other declared entry is that path or has it as an ancestor. A regular file there means every `b` entry below it is absent: no finding, and the walk stops on that branch, as `-e` at `:2371` is false through `ENOTDIR`. A directory is walked as usual. A symlink or special entry is still exit 6 (AD-6), because `-e` follows a link. An ancestor also implied by any other entry stays D (merging)."
+  - **D2 step 2, the "Not `S_ISDIR`" bullet.** Append: "If the caller marks this ancestor an A-ancestor (D8, `b`), a regular file returns 'absent' instead. A link or special type is still exit 6."
+  - **D8 downgrade table.** Add a row: "`b` ancestors (implicit) | every `b` site acts only on `_orphans`, filled only after `-e` holds | GD9. `bootstrap/hos_install.sh`: `[[ -n "$_p" && -e "$TARGET_REPO/$_p" ]] && _orphans+=("$_p")`".
+  - **T2.** GD9 is checked as exactly-once and non-comment. T2 also checks that this line is the only `_orphans+=` assignment.
+  - **C3.** Add three cases:
+    - `.hos-manifest` lists `old/dir/x.md`, and `old` is a regular file: exit 0.
+    - The same, with `old` a symlink to a directory: exit 6, naming `old`.
+    - `.hos-manifest` lists `.claude/agents/x.md`, and `.claude/agents` is a regular file: exit 6 (a1 E wins).
+  - **TD §10 "Observation, not fixed here".** Replace it with a pointer to R12-5 and C4.
+
+---
+
+## Round 13 (overseer second review on PR #2675, #2654 ruling 3, 2026-12-15)
+
+**Trigger:** the overseer's cross-vendor second review of PR #2675 at `64b571581` raised four HIGH findings. Under ScottThurlow's #2654 ruling 3, the human proxy sent the PR back for exactly one fix round (PR #2675 comment, 2026-12-15T23:04Z), limited to those four. `TD-2635-S1a-2` iteration 8 and the S1a-1 TD apply them. **Status: proposed by technical-design.** R13-1 needs the architect's verification (one pass, ruling 3). R13-2 and R13-3 apply existing rules. R13-4 records a dispute and changes no rule.
+
+**Scope:** append-only. No earlier text is edited. R13-1 and R13-3 bind S1a-2. R13-2 binds S1a-1. Out of scope, as the send-back states: the `hos_install.sh:2485` retention loop (#2674) and every MEDIUM or LOW ledger item. **Group I:** no ruling changes.
+
+### R13-1 (agy and overseer, logic error): a `b`-implied ancestor contributes A, never D. Amends R12-5 and condition C4
+
+**Architect verification: pending (one pass, ruling 3).**
+
+- **Defect.** C4's last sentence, "An ancestor also implied by any other entry stays D (merging)", lets a `.hos-manifest` line re-type a path HOS declares:
+  - `AGENTS.md/x` makes `AGENTS.md` both F (a7) and D. That hits D8's "F and D conflict" internal error, exit 1, on a layout that installs cleanly today.
+  - `prompts/README.md/x` and `audit/escalations/x` turn the A of c6 and c7 back into D. A regular file there then becomes exit 6, which undoes the R11-4 downgrade.
+- **Rule.** C4's D8 text, from "Exception (ADR R12-5)" to "stays D (merging).", is replaced by the following text:
+
+  > Exception (ADR R12-5, as amended by R13-1): in the walk of a `b` entry, every ancestor is an **A-ancestor**. A regular file there means the `b` entries below it are absent: no finding, and the walk stops on that branch, because `-e` at `:2371` is false through `ENOTDIR`. A directory is walked as usual. A symlink or special entry is still exit 6 (AD-6), because `-e` follows a link. In merging, an ancestor implied by a `b` entry contributes **A**, never D. A declared entry contributes its own type, and an ancestor of any other entry contributes D, as before. The stricter type wins. So a path declared F, A, D or E keeps that type. It is checked against that type by its own entry, or by the walk of a non-`b` entry below it. A path that is only an ancestor of `b` entries stays A. Findings for one path are de-duplicated (D8 refusal semantics).
+
+- **Why no check is lost.** Every `b` site acts only on `_orphans` (GD9). `_orphans` is filled only where `-e` holds for the full path. A regular-file ancestor makes `-e` false, whatever type HOS declares at that ancestor. Every other site at that path is covered by the path's own type (R11-4). D8's "No entry above causes such a conflict" then holds for every manifest, because a `b` entry never contributes D.
+- **Unchanged.** C4's D2 step-2 text, the GD9 row, and T2 are unchanged. The three C3 cases from C4 keep their expected results.
+
+### R13-2 (codex CWE-367): hash and source one private copy of the helper. Amends R12-3 "Rule"
+
+- **Defect.** R12-3 hashes `<bundle>/lib/sandbox_paths.sh` by pathname and then sources the pathname again. A writer between the two steps can make the shell run bytes that were never hashed.
+- **Rule.** At AD-3 step 4(e), if `[[ -f "$_SBP" ]]` holds:
+  1. bash creates a private directory with `mktemp -d "${TMPDIR:-/tmp}/hos-sbp.XXXXXX"` and adds it to `CLEANUP_DIRS`;
+  2. it copies the helper there once, with `cp -- "$_SBP" "<dir>/sandbox_paths.sh"`;
+  3. it hashes that copy with `_sha256_file`;
+  4. if the digest equals `_SBP_SHA256`, it sources that copy.
+
+  `_SBP` is read once, by `cp`. It is never hashed or sourced. If `mktemp` or `cp` fails, the case is handled as a digest that cannot be computed: the helper is not loaded, and the R12-3 warning is printed.
+- **Why this closes the gap.** `mktemp -d` creates the directory with mode 0700, owned by the operator, under `$TMPDIR`. §2 lists `$TMPDIR` as trusted. No other principal can replace the copy between the hash and the `source`, so the bytes that are sourced are the bytes that were hashed. `cp` follows a final symbolic link at `_SBP`, as `-f` and `source` do today. That is safe, because the digest authenticates the copy's bytes, not their origin.
+- **Not chosen.** Hashing through an inherited fd and sourcing `/dev/fd/N`. On Linux that reopens the file by inode, but on macOS it shares the file offset, so the behaviour would differ by platform.
+- **Scope.** Only the helper changes. The `install_txn.py` check-time statement (S1a-1 D1) was not raised in this review and is not reopened.
+
+### R13-3 (codex CWE-61): `requires` parity by bytes, and no bash read of an unchecked pack. Amends the §8 S1a closure equality assertion (AD-4(d2))
+
+- **Defect.** D11's Python class is ASCII, but `_pack_requires` (`bootstrap/hos_install.sh:1131-1144`) runs `grep` and `sed` with `[[:space:]]` under the operator's locale. In a UTF-8 locale, GNU grep counts U+2003 as `[[:space:]]`, so bash can derive a dependency that the precheck did not. Bash then resolves that pack and reads its `pack.toml`, possibly through a consumer `packs/<p>` link that the precheck never saw. All of this happens before the equality assertion, which runs only after R3.
+- **Rule 1 (parity).** The `grep` and `sed` in `_pack_requires` run with `LC_ALL=C`. `[[:space:]]` is then exactly space, TAB, LF, VT, FF and CR, the class D11 states. Python splits lines on `\n` only and strips the same six bytes.
+- **Rule 2 (order).** In `_pack_closure_visit`, after `_resolve_pack_dir` succeeds and before `_pack_requires` runs, bash checks that the pack is in `_TXN_CLOSURE`. If it is not, the run exits 1 with the D11 mismatch message.
+  - **Effect.** Bash reads no `pack.toml`, at R2c or at R3, of a pack the precheck did not check, whatever parse difference remains.
+  - **Unchanged.** The final equality assertion stays. Today's cycle and unknown-pack messages come first, as today. `_resolve_pack_dir` tests `-d` only and reads no file content.
+- **Precheck output.** So that Rule 2 never fires where today's messages apply, the precheck's output on an incomplete closure lists every pack it resolved. An unknown pack is left out. A pack that requires an unknown pack is still listed.
+
+### R13-4 (codex CWE-15, R11-5): `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` stay inherited. Disputed; no rule change
+
+This is recorded as a **dispute** so that the overseer can weigh it. R11-5 stands.
+- **Who can set them.** Only the principal that started the installer can set them. §2 lists the operator as **trusted**. A1 makes the checkout's *content* untrusted, and content cannot set the operator's environment. R12-2 is about which repository's config git reads, and that config is all outside the target (Round 12 architect verification, R12-2). These two variables name operator config files, not repository config.
+- **Scrubbing would not remove the risk.** Each variable replaces a config file the operator already has. Without it, git reads `~/.gitconfig` and `/etc/gitconfig`, which can hold the same executable keys (`core.sshCommand`, `credential.helper`). So scrubbing would swap one operator file for another, and it would change commit identity and credentials for `--pr` (R11-5).
+- **The attacker gains nothing.** An attacker who can set the operator's environment already controls `PATH` (which `git`, `python3` and `gh` run), `HOME` (which `~/.gitconfig` is read), and more. Scrubbing two names does not reduce that power. The case is outside §2.
+- **How this differs from codex F6 (r10).** `GIT_CONFIG_PARAMETERS` is exported by git itself to the commands it runs, so it can carry a repository's `-c` context into the installer. git never sets `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM`.
+- **If the overseer does not accept this,** the point goes to the human. No further design round is open under ruling 3.
+
+### Startup-gap and affected sign-offs
+
+- **Startup gap.**
+  - **R13-1: yes.** It corrects Round 12's own C4 merging clause for R12-5, which was already a startup gap.
+  - **R13-3: yes.** The comparison order belonged in the initial D11 design.
+  - **R13-2: no.** It fixes the iteration-6 mechanism of R12-3, not earlier installer behaviour.
+  - The worker annotates the `startup-artifact-gap` record on #2635.
+- **Code sign-offs:** none orphaned. No S1a code exists.
+- **Design sign-offs.**
+  - The Round 12 architect approval of R12-5 is superseded only for C4's merging clause. The architect verifies R13-1.
+  - code-review and security re-check `TD-2635-S1a-2` D8, D11, C3, C7 and T5 as a delta, and the S1a-1 TD "Paired helper" and S1.
+  - pm-agent re-checks the new §5 behaviour bullet (S1a-2, ESC-3(a)).
+- **Not changed here:** CWE-862 stays deferred to #2655. The retention loop stays with #2674.
+
+### Round 13 architect verification (ruling 3 single pass, 2026-12-15)
+
+This is a check of `TD-2635-S1a-2` iteration 8 at `f41ff4cf4`. It covers **R13-1 only**. R13-2, R13-3 and R13-4 belong to the security and code-review delta lanes. Under #2654 ruling 3 this is the single architect pass for S1a-2. **There will be no further architect pass for S1a-2.** Each condition below is exact text that technical-design applies verbatim. The code-review delta lane confirms that it was applied verbatim. Nothing is left for architect re-review.
+
+**Verdict on R13-1: APPROVED, with conditions C5 to C7.** The rule is sound. The conditions remove one ambiguity that would bring back a lost check, make one lattice pair explicit, and add the test that pins both.
+
+- **Soundness of the merging rule.** I checked it as a set argument. Each type accepts a set of present kinds:
+  - A accepts a file or a directory;
+  - F accepts a file;
+  - D accepts a directory;
+  - E accepts a directory with only files and directories below it;
+  - every type refuses links and specials.
+
+  The findings at a path are the union of the findings from every walk that visits it. A path passes every walk only if its kind is in the intersection of the contributed sets. A ∩ X = X for every X, so a `b` contributor never narrows the merged type and never adds a finding that the path's own type would not give. It also never removes one. So "stricter wins" gives exactly the same result as the union of the per-walk findings. The only empty intersection is F ∩ D. With R13-1 it arises only between two non-`b` rows, and none of the rows in D8 produce that pair. D8's statement that "no entry above causes such a conflict" now holds for every manifest. All three defect cases are closed. `AGENTS.md/x` no longer conflicts with a7. `prompts/README.md/x` and `audit/escalations/x` no longer re-type c6 and c7, so the R11-4 downgrade holds.
+- **No check is lost at a declared path.** The path's own entry walk checks it against its declared type:
+  - **F:** a7 `AGENTS.md` as a directory is still exit 6.
+  - **A:** c6 and c7 still refuse links and specials.
+  - **D:** a plain D path keeps its check.
+  - **E:** a1 `.claude/agents` as a file is still exit 6, which is the C4 case "a1 E wins". So is a link anywhere inside an E tree. A `b` entry inside an E tree is covered twice, by the E enumeration and by its own A check.
+
+  A walk of a `b`-only entry that stops at a regular-file ancestor gives up nothing. GD9 (`:2371`, verified as the only `_orphans+=` assignment at `f41ff4cf4`) shows that no `b` site acts below such an ancestor, whatever HOS declares there.
+- **The gap (C5).** Phase 5 walks the *merged* declaration. In practice the prior `.hos-manifest` lists almost every a2 file. For example, `bootstrap/lib/hos_tmp_root.py` is both an a2 F entry and a `b` entry. D8 :75 says "in the walk of a `b` entry, every ancestor is an A-ancestor". An implementer can read that as applying to any merged entry that has a `b` contributor. Under that reading, a regular file at `bootstrap/lib` returns "absent" during that entry's walk. If no other non-`b` entry passes through `bootstrap/lib` (e1 is inactive without `--stdin-tty`), the run gives no finding. `cp_framework_file` would then act below a regular file, which is exactly the lost F/D check that R11-4 forbids. The merging sentences in R13-1 ("an ancestor of any other entry contributes D") already give the right answer. The per-walk sentence must say the same thing.
+- **The lattice pair (C6).** Before R13-1, A never met E at an ancestor: a `b` ancestor at `.claude/agents` contributed D, and E beats D. Now A meets E directly, and the merging note does not order that pair. The intended answer follows from the lattice, but a table-driven merge must not reach an undefined case.
+- **The TD cases.** These outcomes are correct:
+  - C3, iteration 8: `AGENTS.md/x` with a file at `AGENTS.md` gives 0; `audit/escalations/x` with a file at `audit/escalations` gives 0; `prompts/README.md` a symlink gives 6, one line, de-duplicated by path.
+  - C4: `old` a file gives 0; `old` a symlink gives 6; `.claude/agents` a file gives 6.
+
+  :171's added sentence applies R13-1 faithfully. :75 applies it except for the C5 ambiguity. The D2 step-2 text (S1a-1 TD, iteration 7) stays correct unchanged, because it defers to "the caller marks", and C5 defines which caller marks.
+
+**Conditions. Exact text for technical-design to apply to `TD-2635-S1a-2` (iteration 8b, no architect round).**
+
+- **C5 (D8 :75).** Replace "Exception (ADR R12-5, as amended by R13-1): in the walk of a `b` entry, every ancestor is an **A-ancestor**." with: "Exception (ADR R12-5, as amended by R13-1 and its architect verification, C5): in the walk of a **`b`-only entry**, every ancestor is an **A-ancestor**, whatever type is declared at that ancestor. A `b`-only entry is a merged entry whose every contributor is a `b` row. An entry that a non-`b` row also declares is walked as a non-`b` entry, and its ancestors are D, as before. An example is an a2 file that the prior `.hos-manifest` also lists, such as `bootstrap/lib/hos_tmp_root.py`."
+- **C6 (D8 merging note, :171).** Replace "the stricter one wins: F or D beats A, and E beats D." with "the stricter one wins: F, D or E beats A, and E beats D."
+- **C7 (§4 C3 row).** At the end of the "**Iteration 8 (ADR R13-1):**" text, append: "**Iteration 8b (ADR Round 13 architect verification, C7):** `.hos-manifest` lists `bootstrap/lib/hos_tmp_root.py`, which is also an a2 entry. `bootstrap/` is a directory, `bootstrap/lib` is a regular file, and the run has no `--stdin-tty`, so e1 is not declared. Expected: exit 6, naming `bootstrap/lib`. The entry is not `b`-only, so its ancestors are D."
+- **§10.** Add a row to the "Iteration 8 change log": "Architect Round 13 verification | C5 to C7 | `b`-only entry defined for the A-ancestor walk; E beats A in merging; C3 mixed-entry case | D8 (75), merging (171), C3 (421) | S1a-2". Update the header Status, §6 R13-1 row and "Human Review Required" mentions of "architect verification pending" to "architect verified (Round 13 architect verification, C5 to C7)".
+
+**Affected sign-offs.** C5 to C7 are text and one test case in S1a-2 sections that code-review and security already re-check as a delta (D8, C3). They add no mechanism beyond R13-1. No code exists, so no code sign-off is orphaned. The Round 12 architect approval of R12-5 stands as amended by R13-1 and C5 to C7. **Startup gap:** this is covered by R13-1's existing annotation, and no new record is needed.
