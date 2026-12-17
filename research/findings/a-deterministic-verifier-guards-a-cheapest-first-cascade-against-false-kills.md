@@ -1,6 +1,6 @@
-# Finding: A Deterministic Verifier Makes a Cheapest-First Model Cascade Safe
+# Finding: A Deterministic Verifier Guards a Cheapest-First Cascade Against False Kills, Not Against Invalid Tests
 
-**Role:** oversight-mechanism. When code decides whether a model's output is acceptable, the cheap models can go first and the expensive model only gets the work they failed. The safety comes from the check, not from trusting the cheap model, so a cascade of this kind cannot lower quality below the verifier's own standard. In the mutant-killing trial, a local → cloud → Sonnet cascade matched Sonnet's coverage with about one seventh of the Claude calls.
+**Role:** oversight-mechanism. When code decides whether a model's output is acceptable, the cheap models can go first and the expensive model only gets the work they failed. The verifier makes this safe against **false kills of the original**: a test that fails or flakes on the original code is never accepted, whichever tier wrote it. It does **not** make the cascade safe against invalid or brittle tests. A cheap tier's invalid test that passes the verifier is accepted, and the mutant never reaches the strong tier. Guarding against those needs the brittleness screen plus a type check (`the-acceptance-check-needs-a-brittleness-screen.md`). In the mutant-killing trial, a local → cloud → Sonnet cascade accepted as many kills as Sonnet alone, plus one, with about one seventh of the Claude calls.
 
 **Evidence strength:** one trial, one repository, 30 mutants, one round. The cascade was **simulated** from recorded attempts, not run live. It counts calls, not tokens.
 
@@ -26,17 +26,17 @@
 | **gpt-oss:20b → Hydrogen → Sonnet** | **28** | **6** | **0.21** |
 | gpt-oss:20b → Hydrogen → Haiku → Sonnet | 28 | 12 | 0.43 |
 
-1. **The cheapest-first cascade lost nothing.** It killed 28, one more than Sonnet alone, with 6 Claude calls against 44. Two of the 30 mutants were later proved equivalent (see `raw-mutation-survivor-counts-overstate-test-gaps.md`), so 28 is every killable mutant.
+1. **The cheapest-first cascade matched Sonnet's coverage at a fraction of the Claude calls.** It had 28 kills accepted by the verifier, against Sonnet alone's 27, with 6 Claude calls against 44. Two of the 30 mutants were later proved equivalent (see `raw-mutation-survivor-counts-overstate-test-gaps.md`), so 28 accepted kills covers every non-equivalent mutant. Not all 28 are verified valid: the hand check found an invalid Hydrogen kill that passed the verifier, and Hydrogen is a tier here. The one-kill difference from Sonnet alone is a single observation in a single round, and this finding rests nothing on it.
 2. **A tier that adds no kills only adds cost.** Inserting Haiku before Sonnet added Claude calls and no kills in every cascade measured.
-3. **Why it is safe.** A weak tier's bad output is rejected by the verifier and escalated; it is never accepted on the model's word. The worst a cheap tier can do is waste its own call. Lowering the tier of a *judgment* step has no such floor, which is why the same pattern does not apply to review verdicts (`local-models-fail-toward-approval.md`).
+3. **What the verifier guarantees, and what it does not.** A weak tier's output that fails or flakes on the original, or does not fail on the mutant, is rejected and escalated; it is never accepted on the model's word. For that class of bad output, the worst a cheap tier can do is waste its own call. A test that passes the verifier but is invalid (an input outside the type contract) or brittle is a different case: it is accepted, the mutant stops at the cheap tier, and the strong tier never sees it. The cascade is therefore only as safe as the acceptance check, which needs the brittleness screen plus a type check. Lowering the tier of a *judgment* step has no floor at all, which is why the same pattern does not apply to review verdicts (`local-models-fail-toward-approval.md`).
 
 ## Limits
 
-- One repository, one module family, 30 mutants, one round. Differences of one or two kills are noise.
+- One repository, one module family, 30 mutants, one round. One round gives no measure of run-to-run variance, so small differences in kill counts are unmeasured rather than known to be noise; read the counts as observed, not as rankings.
 - Simulated from recorded attempts; the live cascade waits on Seriatim's coding harness (#2670 comment, 2026-12-16).
 - Calls, not tokens. Local and Hydrogen costs are ignored. R0 on #2670 has to confirm the saving in tokens.
 - Sonnet and Haiku had no repository access (their scores are floors). Hydrogen's file confinement was by instruction only (its score is an upper bound).
-- The verifier is only as good as its acceptance check, and the hand check showed the screen misses some weak tests (`the-acceptance-check-needs-a-brittleness-screen.md`). The cascade inherits that gap; it does not add one.
+- The verifier is only as good as its acceptance check, and the hand check showed the screen misses some weak tests (`the-acceptance-check-needs-a-brittleness-screen.md`). The cascade inherits that gap, and one invalid kill from a cascade tier (Hydrogen) is in the hand-check sample.
 
 ## Implications for HOS
 

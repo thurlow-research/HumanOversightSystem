@@ -2,7 +2,7 @@
 
 **Role:** signal (model selection). In a test-writing trial with a deterministic verdict, kills did not track parameter count. The largest local model did no better than one about a sixth of its size, and how a model fails (tests that don't even pass on the original code) mattered more than how big it is. Models for a task should be chosen by measured results on that task.
 
-**Evidence strength:** one trial, one repository, 30 mutants, one round. Differences of one or two kills are noise.
+**Evidence strength:** one trial, one repository, 30 mutants, one round. One round gives no measure of run-to-run variance, so a difference of one or two kills cannot rank two models.
 
 **First observed:** 2026-12-16, mutant-killing trial round 2 (human-proxy research for #2670). Follow-ups filed from it: seriatim#324 and seriatim#325. Extends the size result in `local-models-fail-toward-approval.md` from review verdicts to test generation.
 
@@ -37,7 +37,7 @@ Two of the 30 were later proved equivalent, so the killable denominator is 28 (S
 
 - One repository, one module family, 30 mutants, one round.
 - Sonnet and Haiku had no repository access (their scores are floors); Hydrogen's file confinement was by instruction only (an upper bound).
-- Kill counts are upper bounds by roughly 10–40%, from a hand check of 10 kills (`the-acceptance-check-needs-a-brittleness-screen.md`).
+- Kill counts are upper bounds: a hand check of 10 kills found 1 invalid and 2 weak (`the-acceptance-check-needs-a-brittleness-screen.md`). The sample is too small to give a rate.
 - Local models ran at temperature 0, one configuration each.
 
 ## Implications for HOS
@@ -49,6 +49,6 @@ Two of the 30 were later proved equivalent, so the killable denominator is 28 (S
 ## Related findings
 
 - `local-models-fail-toward-approval.md`: size bought nothing on review verdicts either
-- `a-deterministic-verifier-makes-a-cheapest-first-cascade-safe.md`: how these results become cascade tiers
+- `a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`: how these results become cascade tiers
 - `the-acceptance-check-needs-a-brittleness-screen.md`: why the counts are upper bounds
 - `raw-mutation-survivor-counts-overstate-test-gaps.md`: the denominator

@@ -31,7 +31,7 @@ The classes the screen misses:
 - **asserts on private state**;
 - **patches to module or platform constants**.
 
-From 1 invalid and 2–3 weak kills in 10, treat the trial's kill counts as upper bounds by roughly 10–40%.
+The hand check found 1 invalid and 2 weak kills of 10, plus 1 contrived but valid. Treat the trial's kill counts as upper bounds. A sample of 10 is too small to estimate a rate of invalid or weak kills.
 
 ## Limits
 
@@ -41,13 +41,13 @@ From 1 invalid and 2–3 weak kills in 10, treat the trial's kill counts as uppe
 
 ## Implications for HOS
 
-1. **The acceptance check is part of the oversight, not plumbing.** Any cheap-tier generator accepted by a verifier (`a-deterministic-verifier-makes-a-cheapest-first-cascade-safe.md`) is only as safe as that verifier. A kill test plus a brittleness screen is the minimum for the v0.7.2 mutation gate (#2670 R5).
+1. **The acceptance check is part of the oversight, not plumbing.** Any cheap-tier generator accepted by a verifier (`a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`) is only as safe as that verifier. A kill test plus a brittleness screen is the minimum for the v0.7.2 mutation gate (#2670 R5).
 2. **Extend the screen with the missed classes** where code can decide: type-check the test against the code's signatures, and require literal expected values. Leave the rest to a reviewer, and report kill counts as upper bounds until then.
 3. **Sample-check the verifier itself.** A periodic hand or second-model read of accepted outputs is how a screen's blind spots get found; this one found four classes in ten samples.
 
 ## Related findings
 
-- `a-deterministic-verifier-makes-a-cheapest-first-cascade-safe.md`: the cascade this check underwrites
+- `a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`: the cascade this check underwrites
 - `gate-on-computed-signal-not-self-reported-verdict.md`: compute the verdict; here, compute more of it
 - `an-outside-contribution-implements-the-examples-not-the-class.md`: satisfying the letter of a check without its intent
 - `a-quality-target-no-code-executes-decays-silently.md`: the mutation target this gate enforces

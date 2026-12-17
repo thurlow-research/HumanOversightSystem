@@ -39,6 +39,6 @@ So even after hand-picking, the true denominator was **28, not 30**, and every k
 ## Related findings
 
 - `a-quality-target-no-code-executes-decays-silently.md`: the mutation gate this feeds (#2304)
-- `a-deterministic-verifier-makes-a-cheapest-first-cascade-safe.md`: the trial these survivors fed
+- `a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`: the trial these survivors fed
 - `llms-belong-inside-deterministic-orchestration.md`: deterministic filtering before model work
 - `real-data-not-reviewer-diversity-caught-the-bug.md`: the input, not the model, sets the ceiling

@@ -31,7 +31,7 @@ Also pending from #2670: add the cost-of-oversight-per-change numbers to `OBSERV
 
 ## Graduated
 
-- 2026-12-16, from the mutant-killing trial (#2670): `findings/a-deterministic-verifier-makes-a-cheapest-first-cascade-safe.md`, `findings/the-acceptance-check-needs-a-brittleness-screen.md`, `findings/raw-mutation-survivor-counts-overstate-test-gaps.md`, `findings/model-size-is-not-test-writing-capability.md`. The cascade's saving is still to be confirmed in tokens (R0).
+- 2026-12-16, from the mutant-killing trial (#2670): `findings/a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`, `findings/the-acceptance-check-needs-a-brittleness-screen.md`, `findings/raw-mutation-survivor-counts-overstate-test-gaps.md`, `findings/model-size-is-not-test-writing-capability.md`. The cascade's saving is still to be confirmed in tokens (R0).
 
 ## Died
 
