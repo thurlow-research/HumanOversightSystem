@@ -733,6 +733,31 @@ def test_scan_source_from_import_of_dunder_names():
     assert rules("from os import __name__\n") == []
 
 
+def test_scan_source_pinned_site_keyword_checks():
+    """Every call at a pinned site is keyword-checked; explicit safe values pass, others fail."""
+    policy = _policy()
+    pinned = {s[1]: s[2] for s in _ir_exec.parse_sites(policy["git_sites"]) if s[0] == "_ir_exec.py"}
+    assert pinned.get("git") == 1
+
+    def site_lines(*calls: str) -> list:
+        body = "".join(f"    p{i} = subprocess.Popen({c})\n" for i, c in enumerate(calls))
+        found = _ir_exec.scan_source("_ir_exec.py", "def git(args):\n" + body, policy, set())
+        # line 0 findings are "pinned site absent" for the other pinned functions, not under test
+        return sorted(f.line for f in found if f.rule == "SC-SITE" and f.line)
+
+    argv = '["git", "status"]'
+    assert site_lines(f"{argv}, shell=False, executable=None") == []  # explicit safe values
+    assert site_lines(f"{argv}, shell=flag") == [2]  # non-constant value
+    assert site_lines(f"{argv}, shell=0") == [2]  # falsy but not the False singleton
+    assert site_lines(f"{argv}, executable=prog") == [2]
+    assert site_lines(f"{argv}, executable=''") == [2]
+    assert site_lines(f"{argv}, **opts") == [2]
+    # a second call is count-mismatched at the first call and keyword-checked at its own line
+    assert site_lines(argv, f"{argv}, shell=True") == [2, 3]
+    assert site_lines(argv, f"{argv}, **opts") == [2, 3]
+    assert site_lines(argv, f"{argv}, executable='/bin/sh'") == [2, 3]
+
+
 def test_layout_refusals(case_dir):
     runner = _runner_module()
     clean = case_dir / "clean"
