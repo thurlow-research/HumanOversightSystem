@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","event":"human-required","head_sha":"31be55e2ee2a7f0374703a1a93edc2a756d649ec","pr":2681,"reason_category":"GATE_UNSATISFIED","review_id":6384293614,"summary":"Human-proxy PR: second review approve, no lens, CI green; matrix HUMAN_REQUIRED (Oversight verdict NONE, #761 pending request); expected action APPROVE","tier":"HIGH"}
