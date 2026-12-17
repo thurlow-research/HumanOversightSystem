@@ -218,6 +218,39 @@ detect_platform
 # not guaranteed shippable). --local uses the repo working copy (dev only).
 HOS_SOURCE="$HOS_REPO_ROOT"   # overridden below unless --local
 HOS_REF="(local working copy)"
+# Archive retention (#2674, CWE-22). The old `ls -dt ... | while read; rm -rf` pipeline
+# split a directory name containing a newline into two lines; the second line became an
+# rm -rf operand resolved against the caller's cwd. Names now come from os.scandir, so
+# they are never split, and only real direct-child removed-in-* directories are removed.
+# Residual: TOCTOU-proof dir-fd containment is #2635's scope.
+_hos_archive_retention() {  # <archive_root> <keep_count>
+  # -I: no cwd/script dir on sys.path, PYTHON* env ignored (a planted shutil.py in cwd must not run; CWE-427)
+  python3 -I - "$1" "$2" <<'PYEOF'
+import os
+import shutil
+import sys
+
+root, keep = sys.argv[1], int(sys.argv[2])
+if os.path.islink(root) or not os.path.isdir(root):
+    print("  archive retention skipped: archive root is a symlink or not a directory",
+          file=sys.stderr)
+    sys.exit(0)
+
+sets = []
+with os.scandir(root) as it:
+    for entry in it:
+        if entry.name.startswith("removed-in-") and entry.is_dir(follow_symlinks=False):
+            sets.append((entry.stat(follow_symlinks=False).st_mtime, entry.name))
+sets.sort(key=lambda t: (-t[0], t[1]))
+for _, name in sets[keep:]:
+    try:
+        shutil.rmtree(os.path.join(root, name))
+    except OSError as exc:
+        print("  archive retention: could not remove %s: %s" % (ascii(name), exc),
+              file=sys.stderr)
+PYEOF
+}
+
 CLEANUP_DIRS=()
 # CLEANUP_DIRS holds temp dirs AND temp files (#2054 S3); -e covers both.
 cleanup() { for d in "${CLEANUP_DIRS[@]:-}"; do [[ -n "$d" && -e "$d" ]] && rm -rf "$d"; done; return 0; }
@@ -2482,7 +2515,7 @@ ARCH
           ok "Pruned $_pruned obsolete file(s) → .hos-archive/removed-in-${_ref_slug:-update}/ (archived, recoverable)"
           [[ $_skipped -gt 0 ]] && warn "$_skipped left in place (modified/unverifiable — see above)."
           # Retention: keep the 2 most recent archive sets.
-          ls -dt "$_arch_root"/removed-in-* 2>/dev/null | tail -n +3 | while IFS= read -r _old; do rm -rf "$_old"; done
+          _hos_archive_retention "$_arch_root" 2 || warn "archive retention failed (non-fatal)"
         fi
       else
         # Non-agent orphan files: always warn, suggest --prune.

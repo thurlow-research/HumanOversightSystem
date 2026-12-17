@@ -1,0 +1,176 @@
+r"""Regression guards for --prune archive retention in hos_install.sh — #2674 (CWE-22).
+
+The old retention line parsed ``ls -dt`` output line by line and fed each line to
+``rm -rf``. GNU ls prints names literally when piped, so a directory named
+``removed-in-x<NEWLINE>sentinel`` split into two lines and the second became an
+``rm -rf`` operand resolved against the caller's cwd. ``_hos_archive_retention`` now
+enumerates with os.scandir and removes only real direct-child ``removed-in-*`` dirs.
+
+The tests extract the real function text from the installer (no mirrored copy).
+"""
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+INSTALLER = Path(__file__).resolve().parents[2] / "bootstrap" / "hos_install.sh"
+EVIL = "removed-in-x\nsentinel"  # a name cannot contain "/", so the 2nd line is cwd-relative
+
+# DOCUMENTS THE BUG (#2674): the pre-fix pipeline, kept only to prove the layout used
+# below really deletes data outside the archive with the old code.
+OLD_PIPELINE = (
+    'ls -dt "$1"/removed-in-* 2>/dev/null | tail -n +3 '
+    '| while IFS= read -r _old; do rm -rf "$_old"; done'
+)
+
+
+def _function_text() -> str:
+    src = INSTALLER.read_text()
+    m = re.search(r"^_hos_archive_retention\(\) \{.*?^\}$", src, re.S | re.M)
+    assert m, "_hos_archive_retention not found at column 0 in hos_install.sh"
+    return m.group(0)
+
+
+def _run_retention(root, cwd, keep=2):
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            _function_text() + '; _hos_archive_retention "$1" "$2"',
+            "_",
+            str(root),
+            str(keep),
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _mkset(root: Path, name: str, mtime: int) -> Path:
+    d = root / name
+    d.mkdir()
+    (d / "f.txt").write_text("x")
+    os.utime(d, (mtime, mtime))
+    return d
+
+
+@pytest.fixture
+def layout(tmp_path):
+    """tmp/work/target/.hos-archive; cwd tmp/work/cwd holds the sentinel the old code deleted."""
+    arch = tmp_path / "work" / "target" / ".hos-archive"
+    arch.mkdir(parents=True)
+    cwd = tmp_path / "work" / "cwd"
+    cwd.mkdir()
+    sentinel = cwd / "sentinel"
+    sentinel.mkdir()
+    (sentinel / "keep.txt").write_text("precious")
+    return arch, cwd, sentinel
+
+
+def _build_evil(arch: Path):
+    _mkset(arch, "removed-in-v1", 1000)
+    _mkset(arch, "removed-in-v2", 2000)
+    _mkset(arch, "removed-in-v3", 3000)
+    _mkset(arch, EVIL, 500)  # oldest: falls past the retention cut in the old code
+
+
+def test_old_pipeline_deletes_sentinel_documents_bug(layout):
+    if subprocess.run(["ls", "--version"], capture_output=True).returncode != 0:
+        pytest.skip("needs GNU ls to reproduce the bug")
+    arch, cwd, sentinel = layout
+    _build_evil(arch)
+    subprocess.run(["bash", "-c", OLD_PIPELINE, "_", str(arch)], cwd=cwd, check=True)
+    assert not sentinel.exists(), "layout does not reproduce the #2674 bug"
+
+
+def test_regression_sentinel_survives(layout):
+    arch, cwd, sentinel = layout
+    _build_evil(arch)
+    r = _run_retention(arch, cwd)
+    assert r.returncode == 0, r.stderr
+    assert (sentinel / "keep.txt").read_text() == "precious"
+    assert sorted(p.name for p in arch.iterdir()) == ["removed-in-v2", "removed-in-v3"]
+
+
+def test_keeps_two_newest_of_four(tmp_path):
+    for i in range(1, 5):
+        _mkset(tmp_path, f"removed-in-v{i}", i * 1000)
+    assert _run_retention(tmp_path, tmp_path).returncode == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["removed-in-v3", "removed-in-v4"]
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_two_or_fewer_sets_untouched(tmp_path, count):
+    for i in range(count):
+        _mkset(tmp_path, f"removed-in-v{i}", 1000 + i)
+    assert _run_retention(tmp_path, tmp_path).returncode == 0
+    assert len(list(tmp_path.iterdir())) == count
+
+
+def test_symlinks_files_and_other_names_untouched(tmp_path):
+    arch = tmp_path / "arch"
+    arch.mkdir()
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "data.txt").write_text("data")
+    for i in range(1, 4):
+        _mkset(arch, f"removed-in-v{i}", i * 1000)
+    link = arch / "removed-in-link"
+    link.symlink_to(external)
+    os.utime(link, (1, 1), follow_symlinks=False)
+    rfile = arch / "removed-in-file"
+    rfile.write_text("f")
+    os.utime(rfile, (1, 1))
+    (arch / "DO-NOT-USE.md").write_text("m")
+    (arch / "other-dir").mkdir()
+    os.utime(arch / "other-dir", (1, 1))
+
+    assert _run_retention(arch, tmp_path).returncode == 0
+    assert link.is_symlink()
+    assert (external / "data.txt").read_text() == "data"
+    assert rfile.read_text() == "f"
+    assert (arch / "DO-NOT-USE.md").exists()
+    assert (arch / "other-dir").is_dir()
+    assert not (arch / "removed-in-v1").exists()
+    assert (arch / "removed-in-v2").exists() and (arch / "removed-in-v3").exists()
+
+
+def test_symlinked_archive_root_is_not_followed(tmp_path):
+    target = tmp_path / "real"
+    target.mkdir()
+    for i in range(1, 5):
+        _mkset(target, f"removed-in-v{i}", i * 1000)
+    root = tmp_path / ".hos-archive"
+    root.symlink_to(target)
+    r = _run_retention(root, tmp_path)
+    assert r.returncode == 0
+    assert len(list(target.iterdir())) == 4
+
+
+def test_missing_root_exits_zero(tmp_path):
+    assert _run_retention(tmp_path / "nope", tmp_path).returncode == 0
+
+
+def test_static_guard_installer_uses_function():
+    src = INSTALLER.read_text()
+    assert 'ls -dt "$_arch_root"/removed-in-*' not in src
+    assert '_hos_archive_retention "$_arch_root" 2' in src
+    assert "python3 -I -" in _function_text()
+
+
+def test_planted_shutil_in_cwd_is_not_imported(tmp_path):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    marker = tmp_path / "marker"
+    (cwd / "shutil.py").write_text(f"open({str(marker)!r}, 'w').write('pwned')\n")
+    arch = tmp_path / "arch"
+    arch.mkdir()
+    for i in range(1, 5):
+        _mkset(arch, f"removed-in-v{i}", i * 1000)
+    assert _run_retention(arch, cwd).returncode == 0
+    assert not marker.exists()
+    assert sorted(p.name for p in arch.iterdir()) == ["removed-in-v3", "removed-in-v4"]
