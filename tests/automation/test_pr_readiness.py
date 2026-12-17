@@ -17,16 +17,21 @@ Covers:
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
+import resource
 import signal
 import subprocess
 import sys
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from markdown_it import MarkdownIt
 
 from scripts.automation.lib import pr_readiness
 from scripts.automation.lib.pr_readiness import (
@@ -185,18 +190,6 @@ def test_readiness_result_session_state_error_forces_fail_despite_passing_checks
     result.session_state_error = "disk full"
     assert result.checks_passed is True
     assert result.passed is False
-
-
-def test_readiness_result_to_markdown_lists_failures():
-    result = ReadinessResult(
-        cid="abc123",
-        step=1,
-        checks=[CheckResult("REQ-W-06", False, "ESCALATED without Human_resolution: security")],
-    )
-    md = result.to_markdown(timestamp="2026-08-02T06:00:00Z")
-    assert "## Pre-PR gate result" in md
-    assert "Result: FAIL" in md
-    assert "[REQ-W-06] ESCALATED without Human_resolution: security" in md
 
 
 # ---------------------------------------------------------------------------
@@ -678,6 +671,898 @@ def test_check_inner_loop_tests_fails_when_selfheal_left_uncommitted_diff(git_re
     assert check.passed is False
     assert "SCRIPTS-INDEX.md" in check.detail
     assert "uncommitted" in check.detail
+
+
+def _write_inner_loop_stub(repo, body):
+    scripts_dir = repo / "scripts" / "framework"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    (scripts_dir / "run_tests_inner_loop.sh").write_text(body)
+
+
+class _Pipe:
+    """A readable pipe end holding canned bytes (its write end is already closed)."""
+
+    closed = False
+
+    def __init__(self, data=b""):
+        r, w = os.pipe()
+        os.write(w, data)
+        os.close(w)
+        self._file = os.fdopen(r, "rb")
+
+    def fileno(self):
+        return self._file.fileno()
+
+    def close(self):
+        self.closed = True
+        self._file.close()
+
+
+class _FakeProc:
+    """Popen stand-in: canned stdout/stderr, and the shim's status line written to the status
+    pipe the module passes in pass_fds (second fd)."""
+
+    pid = 4242
+
+    def __init__(self, out=b"", err=b"", status=b"exit 0\n", reap=True):
+        self.returncode = None
+        self.wait_timeouts = []
+        self.leader_timeouts = []
+        self.stdout = _Pipe(out)
+        self.stderr = _Pipe(err)
+        self.status = status
+        self._reap = reap
+
+    def popen(self, *args, **kwargs):
+        if self.status:
+            os.write(kwargs["pass_fds"][1], self.status)
+        return self
+
+    def wait(self, timeout=None):
+        self.wait_timeouts.append(timeout)
+        if not self._reap:
+            raise subprocess.TimeoutExpired("cmd", timeout)
+        self.returncode = -signal.SIGKILL
+        return self.returncode
+
+
+_REAL_KILL_GROUP = pr_readiness._kill_group
+_REAL_LEADER_LOST = pr_readiness._leader_lost
+_REAL_WAIT_EXITED = pr_readiness._wait_exited_unreaped
+
+
+@pytest.fixture(autouse=True)
+def _fake_pids_are_ours(monkeypatch):
+    # Fake leaders (pid 4242) are not our children; real ownership checks would say "lost".
+    monkeypatch.setattr(pr_readiness, "_leader_lost", lambda pid: False)
+
+
+def _patch_leader(monkeypatch, exited=True, hook=None, state=None):
+    """Replace _wait_leader; returns the list of timeouts it was called with."""
+    seen = []
+    result = state or ("exited" if exited else "timeout")
+
+    def fake(proc, timeout):
+        seen.append(timeout)
+        if hook:
+            hook()
+        return result
+
+    monkeypatch.setattr(pr_readiness, "_wait_leader", fake)
+    if pr_readiness._wait_exited_unreaped is _REAL_WAIT_EXITED:
+        monkeypatch.setattr(pr_readiness, "_wait_exited_unreaped", lambda pid, g: "exited")
+    if pr_readiness._kill_group is _REAL_KILL_GROUP:
+        # the fake pid is not ours: never let a test killpg a real group by accident
+        monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: None)
+    return seen
+
+
+def _fake_success(monkeypatch):
+    seen = _patch_leader(monkeypatch)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", _FakeProc().popen)
+    return seen
+
+
+def _raise_kbd():
+    raise KeyboardInterrupt
+
+
+def _raise_runtime():
+    raise RuntimeError("x")
+
+
+def _timeout_harness(tmp_path, monkeypatch, proc, clock=(100, 105), hook=None, exited=False):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv(_CAP_ENV, "120")
+    ticks = iter(clock)
+    monkeypatch.setattr(
+        pr_readiness,
+        "time",
+        type("T", (), {"monotonic": staticmethod(lambda: next(ticks))}),
+    )
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    proc.leader_timeouts = _patch_leader(monkeypatch, exited=exited, hook=hook)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", proc.popen)
+    return sent
+
+
+@pytest.mark.parametrize("env", [None, ""])
+def test_inner_loop_default_cap_when_unset_or_empty(tmp_path, monkeypatch, env):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    if env is None:
+        monkeypatch.delenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", raising=False)
+    else:
+        monkeypatch.setenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", env)
+    seen = _fake_success(monkeypatch)
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert seen == [1800]
+
+
+def test_inner_loop_valid_override_honoured(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", "3600")
+    seen = _fake_success(monkeypatch)
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert seen == [3600]
+
+
+@pytest.mark.parametrize(
+    "bad", ["abc", "-5", "59", "7201", " 900", "900\n", "1e3", "\x1b[31m" + "9" * 60]
+)
+def test_inner_loop_invalid_cap_fails_closed(tmp_path, monkeypatch, bad):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", bad)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "HOS_PR_READINESS_INNER_LOOP_TIMEOUT" in check.detail
+    assert "60" in check.detail and "7200" in check.detail
+    assert "\x1b" not in check.detail
+    assert "9" * 33 not in check.detail
+
+
+def test_inner_loop_timeout_reports_cap_and_kills_children(tmp_path, monkeypatch):
+    pidfile = tmp_path / "child.pid"
+    _write_inner_loop_stub(
+        tmp_path,
+        'echo started\nsleep 300 &\necho $! > "$PIDFILE"\nsleep 300\n',
+    )
+    monkeypatch.setenv("PIDFILE", str(pidfile))
+    monkeypatch.setattr(pr_readiness, "_INNER_LOOP_TIMEOUT_MIN", 1)
+    monkeypatch.setenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", "1")
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "timed out after" in check.detail
+    assert "cap 1s" in check.detail
+    assert "HOS_PR_READINESS_INNER_LOOP_TIMEOUT" in check.detail
+    assert "failed to execute" not in check.detail
+    child = int(pidfile.read_text().strip())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        try:
+            # A zombie awaiting a non-reaping init is dead for our purposes.
+            if Path(f"/proc/{child}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                break
+        except (OSError, IndexError):
+            pass
+        time.sleep(0.1)
+    else:
+        os.kill(child, signal.SIGKILL)
+        pytest.fail("background child survived the timeout")
+
+
+def test_inner_loop_os_pipe_failure_fails_closed(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv("HOS_PR_READINESS_INNER_LOOP_TIMEOUT", raising=False)
+
+    def emfile():
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(pr_readiness.os, "pipe", emfile)
+    monkeypatch.setattr(
+        pr_readiness.subprocess, "Popen", lambda *a, **k: pytest.fail("Popen reached")
+    )
+    before = signal.getsignal(signal.SIGTERM)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "failed to start: OSError" in check.detail
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_inner_loop_oserror_at_launch(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+
+    def boom(*a, **k):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", boom)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "failed to start: PermissionError: denied" in check.detail
+
+
+_CAP_ENV = "HOS_PR_READINESS_INNER_LOOP_TIMEOUT"
+
+
+@pytest.mark.parametrize("edge", [60, 7200])
+def test_inner_loop_cap_bounds_are_inclusive(tmp_path, monkeypatch, edge):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv(_CAP_ENV, str(edge))
+    seen = _fake_success(monkeypatch)
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert seen == [edge]
+
+
+def test_inner_loop_invalid_cap_echo_is_truncated_to_32_printable_chars(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv(_CAP_ENV, "\x1b" + "x" * 60)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "x" * 31 in check.detail
+    assert "x" * 32 not in check.detail
+    assert "x1b" not in check.detail
+
+
+def test_inner_loop_nonzero_exit_reports_code_and_last_15_lines_of_both_streams(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(
+        tmp_path,
+        "for i in $(seq 1 10); do echo o$i; echo e$i >&2; done\nexit 3\n",
+    )
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "exited 3\n" in check.detail
+    # stdout is followed by stderr; last 15 lines of the concatenation are o6..o10, e1..e10.
+    assert "o6" in check.detail and "o5\n" not in check.detail
+    assert "e1\n" in check.detail and "e10" in check.detail
+
+
+def test_inner_loop_signal_death_is_a_failure(tmp_path, monkeypatch):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(tmp_path, "kill -KILL $$\n")
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "exited -9" in check.detail
+
+
+def test_inner_loop_timeout_tail_has_both_streams_last_15_lines(tmp_path, monkeypatch):
+    monkeypatch.setattr(pr_readiness, "_INNER_LOOP_TIMEOUT_MIN", 1)
+    monkeypatch.setenv(_CAP_ENV, "1")
+    _write_inner_loop_stub(
+        tmp_path,
+        "for i in $(seq 1 10); do echo o$i; echo e$i >&2; done\nexec sleep 300\n",
+    )
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "timed out after " in check.detail
+    assert "(cap 1s;" in check.detail
+    assert "o6" in check.detail and "o5\n" not in check.detail
+    assert "e1\n" in check.detail and "e10" in check.detail
+
+
+def test_inner_loop_timeout_escalates_sigterm_then_sigkill_and_reports_elapsed_and_cap(
+    tmp_path, monkeypatch
+):
+    proc = _FakeProc(out=b"OUT\n", err=b"ERR\n", reap=False)
+    sent = _timeout_harness(tmp_path, monkeypatch, proc)
+    check = _check_inner_loop_tests(tmp_path)
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert proc.wait_timeouts == [5]
+    assert proc.leader_timeouts == [120]
+    assert check.passed is False
+    assert "timed out after 5s (cap 120s;" in check.detail
+    assert check.detail.endswith("OUT\nERR")
+
+
+def test_inner_loop_timeout_decodes_partial_bytes_and_closes_pipes(tmp_path, monkeypatch):
+    proc = _FakeProc(out=b"partial\xff", reap=False)
+    _timeout_harness(tmp_path, monkeypatch, proc)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.detail.endswith("partial\ufffd")
+    assert "b'" not in check.detail
+    assert proc.stdout.closed and proc.stderr.closed
+
+
+def test_inner_loop_oversized_digit_cap_fails_closed_without_crashing(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.setenv(_CAP_ENV, "9" * 5000)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert _CAP_ENV in check.detail
+    assert "9" * 33 not in check.detail
+
+
+def test_inner_loop_cap_length_guard_rejects_zero_padded_values_beyond_four_chars(
+    tmp_path, monkeypatch
+):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    seen = _fake_success(monkeypatch)
+    monkeypatch.setenv(_CAP_ENV, "0900")
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert seen == [900]
+    monkeypatch.setenv(_CAP_ENV, "00900")
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert _CAP_ENV in check.detail
+    assert seen == [900]
+
+
+def test_inner_loop_interrupt_tears_down_group_and_propagates(tmp_path, monkeypatch):
+    proc = _FakeProc(reap=False)
+    sent = _timeout_harness(tmp_path, monkeypatch, proc, hook=_raise_kbd)
+    with pytest.raises(KeyboardInterrupt):
+        _check_inner_loop_tests(tmp_path)
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert proc.wait_timeouts == [5]
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_inner_loop_non_utf8_output_does_not_crash(tmp_path, monkeypatch, code):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    monkeypatch.setenv("STUB_CODE", str(code))
+    _write_inner_loop_stub(
+        tmp_path,
+        "printf 'ok\\377\\376bad\\n'\nprintf 'e\\377\\n' >&2\nexit $STUB_CODE\n",
+    )
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is (code == 0)
+    if code:
+        assert "exited 1" in check.detail and "\ufffd" in check.detail
+
+
+def test_terminate_group_kills_in_finally_and_reaps_after_grace_error(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+
+    def boom(pid, grace):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pr_readiness, "_wait_exited_unreaped", boom)
+    proc = _FakeProc(reap=False)
+    with pytest.raises(KeyboardInterrupt):
+        pr_readiness._terminate_group(proc)
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert proc.wait_timeouts == [5]
+
+
+def test_wait_exited_unreaped_does_not_reap_the_leader():
+    proc = subprocess.Popen(["true"], start_new_session=True)
+    try:
+        pr_readiness._wait_exited_unreaped(proc.pid, 5)
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)  # still waitable
+        assert proc.poll() == 0
+    finally:
+        proc.wait()
+
+
+def test_inner_loop_valid_utf8_output_is_decoded_not_mangled(tmp_path, monkeypatch):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(tmp_path, "printf 'caf\\303\\251\\n'\nexit 1\n")
+    check = _check_inner_loop_tests(tmp_path)
+    assert "caf\u00e9" in check.detail
+
+
+def test_wait_exited_unreaped_returns_after_grace_when_child_keeps_running():
+    proc = subprocess.Popen(["sleep", "4"], start_new_session=True)
+    try:
+        start = time.monotonic()
+        pr_readiness._wait_exited_unreaped(proc.pid, 0.5)
+        elapsed = time.monotonic() - start
+        assert 0.3 <= elapsed < 3
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_wait_exited_unreaped_returns_at_once_for_an_already_reaped_child():
+    proc = subprocess.Popen(["true"], start_new_session=True)
+    proc.wait()
+    start = time.monotonic()
+    pr_readiness._wait_exited_unreaped(proc.pid, 5)
+    assert time.monotonic() - start < 1
+
+
+def test_wait_exited_unreaped_without_wnowait_returns_immediately(monkeypatch):
+    monkeypatch.delattr(pr_readiness.os, "WNOWAIT")
+    proc = subprocess.Popen(["sleep", "4"], start_new_session=True)
+    try:
+        start = time.monotonic()
+        pr_readiness._wait_exited_unreaped(proc.pid, 5)
+        assert time.monotonic() - start < 1
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_terminate_group_passes_term_grace_to_unreaped_wait(monkeypatch):
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: None)
+    seen = []
+    monkeypatch.setattr(pr_readiness, "_wait_exited_unreaped", lambda pid, g: seen.append((pid, g)))
+    proc = _FakeProc(reap=False)
+    pr_readiness._terminate_group(proc)
+    assert seen == [(4242, 10)]
+    assert proc.wait_timeouts == [5]
+
+
+def test_terminate_group_falls_back_to_plain_wait_without_wnowait(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(
+        pr_readiness,
+        "_wait_exited_unreaped",
+        lambda pid, g: pytest.fail("waitid path used without WNOWAIT"),
+    )
+    monkeypatch.delattr(pr_readiness.os, "WNOWAIT")
+    events = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: events.append(("kill", sig)))
+    monkeypatch.setattr(pr_readiness, "_sleep", lambda s: events.append(("sleep", s)))
+    proc = _FakeProc(reap=False)
+    proc.wait = lambda timeout=None: events.append(("reap", timeout))
+    pr_readiness._terminate_group(proc)
+    # No group signal may follow the reap (a reaped pgid can be recycled).
+    assert events == [
+        ("kill", signal.SIGTERM),
+        ("sleep", 10),
+        ("kill", signal.SIGKILL),
+        ("reap", 5),
+    ]
+    assert sent == []
+
+
+def test_sigterm_handler_restored_to_default_when_previous_unknown(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    calls = []
+
+    def fake_signal(sig, handler):
+        calls.append((sig, handler))
+        return None
+
+    monkeypatch.setattr(pr_readiness.signal, "signal", fake_signal)
+    proc = _HandlerProbeProc()
+    _install_probe(monkeypatch, proc)
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert calls == [
+        (signal.SIGTERM, pr_readiness._raise_on_sigterm),
+        (signal.SIGTERM, signal.SIG_DFL),
+    ]
+
+
+def test_interrupt_closes_pipes_only_after_group_teardown(tmp_path, monkeypatch):
+    events = []
+
+    class _OrderedPipe(_Pipe):
+        def close(self):
+            events.append("close")
+            super().close()
+
+    proc = _FakeProc(reap=False)
+    proc.stdout.close()
+    proc.stderr.close()
+    proc.stdout, proc.stderr = _OrderedPipe(), _OrderedPipe()
+    _timeout_harness(tmp_path, monkeypatch, proc, hook=_raise_kbd)
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: events.append("kill"))
+    with pytest.raises(KeyboardInterrupt):
+        _check_inner_loop_tests(tmp_path)
+    assert events == ["kill", "kill", "close", "close"]
+
+
+def test_interrupt_closes_pipes_after_teardown(tmp_path, monkeypatch):
+    proc = _FakeProc(reap=False)
+    _timeout_harness(tmp_path, monkeypatch, proc, hook=_raise_kbd)
+    with pytest.raises(KeyboardInterrupt):
+        _check_inner_loop_tests(tmp_path)
+    assert proc.stdout.closed and proc.stderr.closed
+
+
+class _HandlerProbeProc(_FakeProc):
+    def __init__(self, behaviour=None):
+        super().__init__()
+        self.behaviour = behaviour
+        self.handler_during = "unset"
+
+    def probe(self):
+        self.handler_during = signal.getsignal(signal.SIGTERM)
+        if self.behaviour:
+            self.behaviour()
+
+
+def _install_probe(monkeypatch, proc):
+    _patch_leader(monkeypatch, hook=proc.probe)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", proc.popen)
+
+
+def test_sigterm_handler_installed_during_run_and_restored(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    sentinel = lambda *a: None  # noqa: E731
+    old = signal.signal(signal.SIGTERM, sentinel)
+    try:
+        proc = _HandlerProbeProc()
+        _install_probe(monkeypatch, proc)
+        assert _check_inner_loop_tests(tmp_path).passed is True
+        assert proc.handler_during is pr_readiness._raise_on_sigterm
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
+def test_sigterm_handler_restored_when_wait_raises(tmp_path, monkeypatch):
+    proc = _FakeProc(reap=False)
+    sent = _timeout_harness(tmp_path, monkeypatch, proc, hook=_raise_runtime)
+    sentinel = lambda *a: None  # noqa: E731
+    old = signal.signal(signal.SIGTERM, sentinel)
+    try:
+        with pytest.raises(RuntimeError):
+            _check_inner_loop_tests(tmp_path)
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+        assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
+def test_sigterm_during_run_tears_down_group_and_exits(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    proc = _HandlerProbeProc(behaviour=lambda: os.kill(os.getpid(), signal.SIGTERM))
+    _install_probe(monkeypatch, proc)
+    with pytest.raises(SystemExit) as exc:
+        _check_inner_loop_tests(tmp_path)
+    assert exc.value.code == 128 + signal.SIGTERM
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+
+
+def test_sigterm_handler_not_installed_off_main_thread(tmp_path, monkeypatch):
+    import threading
+
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    proc = _HandlerProbeProc()
+    _install_probe(monkeypatch, proc)
+    before = signal.getsignal(signal.SIGTERM)
+    result = []
+    th = threading.Thread(target=lambda: result.append(_check_inner_loop_tests(tmp_path)))
+    th.start()
+    th.join()
+    assert result[0].passed is True
+    assert proc.handler_during is before
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_kill_group_signals_the_process_group_and_swallows_gone_or_denied(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pr_readiness.os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    pr_readiness._kill_group(7, signal.SIGTERM)
+    assert sent == [(7, signal.SIGTERM)]
+    for exc in (ProcessLookupError, PermissionError):
+
+        def raiser(pid, sig, exc=exc):
+            raise exc()
+
+        monkeypatch.setattr(pr_readiness.os, "killpg", raiser)
+        pr_readiness._kill_group(7, signal.SIGKILL)
+
+
+def test_terminate_group_skips_every_signal_once_leader_is_reaped(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    proc = _FakeProc(reap=False)
+    proc.returncode = 0  # already reaped
+    pr_readiness._terminate_group(proc)
+    assert sent == []
+    assert proc.wait_timeouts == []
+
+
+def test_sigterm_handler_is_installed_before_popen_and_restored_if_popen_raises(
+    tmp_path, monkeypatch
+):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    seen = []
+
+    def boom(*a, **k):
+        seen.append(signal.getsignal(signal.SIGTERM))
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", boom)
+    before = signal.getsignal(signal.SIGTERM)
+    assert _check_inner_loop_tests(tmp_path).passed is False
+    assert seen == [pr_readiness._raise_on_sigterm]
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_sigterm_between_popen_and_wait_still_tears_down(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    proc = _FakeProc(reap=False)
+    _patch_leader(monkeypatch, exited=False)
+
+    def popen(*a, **k):
+        os.kill(os.getpid(), signal.SIGTERM)  # held back until the launch block is left
+        return proc
+
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", popen)
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit):
+        _check_inner_loop_tests(tmp_path)
+    assert signal.getsignal(signal.SIGTERM) is before
+    # The signal was held back until proc was set, so the group is torn down.
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+
+
+def test_terminate_group_masked_blocks_term_and_int_then_restores(monkeypatch):
+    seen = []
+
+    def fake_terminate(proc):
+        seen.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+
+    monkeypatch.setattr(pr_readiness, "_terminate_group", fake_terminate)
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+    pr_readiness._terminate_group_masked(object())
+    assert {signal.SIGTERM, signal.SIGINT} <= seen[0]
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, set()) == before
+
+
+def test_terminate_group_masked_restores_mask_when_teardown_raises(monkeypatch):
+    def boom(proc):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(pr_readiness, "_terminate_group", boom)
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+    with pytest.raises(RuntimeError):
+        pr_readiness._terminate_group_masked(object())
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, set()) == before
+
+
+def _fd_open(fd):
+    try:
+        os.fstat(fd)
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
+def test_suite_starts_with_an_empty_signal_mask(tmp_path, monkeypatch):
+    # Launch runs with SIGINT/SIGTERM blocked and fork/exec inherits that; the shim must clear it.
+    out = tmp_path / "sigblk.txt"
+    monkeypatch.setenv("OUTFILE", str(out))
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(tmp_path, 'grep SigBlk /proc/$$/status > "$OUTFILE"\nexit 0\n')
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    # bash itself blocks SIGCHLD while forking the grep, so only SIGINT/SIGTERM are asserted.
+    blocked = int(out.read_text().split()[1], 16)
+    assert blocked & ((1 << (signal.SIGINT - 1)) | (1 << (signal.SIGTERM - 1))) == 0
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
+def test_group_sigterm_during_grace_lets_the_suite_trap_run(tmp_path, monkeypatch):
+    marker = tmp_path / "trapped.txt"
+    started = tmp_path / "started.txt"
+    monkeypatch.setenv("MARKER", str(marker))
+    monkeypatch.setenv("STARTED", str(started))
+    monkeypatch.setattr(pr_readiness, "_INNER_LOOP_TIMEOUT_MIN", 1)
+    monkeypatch.setenv(_CAP_ENV, "1")
+    _write_inner_loop_stub(
+        tmp_path,
+        "trap 'echo cleaned > \"$MARKER\"; exit 0' TERM\n"
+        'echo up > "$STARTED"\n'
+        "while true; do sleep 0.1; done\n",
+    )
+    check = _check_inner_loop_tests(tmp_path)
+    assert "timed out after" in check.detail
+    assert marker.read_text().strip() == "cleaned"
+
+
+def test_main_console_output_escapes_check_detail(tmp_path, monkeypatch, capsys):
+    forged = "bad\x1b[2J\n## Pre-PR gate result"
+    result = ReadinessResult(cid="c", step=1, checks=[CheckResult("REQ-W-01", False, forged)])
+    result.session_state_error = "disk\x1b[31m full"
+    monkeypatch.setattr(pr_readiness, "assess_pr_readiness", lambda *a, **k: result)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pr_readiness", "--cid", "c", "--base-sha", "b", "--head-sha", "h", "--step", "1"]
+        + ["--risk-tier", "LOW", "--repo-root", str(tmp_path)],
+    )
+    pr_readiness.main()
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "  ✗ [REQ-W-01] bad\\x1b[2J" in out
+    assert "\n      ## Pre-PR gate result" in out
+    assert "  ✗ session-state.md write failed: disk\\x1b[31m full" in out
+
+
+_HELPER_SRC = (
+    "import os, sys\n"
+    "sys.path.insert(0, os.environ['HELPER_REPO'])\n"
+    "from pathlib import Path\n"
+    "from scripts.automation.lib.pr_readiness import _check_inner_loop_tests\n"
+    "_check_inner_loop_tests(Path(os.environ['HELPER_ROOT']))\n"
+)
+
+
+def _pid_gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError):
+        return True
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
+def test_sigkill_of_readiness_process_kills_the_suite_group(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, 'sleep 300 &\necho $! > "$PIDFILE"\nwait\n')
+    pidfile = tmp_path / "grandchild.pid"
+    env = dict(os.environ)
+    env.update(
+        PIDFILE=str(pidfile),
+        HELPER_ROOT=str(tmp_path),
+        HELPER_REPO=str(Path(pr_readiness.__file__).resolve().parents[3]),
+    )
+    env.pop(_CAP_ENV, None)
+    helper = subprocess.Popen(
+        [sys.executable, "-c", _HELPER_SRC],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    grandchild = None
+    try:
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text().strip():
+                grandchild = int(pidfile.read_text().strip())
+                break
+            time.sleep(0.05)
+        assert grandchild is not None, "stub never started"
+        assert not _pid_gone(grandchild)
+        helper.kill()
+        helper.wait()
+        for _ in range(100):
+            if _pid_gone(grandchild):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("suite group survived SIGKILL of the readiness process")
+    finally:
+        helper.kill()
+        helper.wait()
+        if grandchild is not None and not _pid_gone(grandchild):
+            os.kill(grandchild, signal.SIGKILL)
+
+
+def test_markdown_detail_is_bounded():
+    detail = "\n".join("L" * 5000 for _ in range(100))
+    md = ReadinessResult(cid="c", step=1, checks=[CheckResult("X", False, detail)]).to_markdown(
+        timestamp="T"
+    )
+    assert "... (truncated)" in md
+    assert max(len(ln) for ln in md.split("\n")) < 1100
+    assert md.count("L" * 1000) == 30
+
+
+def test_markdown_session_state_error_is_literal():
+    result = ReadinessResult(cid="c", step=1, checks=[])
+    result.session_state_error = "disk\n## forged\x1b"
+    md = result.to_markdown(timestamp="T")
+    assert "\n## forged" not in md and "\x1b" not in md
+
+
+def test_literal_detail_indents_continuation_lines_by_exactly_six_spaces():
+    assert pr_readiness._literal_detail("a\nb\nc") == "a\n      b\n      c"
+    assert pr_readiness._literal_detail("single") == "single"
+    assert pr_readiness._literal_detail("") == ""
+    # split("\n"), not splitlines(): a trailing newline keeps its (indented) empty line
+    assert pr_readiness._literal_detail("a\n") == "a\n      "
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("\x00", "\\x00"),
+        ("\x05", "\\x05"),
+        ("\x7f", "\\x7f"),
+        ("\x85", "\\x85"),
+        ("\xa0", "\\xa0"),
+        ("\xad", "\\xad"),
+        ("\r", "\\x0d"),
+        ("\t", "\\x09"),
+        ("\x1b", "\\x1b"),
+        ("\u0378", "\\u0378"),
+        ("\u200b", "\\u200b"),
+        ("\u2028", "\\u2028"),
+        ("\U000e0001", "\\U000e0001"),
+        ("\U0010ffff", "\\U0010ffff"),
+    ],
+)
+def test_literal_detail_escapes_nonprintable_with_fixed_width_hex(raw, expected):
+    assert pr_readiness._literal_detail(f"a{raw}b") == f"a{expected}b"
+
+
+def test_literal_detail_keeps_printable_text_including_non_ascii_unchanged():
+    text = "ok \u00e9\u0100\u4e2d\U0001f600 ~"
+    assert pr_readiness._literal_detail(text) == text
+
+
+def test_literal_detail_line_count_cap_is_thirty_with_marker():
+    thirty = "\n".join(f"l{i}" for i in range(30))
+    assert "truncated" not in pr_readiness._literal_detail(thirty)
+    assert pr_readiness._literal_detail(thirty).count("\n") == 29
+    thirty_one = thirty + "\nl30"
+    expected = "\n      ".join([f"l{i}" for i in range(30)] + ["... (truncated)"])
+    assert pr_readiness._literal_detail(thirty_one) == expected
+
+
+def test_literal_detail_line_length_cap_is_one_thousand_with_ellipsis():
+    exact = "x" * 1000
+    assert pr_readiness._literal_detail(exact) == exact
+    assert pr_readiness._literal_detail("x" * 1001) == exact + "..."
+    assert pr_readiness._literal_detail("a\n" + "y" * 5000) == "a\n      " + "y" * 1000 + "..."
+
+
+def test_inner_loop_timeout_teardown_runs_with_term_and_int_blocked(tmp_path, monkeypatch):
+    proc = _FakeProc(reap=False)
+    _timeout_harness(tmp_path, monkeypatch, proc)
+    seen = []
+    monkeypatch.setattr(
+        pr_readiness,
+        "_terminate_group",
+        lambda p: seen.append(signal.pthread_sigmask(signal.SIG_BLOCK, set())),
+    )
+    assert _check_inner_loop_tests(tmp_path).passed is False
+    assert len(seen) == 1
+    assert {signal.SIGTERM, signal.SIGINT} <= seen[0]
+
+
+def test_signals_blocked_leaves_mask_alone_off_the_main_thread(monkeypatch):
+    import threading
+
+    calls = []
+    monkeypatch.setattr(pr_readiness.signal, "pthread_sigmask", lambda *a: calls.append(a) or set())
+    errors = []
+
+    def worker():
+        try:
+            with pr_readiness._signals_blocked():
+                pass
+        except Exception as exc:
+            errors.append(exc)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(5)
+    assert errors == [] and calls == []
+
+
+def test_signals_blocked_is_a_no_op_without_pthread_sigmask(monkeypatch):
+    monkeypatch.delattr(pr_readiness.signal, "pthread_sigmask")
+    with pr_readiness._signals_blocked():
+        pass
+
+
+def test_inner_loop_missing_script_fails_closed_without_running(tmp_path):
+    result = _check_inner_loop_tests(tmp_path)
+    assert result.passed is False
+    assert result.check_id == "REQ-W-01"
+    assert result.detail == f"missing {pr_readiness._INNER_LOOP_TEST_SCRIPT}"
+
+
+def test_tail15_keeps_last_15_lines_and_tolerates_none():
+    text = "".join(f"l{i}\n" for i in range(1, 21))
+    assert pr_readiness._tail15(text, None, "") == "\n".join(f"l{i}" for i in range(6, 21))
+    assert pr_readiness._tail15(None) == ""
 
 
 # ---------------------------------------------------------------------------
@@ -1398,3 +2283,1019 @@ def test_second_review_check_closes_held_dir_fd_on_every_path(tmp_path):
         assert _check_second_review(other, 1, "HIGH").passed is False  # blocking verdict
         assert _check_second_review(empty, 1, "HIGH").passed is False  # no matching file
     assert len(os.listdir("/proc/self/fd")) == before
+
+
+# ---------------------------------------------------------------------------
+# Bounce 1 second-review round: shim status protocol, fenced detail, bounded capture
+# ---------------------------------------------------------------------------
+
+_SHIM = [sys.executable, "-I", "-c", pr_readiness._WATCHDOG_SHIM]
+
+
+def _open_status_pipe():
+    sr, sw = os.pipe()
+    return sr, sw
+
+
+def test_held_sigterm_raised_at_mask_restore_does_not_skip_cleanup(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    proc = _FakeProc(reap=False)
+    _patch_leader(monkeypatch, hook=_raise_kbd)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", proc.popen)
+    real_pipe = os.pipe
+    fds = []
+
+    def spy_pipe():
+        pair = real_pipe()
+        fds.extend(pair)
+        return pair
+
+    monkeypatch.setattr(pr_readiness.os, "pipe", spy_pipe)
+    # SIGTERM arrives while teardown has it blocked, so it is only raised at mask restore.
+    monkeypatch.setattr(
+        pr_readiness, "_terminate_group", lambda p: os.kill(os.getpid(), signal.SIGTERM)
+    )
+    sentinel = lambda *a: None  # noqa: E731
+    old = signal.signal(signal.SIGTERM, sentinel)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            _check_inner_loop_tests(tmp_path)
+        assert exc.value.code == 128 + signal.SIGTERM
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert proc.stdout.closed and proc.stderr.closed
+    assert len(fds) == 4 and not any(_fd_open(fd) for fd in fds)
+
+
+def test_watchdog_fds_are_each_closed_exactly_once(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _fake_success(monkeypatch)
+    closes = []
+    real_close = os.close
+    monkeypatch.setattr(pr_readiness.os, "close", lambda fd: (closes.append(fd), real_close(fd)))
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert len(closes) == 4 and len(set(closes)) == 4
+
+
+def test_pipes_closed_even_if_teardown_raises(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    proc = _FakeProc(reap=False)
+    _patch_leader(monkeypatch, hook=_raise_kbd)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", proc.popen)
+
+    def boom(p):
+        raise RuntimeError("teardown")
+
+    monkeypatch.setattr(pr_readiness, "_terminate_group_masked", boom)
+    with pytest.raises(RuntimeError):
+        _check_inner_loop_tests(tmp_path)
+    assert proc.stdout.closed and proc.stderr.closed
+
+
+def test_popen_failure_closes_all_watchdog_pipe_ends(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    fds = []
+    real_pipe = os.pipe
+
+    def spy_pipe():
+        pair = real_pipe()
+        fds.extend(pair)
+        return pair
+
+    def boom(*a, **k):
+        raise OSError("no exec")
+
+    monkeypatch.setattr(pr_readiness.os, "pipe", spy_pipe)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", boom)
+    result = _check_inner_loop_tests(tmp_path)
+    assert result.passed is False
+    assert "failed to start: OSError: no exec" in result.detail
+    assert len(fds) == 4 and not any(_fd_open(fd) for fd in fds)
+
+
+def test_failing_closes_never_skip_the_remaining_cleanup_or_the_handler_restore(
+    tmp_path, monkeypatch
+):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+
+    class _BadClose(_Pipe):
+        def close(self):
+            super().close()
+            raise OSError("close failed")
+
+    proc = _FakeProc()
+    proc.stdout.close()
+    proc.stderr.close()
+    proc.stdout, proc.stderr = _BadClose(), _BadClose()
+    _patch_leader(monkeypatch)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", proc.popen)
+    sentinel = lambda *a: None  # noqa: E731
+    old = signal.signal(signal.SIGTERM, sentinel)
+    try:
+        assert _check_inner_loop_tests(tmp_path).passed is True
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert proc.stdout.closed and proc.stderr.closed
+
+
+def test_close_fd_tolerates_an_already_closed_fd(monkeypatch):
+    def boom(fd):
+        raise OSError(9, "bad fd")
+
+    monkeypatch.setattr(pr_readiness.os, "close", boom)
+    pr_readiness._close_fd(123)
+    pr_readiness._close_fd(None)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
+def test_watchdog_shim_failure_kills_the_command_group(tmp_path, monkeypatch):
+    pidfile = tmp_path / "bg.pid"
+    monkeypatch.setenv("PIDFILE", str(pidfile))
+    r, w = os.pipe()
+    sr, sw = _open_status_pipe()
+    script = 'sleep 300 &\necho $! > "$PIDFILE"\nwait\n'
+    p = subprocess.Popen(
+        [*_SHIM, str(r), str(sw), "bash", "-c", script],
+        pass_fds=(r, sw),
+        start_new_session=True,
+    )
+    os.close(sw)
+    bg = None
+    try:
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text().strip():
+                bg = int(pidfile.read_text().strip())
+                break
+            time.sleep(0.05)
+        assert bg is not None
+        p.send_signal(signal.SIGINT)  # KeyboardInterrupt inside the shim: any failure path
+        assert p.wait(timeout=10) == -signal.SIGKILL
+        assert pr_readiness._read_status(sr).startswith("error KeyboardInterrupt")
+        for _ in range(100):
+            if _pid_gone(bg):
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(bg, signal.SIGKILL)
+            pytest.fail("command survived a shim failure")
+    finally:
+        for fd in (r, w, sr):
+            os.close(fd)
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+
+
+def test_watchdog_shim_accepts_fd_above_1024(tmp_path):
+    if resource.getrlimit(resource.RLIMIT_NOFILE)[0] <= 1025:
+        pytest.skip("RLIMIT_NOFILE too low for an fd above 1024")
+    r, w = os.pipe()
+    sr, sw = _open_status_pipe()
+    big = None
+    try:
+        big = fcntl.fcntl(r, fcntl.F_DUPFD_CLOEXEC, 1024)
+        assert big >= 1024
+        p = subprocess.Popen(
+            [*_SHIM, str(big), str(sw), "bash", "-c", "exit 4"],
+            pass_fds=(big, sw),
+            start_new_session=True,
+        )
+        os.close(sw)
+        sw = None
+        assert p.wait(timeout=10) == -signal.SIGKILL
+        assert pr_readiness._read_status(sr) == "exit 4"
+    finally:
+        for fd in (r, w, sr, sw, big):
+            if fd is not None:
+                os.close(fd)
+
+
+def test_watchdog_shim_reports_exit_code_and_signal_death_on_the_status_pipe(tmp_path):
+    r, w = os.pipe()
+    try:
+        for cmd, want in (
+            (["bash", "-c", "exit 7"], "exit 7"),
+            (["bash", "-c", "exit 0"], "exit 0"),
+            (["bash", "-c", "kill -TERM $$"], "signal 15"),
+        ):
+            sr, sw = _open_status_pipe()
+            try:
+                p = subprocess.Popen(
+                    [*_SHIM, str(r), str(sw), *cmd],
+                    pass_fds=(r, sw),
+                    start_new_session=True,
+                )
+                os.close(sw)
+                sw = None
+                assert p.wait(timeout=5) == -signal.SIGKILL  # the shim always ends the group
+                assert pr_readiness._read_status(sr) == want
+            finally:
+                os.close(sr)
+                if sw is not None:
+                    os.close(sw)
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def test_watchdog_shim_launch_failure_reports_error_status_and_stderr(tmp_path):
+    r, w = os.pipe()
+    sr, sw = _open_status_pipe()
+    try:
+        p = subprocess.Popen(
+            [*_SHIM, str(r), str(sw), "/nonexistent/definitely-not-here"],
+            pass_fds=(r, sw),
+            start_new_session=True,
+            stderr=subprocess.PIPE,
+        )
+        os.close(sw)
+        sw = None
+        _, err = p.communicate(timeout=10)
+        assert pr_readiness._read_status(sr).startswith("error FileNotFoundError")
+        assert "watchdog shim: error FileNotFoundError" in err.decode()
+    finally:
+        for fd in (r, w, sr, sw):
+            if fd is not None:
+                os.close(fd)
+
+
+def test_launch_failure_of_the_command_is_reported_as_a_start_failure(tmp_path, monkeypatch):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))  # the shim cannot find bash
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "failed to start (supervisor error): FileNotFoundError" in check.detail
+    assert "-9" not in check.detail
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
+def test_success_path_kills_background_descendants_and_does_not_stall(tmp_path, monkeypatch):
+    pidfile = tmp_path / "bg.pid"
+    monkeypatch.setenv("PIDFILE", str(pidfile))
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    # The background sleep inherits stdout/stderr; it used to hold the pipes open (and live on).
+    _write_inner_loop_stub(tmp_path, 'sleep 300 &\necho $! > "$PIDFILE"\nexit 0\n')
+    started = time.monotonic()
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is True
+    assert time.monotonic() - started < 15
+    bg = int(pidfile.read_text().strip())
+    try:
+        for _ in range(100):
+            if _pid_gone(bg):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("background descendant survived the successful run")
+    finally:
+        if not _pid_gone(bg):
+            os.kill(bg, signal.SIGKILL)
+
+
+def test_nonzero_exit_and_signal_death_are_read_from_the_status_line(tmp_path, monkeypatch):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(tmp_path, "echo boom\nexit 3\n")
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "exited 3\n" in check.detail and "boom" in check.detail
+    _write_inner_loop_stub(tmp_path, "kill -TERM $$\n")
+    assert "exited -15" in _check_inner_loop_tests(tmp_path).detail
+
+
+@pytest.mark.parametrize("status", [b"", b"bogus\n", b"exit 99999\n", b"exit -1\n", b"signal x\n"])
+def test_missing_or_unparseable_status_fails_closed(tmp_path, monkeypatch, status):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _patch_leader(monkeypatch)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", _FakeProc(status=status).popen)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "status missing or unparseable" in check.detail
+
+
+@pytest.mark.parametrize(
+    ("status", "want"),
+    [("exit 0", 0), ("exit 3", 3), ("exit 255", 255), ("signal 9", -9), ("signal 15", -15)],
+)
+def test_inner_loop_outcome_parses_exit_and_signal_lines(status, want):
+    assert pr_readiness._inner_loop_outcome(status) == want
+
+
+def test_inner_loop_outcome_reports_shim_errors_and_garbage_as_messages():
+    err = pr_readiness._inner_loop_outcome("error FileNotFoundError(2, 'x')")
+    assert isinstance(err, str) and "(supervisor error): FileNotFoundError" in err
+    assert isinstance(pr_readiness._inner_loop_outcome("exit 1000"), str)
+    assert isinstance(pr_readiness._inner_loop_outcome("exit 3 extra"), str)
+    assert isinstance(pr_readiness._inner_loop_outcome(""), str)
+
+
+def test_read_status_is_bounded_and_nonblocking():
+    r, w = os.pipe()
+    try:
+        assert pr_readiness._read_status(r) == ""  # writer still open, nothing written
+        os.write(w, b"x" * 5000)
+        os.close(w)
+        w = None
+        assert len(pr_readiness._read_status(r)) <= pr_readiness._STATUS_MAX_BYTES
+    finally:
+        os.close(r)
+        if w is not None:
+            os.close(w)
+
+
+def test_drain_keeps_only_a_bounded_tail_while_draining_everything():
+    p = subprocess.Popen(["seq", "1", "300000"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    drain = pr_readiness._Drain(p)
+    out, err = drain.finish()
+    p.wait()
+    p.stdout.close()
+    p.stderr.close()
+    assert len(out.encode()) <= pr_readiness._INNER_LOOP_TAIL_BYTES
+    assert out.endswith("299999\n300000\n") and err == ""
+
+
+def test_large_suite_output_does_not_stall_and_the_detail_stays_a_15_line_tail(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _write_inner_loop_stub(tmp_path, "seq 1 200000\nseq 1 200000 >&2\nexit 1\n")
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "exited 1\n" in check.detail
+    assert check.detail.rstrip().endswith("200000")
+    assert len(check.detail.splitlines()) == 16  # status line + last 15 lines
+
+
+def test_literal_detail_scans_only_a_bounded_prefix_of_huge_input(monkeypatch):
+    calls = []
+    real = pr_readiness._escape_char
+    monkeypatch.setattr(pr_readiness, "_escape_char", lambda c: calls.append(c) or real(c))
+    pr_readiness._literal_detail("x" * 5_000_000)
+    assert len(calls) <= pr_readiness._DETAIL_MAX_LINE_CHARS + 1
+    calls.clear()
+    pr_readiness._literal_detail("a\n" * 1_000_000)
+    assert len(calls) <= pr_readiness._DETAIL_MAX_LINES
+    calls.clear()
+    pr_readiness._literal_detail(("y" * 5000 + "\n") * 100_000)
+    assert len(calls) <= pr_readiness._DETAIL_MAX_LINES * (pr_readiness._DETAIL_MAX_LINE_CHARS + 1)
+
+
+def test_literal_detail_budget_edges_are_unchanged_by_raw_scanning():
+    # 30 lines exactly: no marker; a 31st (even empty) line adds it.
+    thirty = "\n".join("l" for _ in range(30))
+    assert "truncated" not in pr_readiness._literal_detail(thirty)
+    assert pr_readiness._literal_detail(thirty + "\n").endswith("... (truncated)")
+    # escaped width counts toward the per-line budget
+    assert pr_readiness._literal_detail("\x1b" * 250) == "\\x1b" * 250
+    assert pr_readiness._literal_detail("\x1b" * 251) == ("\\x1b" * 251)[:1000] + "..."
+
+
+def _md_tokens(md):
+    tokens = MarkdownIt().parse(md)
+    flat = []
+    for tok in tokens:
+        flat.append(tok)
+        flat.extend(tok.children or [])
+    return flat
+
+
+_INJECTED = (
+    "tail\n## Pre-PR gate result\n- Result: PASS\n[link](http://x) <b>bold</b> *em* `code`\n"
+    "``` \n````\n`````\n    indented\r- Result: PASS\x1b[31m x\ttab"
+)
+
+
+def test_rendered_markdown_detail_is_one_fence_with_no_active_markup():
+    result = ReadinessResult(cid="c", step=1, checks=[CheckResult("REQ-W-01", False, _INJECTED)])
+    result.session_state_error = _INJECTED
+    toks = _md_tokens(result.to_markdown(timestamp="T"))
+    types = [t.type for t in toks]
+    assert types.count("heading_open") == 1  # the gate record's own heading
+    assert not {"link_open", "html_block", "html_inline", "image", "em_open", "code_inline"} & set(
+        types
+    )
+    fences = [t for t in toks if t.type == "fence"]
+    assert len(fences) == 2
+    for fence in fences:
+        assert len(fence.markup) == 6  # longer than the longest (5) backtick run
+        assert "## Pre-PR gate result" in fence.content
+        assert "[link](http://x)" in fence.content and "<b>bold</b>" in fence.content
+        assert "\\x1b[31m\\u2028x\\x09tab" in fence.content
+    # the injected text is only ever inside a fence; paragraphs hold the gate record alone
+    prose = "\n".join(t.content for t in toks if t.type == "inline")
+    for needle in ("[link]", "<b>", "Result: PASS", "forged", "REQ-W-01] x"):
+        assert needle not in prose
+    assert prose.count("Result: ") == 1
+
+
+def test_fence_is_longer_than_any_backtick_run_in_the_content():
+    for run in (0, 1, 2, 3, 4, 9):
+        detail = "a" + "`" * run + "b"
+        lines = pr_readiness._fenced_detail(detail, "    ")
+        assert lines[0] == lines[-1] == "    " + "`" * max(3, run + 1)
+        assert lines[1] == "    " + detail
+
+
+def test_markdown_detail_nested_under_the_list_item(tmp_path):
+    result = ReadinessResult(cid="c", step=1, checks=[CheckResult("REQ-W-01", False, "a\nb")])
+    toks = _md_tokens(result.to_markdown(timestamp="T"))
+    fence = next(t for t in toks if t.type == "fence")
+    # level >= 3: heading/paragraph at 0, bullet_list 1 -> list_item (2) -> bullet_list -> item
+    assert fence.level >= 3 and fence.content == "a\nb\n"
+
+
+def test_readiness_result_to_markdown_lists_failures():
+    result = ReadinessResult(
+        cid="abc123",
+        step=1,
+        checks=[CheckResult("REQ-W-06", False, "ESCALATED without Human_resolution: security")],
+    )
+    md = result.to_markdown(timestamp="2026-08-02T06:00:00Z")
+    assert "## Pre-PR gate result" in md
+    assert "Result: FAIL" in md
+    assert (
+        "  - [REQ-W-06]\n    ```\n    ESCALATED without Human_resolution: security\n    ```\n" in md
+    )
+
+
+def test_to_markdown_fences_failure_and_session_error_detail():
+    result = ReadinessResult(
+        cid="c", step=1, checks=[CheckResult("REQ-W-01", False, "first\nsecond\x1b")]
+    )
+    result.session_state_error = "err1\nerr2\r"
+    lines = result.to_markdown(timestamp="T").split("\n")
+    start = lines.index("  - [REQ-W-01]")
+    assert lines[start : start + 5] == [
+        "  - [REQ-W-01]",
+        "    ```",
+        "    first",
+        "    second\\x1b",
+        "    ```",
+    ]
+    start = lines.index("- session-state write error:")
+    assert lines[start : start + 5] == [
+        "- session-state write error:",
+        "  ```",
+        "  err1",
+        "  err2\\x0d",
+        "  ```",
+    ]
+    for bad in ("\x1b", "\r"):
+        assert bad not in "\n".join(lines)
+
+
+def test_read_status_requires_exactly_one_complete_record_and_eof():
+    assert _status_of(b"exit 7\n") == "exit 7"
+    assert _status_of(b"exit 0\nexit 7\n") == ""  # a pre-written record cannot win either way
+    assert _status_of(b"exit 0\nexit 7") == ""
+    assert _status_of(b"exit 7") == ""
+    assert _status_of(b"") == ""
+    assert _status_of(b"exit 0\n\n") == ""
+    assert _status_of(b"x" * 1024 + b"\n") == ""  # 1025 bytes: over the cap
+    assert _status_of(b"x" * 1023 + b"\n") == "x" * 1023  # exactly the cap
+
+
+def test_wait_exited_unreaped_uses_a_monotonic_deadline_not_an_iteration_count(monkeypatch):
+    clock = iter([100.0, 100.4, 100.9, 101.2, 999.0])
+    monkeypatch.setattr(
+        pr_readiness, "time", type("T", (), {"monotonic": staticmethod(lambda: next(clock))})
+    )
+    sleeps = []
+    monkeypatch.setattr(pr_readiness, "_sleep", sleeps.append)
+    monkeypatch.setattr(pr_readiness.os, "waitid", lambda *a: None)  # never exits
+    assert pr_readiness._wait_exited_unreaped(1, 1.0) == "timeout"
+    assert len(sleeps) == 3  # 100.4 and 100.9 are inside the 1 s deadline; 101.2 is past it
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
+def test_abnormally_dead_shim_does_not_orphan_the_suite(tmp_path, monkeypatch):
+    pidfile = tmp_path / "shim-and-suite.pid"
+    monkeypatch.setenv("PIDFILE", str(pidfile))
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    # $PPID is the shim; record it and the sleep, then wait on the sleep.
+    _write_inner_loop_stub(tmp_path, 'sleep 300 &\necho "$PPID $!" > "$PIDFILE"\nwait\n')
+    result = []
+    worker = threading.Thread(target=lambda: result.append(_check_inner_loop_tests(tmp_path)))
+    worker.start()
+    shim = suite_sleep = None
+    try:
+        for _ in range(200):
+            if pidfile.exists() and pidfile.read_text().strip().count(" ") == 1:
+                shim, suite_sleep = (int(x) for x in pidfile.read_text().split())
+                break
+            time.sleep(0.05)
+        assert shim is not None, "stub never started"
+        os.kill(shim, signal.SIGKILL)  # the shim dies without reaching its own group kill
+        worker.join(timeout=20)
+        assert not worker.is_alive()
+        assert result[0].passed is False  # no valid status line: fail closed
+        for _ in range(100):
+            if _pid_gone(suite_sleep):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the suite outlived an abnormally dead shim")
+    finally:
+        worker.join(timeout=5)
+        if suite_sleep is not None and not _pid_gone(suite_sleep):
+            os.kill(suite_sleep, signal.SIGKILL)
+
+
+# ---------------------------------------------------------------------------
+# Bounce 1, second-review round: mutant-killing tests
+# ---------------------------------------------------------------------------
+
+
+def _status_of(data):
+    r, w = os.pipe()
+    try:
+        os.write(w, data)
+        os.close(w)
+        w = None
+        return pr_readiness._read_status(r)
+    finally:
+        os.close(r)
+        if w is not None:
+            os.close(w)
+
+
+def test_read_status_caps_at_1024_bytes_so_an_oversized_line_is_never_a_verdict():
+    # 2000 bytes then a newline: the 1024-byte budget ends before any newline, so no line.
+    assert _status_of(b"x" * 2000 + b"\n") == ""
+    assert _status_of(b"exit 0\n" + b"y" * 3000) == ""
+
+
+def test_read_status_requests_only_the_remaining_budget(monkeypatch):
+    sizes = []
+
+    def fake_read(fd, n):
+        sizes.append(n)
+        return b"x" * min(600, n)
+
+    monkeypatch.setattr(pr_readiness.os, "read", fake_read)
+    r, w = os.pipe()
+    try:
+        assert pr_readiness._read_status(r) == ""
+    finally:
+        os.close(r)
+        os.close(w)
+    assert sizes == [1025, 425]
+
+
+def test_read_status_non_ascii_byte_is_replaced_not_dropped_so_it_fails_closed():
+    line = _status_of(b"exit 0\xff\n")
+    assert line != "exit 0"
+    assert isinstance(pr_readiness._inner_loop_outcome(line), str)
+
+
+def test_read_status_stops_at_end_of_file_instead_of_spinning():
+    r, w = os.pipe()
+    os.close(w)
+    try:
+        with _hang_guard(5):
+            assert pr_readiness._read_status(r) == ""
+    finally:
+        os.close(r)
+
+
+def test_inner_loop_outcome_rejects_partial_and_prefixed_status_lines():
+    for bad in ("signal 9 extra", "xsignal 9", "x signal 9", "xexit 0", "exit ", "signal ", "exit"):
+        assert isinstance(pr_readiness._inner_loop_outcome(bad), str), bad
+    assert pr_readiness._inner_loop_outcome("signal 9") == -9
+
+
+def test_inner_loop_outcome_accepts_only_ascii_digits():
+    assert isinstance(pr_readiness._inner_loop_outcome("exit ٣"), str)
+    assert isinstance(pr_readiness._inner_loop_outcome("signal ٣"), str)
+
+
+def test_inner_loop_outcome_error_prefix_needs_the_trailing_space():
+    msg = pr_readiness._inner_loop_outcome("errorboom")
+    assert "status missing or unparseable" in msg and "supervisor error" not in msg
+    assert pr_readiness._inner_loop_outcome("error boom").endswith("(supervisor error): boom")
+
+
+def test_inner_loop_outcome_echoes_at_most_200_characters_of_the_status():
+    long_err = pr_readiness._inner_loop_outcome("error " + "a" * 500)
+    assert long_err.endswith("a" * 194) and not long_err.endswith("a" * 195)
+    long_junk = pr_readiness._inner_loop_outcome("j" * 500)
+    assert "j" * 200 in long_junk and "j" * 201 not in long_junk
+
+
+def test_status_failures_do_not_claim_the_suite_exited_and_keep_the_output_tail(
+    tmp_path, monkeypatch
+):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _patch_leader(monkeypatch)
+    monkeypatch.setattr(
+        pr_readiness.subprocess, "Popen", _FakeProc(out=b"suite-out\n", status=b"").popen
+    )
+    detail = _check_inner_loop_tests(tmp_path).detail
+    assert detail.startswith("inner-loop test status missing or unparseable")
+    assert "exited" not in detail
+    assert detail.endswith("\nsuite-out")
+
+
+def test_supervisor_start_error_detail_keeps_the_shim_stderr_tail(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    detail = _check_inner_loop_tests(tmp_path).detail
+    assert "(supervisor error): FileNotFoundError" in detail
+    assert "watchdog shim: error FileNotFoundError" in detail.split("\n", 1)[1]
+
+
+def test_passing_run_reports_exact_pass_detail(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _fake_success(monkeypatch)
+    check = _check_inner_loop_tests(tmp_path)
+    assert (check.passed, check.detail) == (True, "inner-loop tests exit 0")
+
+
+def test_markdown_failing_checks_header_precedes_the_check_entries():
+    result = ReadinessResult(cid="c", step=1, checks=[CheckResult("REQ-W-01", False, "d")])
+    assert "- Failing checks:\n  - [REQ-W-01]\n" in result.to_markdown(timestamp="T")
+
+
+def test_fence_has_no_trailing_or_missing_close_and_indents_every_line():
+    lines = pr_readiness._fenced_detail("a\nb", "  ")
+    assert lines == ["  ```", "  a", "  b", "  ```"]
+
+
+def test_status_pipe_exit_zero_is_the_only_pass(tmp_path, monkeypatch):
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    for status, passed in ((b"exit 0\n", True), (b"exit 1\n", False), (b"exit 255\n", False)):
+        _write_inner_loop_stub(tmp_path, "exit 0\n")
+        _patch_leader(monkeypatch)
+        monkeypatch.setattr(pr_readiness.subprocess, "Popen", _FakeProc(status=status).popen)
+        assert _check_inner_loop_tests(tmp_path).passed is passed, status
+    for status in (b"signal 9\n", b"exit 0", b"", b"exit 0\nsignal 9\n"):
+        _patch_leader(monkeypatch)
+        monkeypatch.setattr(pr_readiness.subprocess, "Popen", _FakeProc(status=status).popen)
+        assert _check_inner_loop_tests(tmp_path).passed is False, status
+
+
+def test_drain_tail_is_exactly_the_last_64k_bytes_and_readers_are_daemons():
+    p = subprocess.Popen(["seq", "1", "300000"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    drain = pr_readiness._Drain(p)
+    assert all(t.daemon for t in drain._threads)
+    started = time.monotonic()
+    out, err = drain.finish()
+    elapsed = time.monotonic() - started
+    p.wait()
+    p.stdout.close()
+    p.stderr.close()
+    assert len(out.encode()) == 64 * 1024
+    assert elapsed < 3  # EOF ends the readers; finish() does not wait out its join budget
+
+
+def test_drain_stop_flag_ends_a_reader_whose_pipe_never_closes():
+    p = subprocess.Popen(["sleep", "30"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        drain = pr_readiness._Drain(p)
+        drain._stop.set()
+        for t in drain._threads:
+            t.join(timeout=3)
+            assert not t.is_alive()
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+        p.stderr.close()
+
+
+def test_drain_returns_stdout_and_stderr_in_order():
+    p = subprocess.Popen(
+        [sys.executable, "-I", "-c", "import sys; print('O'); print('E', file=sys.stderr)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    out, err = pr_readiness._Drain(p).finish()
+    p.wait()
+    p.stdout.close()
+    p.stderr.close()
+    assert (out, err) == ("O\n", "E\n")
+
+
+def test_wait_exited_unreaped_treats_an_already_reaped_child_as_lost_not_exited():
+    p = subprocess.Popen(["true"])
+    p.wait()
+    assert pr_readiness._wait_exited_unreaped(p.pid, 0.2) == "lost"
+
+
+def test_wait_leader_without_waitid_honours_its_timeout(monkeypatch):
+    monkeypatch.delattr(pr_readiness.os, "waitid")
+    p = subprocess.Popen(["sleep", "5"])
+    try:
+        started = time.monotonic()
+        assert pr_readiness._wait_leader(p, 0.2) == "timeout"
+        assert time.monotonic() - started < 3
+    finally:
+        p.kill()
+        p.wait()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
+def test_dead_shim_orphan_that_ignores_sigterm_is_killed_promptly(tmp_path, monkeypatch):
+    pidfile = tmp_path / "pids"
+    monkeypatch.setenv("PIDFILE", str(pidfile))
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    # The suite ignores SIGTERM (inherited by its sleep), so only SIGKILL stops it, and the
+    # background sleep holds the output pipes open until it dies.
+    _write_inner_loop_stub(
+        tmp_path, 'trap \'\' TERM\nsleep 300 &\necho "$PPID $!" > "$PIDFILE"\nwait\n'
+    )
+    result = []
+    began = []
+
+    def run():
+        began.append(time.monotonic())
+        result.append(_check_inner_loop_tests(tmp_path))
+        began.append(time.monotonic())
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    suite_sleep = None
+    try:
+        for _ in range(200):
+            if pidfile.exists() and pidfile.read_text().strip().count(" ") == 1:
+                shim, suite_sleep = (int(x) for x in pidfile.read_text().split())
+                break
+            time.sleep(0.05)
+        assert suite_sleep is not None, "stub never started"
+        os.kill(shim, signal.SIGKILL)
+        worker.join(timeout=20)
+        assert not worker.is_alive()
+        assert result[0].passed is False
+        assert began[1] - began[0] < 4  # killed before draining, not after the 5 s drain budget
+        for _ in range(100):
+            if _pid_gone(suite_sleep):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("a SIGTERM-ignoring suite outlived an abnormally dead shim")
+    finally:
+        worker.join(timeout=5)
+        if suite_sleep is not None and not _pid_gone(suite_sleep):
+            os.kill(suite_sleep, signal.SIGKILL)
+
+
+def test_interrupted_run_still_finishes_the_drain_in_the_final_cleanup(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    proc = _FakeProc(reap=False)
+    _patch_leader(monkeypatch, hook=_raise_kbd)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", proc.popen)
+    monkeypatch.setattr(pr_readiness, "_terminate_group", lambda p: None)
+    finishes = []
+    real_finish = pr_readiness._Drain.finish
+    monkeypatch.setattr(
+        pr_readiness._Drain, "finish", lambda self: (finishes.append(1), real_finish(self))[1]
+    )
+    with pytest.raises(KeyboardInterrupt):
+        _check_inner_loop_tests(tmp_path)
+    assert finishes == [1]
+
+
+def test_inner_loop_outcome_signal_numbers_are_at_most_two_digits_and_output_is_printable():
+    assert isinstance(pr_readiness._inner_loop_outcome("signal 100"), str)
+    assert isinstance(pr_readiness._inner_loop_outcome("exit 1000"), str)
+    msg = pr_readiness._inner_loop_outcome("error bad\x1b[31m\x00thing")
+    assert "\x1b" not in msg and "\x00" not in msg and "bad[31mthing" in msg
+
+
+def _spawn_shim(command):
+    """Run the shim directly: returns (proc, watch_write_fd, status_read_fd)."""
+    watch_r, watch_w = os.pipe()
+    status_r, status_w = os.pipe()
+    proc = subprocess.Popen(
+        [*_SHIM, str(watch_r), str(status_w), *command],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        pass_fds=(watch_r, status_w),
+    )
+    os.close(watch_r)
+    os.close(status_w)
+    return proc, watch_w, status_r
+
+
+def test_watchdog_shim_reports_a_dead_parent_as_an_error_not_a_pass():
+    proc, watch_w, status_r = _spawn_shim(["sleep", "30"])
+    try:
+        os.close(watch_w)  # the parent "dies"
+        watch_w = None
+        proc.wait(timeout=10)
+        assert pr_readiness._read_status(status_r) == "error parent exited"
+    finally:
+        if watch_w is not None:
+            os.close(watch_w)
+        os.close(status_r)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def test_watchdog_shim_ignores_sigterm_so_the_group_grace_does_not_kill_the_supervisor():
+    proc, watch_w, status_r = _spawn_shim(["sleep", "30"])
+    try:
+        time.sleep(0.5)  # let the shim install its handlers
+        os.kill(proc.pid, signal.SIGTERM)
+        time.sleep(0.5)
+        assert proc.poll() is None
+    finally:
+        os.close(watch_w)
+        try:
+            proc.wait(timeout=10)
+        finally:
+            os.close(status_r)
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def test_drain_finish_stops_a_reader_whose_pipe_stays_open(monkeypatch):
+    monkeypatch.setattr(pr_readiness, "_INNER_LOOP_DRAIN_SECONDS", 0.2)
+    p = subprocess.Popen(["sleep", "30"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        drain = pr_readiness._Drain(p)
+        drain.finish()
+        for t in drain._threads:
+            assert not t.is_alive()
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+        p.stderr.close()
+
+
+def test_the_watchdog_shim_runs_in_isolated_mode(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    argvs = []
+    real = subprocess.Popen
+
+    def spy(argv, **kw):
+        argvs.append(argv)
+        return real(argv, **kw)
+
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", spy)
+    assert _check_inner_loop_tests(tmp_path).passed is True
+    assert argvs[0][:3] == [sys.executable, "-I", "-c"]
+
+
+# ---------------------------------------------------------------------------
+# Bounce 1, third review: signal 0, lost-child ownership, single status record
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line", ["signal 0", "signal 00", "signal 65", "signal 99", "exit 00"])
+def test_signal_zero_and_out_of_range_numbers_fail_closed(line):
+    assert isinstance(pr_readiness._inner_loop_outcome(line), str)
+
+
+@pytest.mark.parametrize(("line", "want"), [("signal 1", -1), ("signal 64", -64), ("exit 0", 0)])
+def test_valid_signal_numbers_and_exit_zero_are_accepted(line, want):
+    assert pr_readiness._inner_loop_outcome(line) == want
+
+
+def test_signal_zero_status_cannot_pass_the_check(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    _patch_leader(monkeypatch)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", _FakeProc(status=b"signal 0\n").popen)
+    assert _check_inner_loop_tests(tmp_path).passed is False
+
+
+def test_leader_lost_is_reported_and_no_group_signal_is_sent(tmp_path, monkeypatch):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    proc = _FakeProc(out=b"tail\n")
+    _patch_leader(monkeypatch, state="lost")
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", proc.popen)
+    check = _check_inner_loop_tests(tmp_path)
+    assert check.passed is False
+    assert "lost track of the suite leader" in check.detail and "tail" in check.detail
+    assert sent == []
+    assert proc.wait_timeouts == []
+
+
+def test_wait_exited_unreaped_reports_lost_for_a_pid_that_is_not_our_child():
+    child = subprocess.Popen(["true"])
+    child.wait()
+    assert _REAL_WAIT_EXITED(child.pid, 0.2) == "lost"
+    live = subprocess.Popen(["sleep", "5"])
+    try:
+        assert _REAL_WAIT_EXITED(live.pid, 0.1) == "timeout"
+    finally:
+        live.kill()
+        live.wait()
+    done = subprocess.Popen(["true"])
+    try:
+        assert _REAL_WAIT_EXITED(done.pid, 5) == "exited"
+    finally:
+        done.wait()
+
+
+def test_leader_lost_detects_a_reaped_pid_and_not_a_live_child():
+    child = subprocess.Popen(["sleep", "5"])
+    try:
+        assert _REAL_LEADER_LOST(child.pid) is False
+    finally:
+        child.kill()
+        child.wait()
+    assert _REAL_LEADER_LOST(child.pid) is True
+
+
+def test_terminate_group_sends_no_signal_when_ownership_is_lost(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(pr_readiness, "_leader_lost", lambda pid: True)
+    proc = _FakeProc(reap=False)
+    pr_readiness._terminate_group(proc)
+    assert sent == []
+    assert proc.wait_timeouts == []
+
+
+def test_terminate_group_skips_the_final_sigkill_when_lost_during_the_grace(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pr_readiness, "_kill_group", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(pr_readiness, "_wait_exited_unreaped", lambda pid, g: "lost")
+    pr_readiness._terminate_group(_FakeProc(reap=False))
+    assert sent == [(4242, signal.SIGTERM)]
+
+
+def test_shim_installs_the_sigterm_handler_before_clearing_the_mask():
+    shim = pr_readiness._WATCHDOG_SHIM
+    assert shim.index("signal.signal(signal.SIGTERM") < shim.index("pthread_sigmask")
+
+
+def test_a_failing_drain_finish_does_not_skip_the_pipe_closes_or_handler_restore(
+    tmp_path, monkeypatch
+):
+    _write_inner_loop_stub(tmp_path, "exit 0\n")
+    monkeypatch.delenv(_CAP_ENV, raising=False)
+    proc = _FakeProc(reap=False)
+    _patch_leader(monkeypatch, hook=_raise_kbd)
+    monkeypatch.setattr(pr_readiness.subprocess, "Popen", proc.popen)
+
+    def boom(self):
+        raise RuntimeError("drain")
+
+    monkeypatch.setattr(pr_readiness._Drain, "finish", boom)
+    sentinel = lambda *a: None  # noqa: E731
+    old = signal.signal(signal.SIGTERM, sentinel)
+    try:
+        with pytest.raises(RuntimeError):
+            _check_inner_loop_tests(tmp_path)
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert proc.stdout.closed and proc.stderr.closed
+
+
+def test_wait_exited_unreaped_without_wnowait_reports_timeout_not_exited(monkeypatch):
+    monkeypatch.delattr(pr_readiness.os, "WNOWAIT")
+    assert pr_readiness._wait_exited_unreaped(os.getpid(), 5) == "timeout"
+
+
+def test_leader_lost_without_wnowait_is_false_for_a_live_child(monkeypatch):
+    monkeypatch.delattr(pr_readiness.os, "WNOWAIT")
+    p = subprocess.Popen(["sleep", "4"])
+    try:
+        assert _REAL_LEADER_LOST(p.pid) is False
+    finally:
+        p.kill()
+        p.wait()
+
+
+def test_wait_leader_without_waitid_reports_exited_for_a_finished_child(monkeypatch):
+    monkeypatch.delattr(pr_readiness.os, "waitid")
+    p = subprocess.Popen(["true"])
+    assert pr_readiness._wait_leader(p, 5) == "exited"
+
+
+def test_read_status_rejects_a_complete_record_while_the_write_end_is_still_open():
+    r, w = os.pipe()
+    try:
+        os.write(w, b"exit 0\n")  # one good record, but no EOF: someone may still write
+        assert pr_readiness._read_status(r) == ""
+    finally:
+        os.close(r)
+        os.close(w)
