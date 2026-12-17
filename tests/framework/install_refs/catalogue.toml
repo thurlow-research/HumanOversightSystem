@@ -869,7 +869,7 @@ expect = "refused:LD-MATCH"
 [[case]]
 id = "LD-04"
 group = "loader"
-paths = ["/etc/passwd", "../x"]
+paths = ["/etc/passwd", "../x", " scripts/framework/x.py", "scripts/framework/x.py "]
 path = "/etc/passwd"
 expect = "refused:LD-NORM"
 

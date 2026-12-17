@@ -459,6 +459,7 @@ def load_protected(relpath, *, repo=None, anchor=None):
             not relpath
             or os.path.isabs(relpath)
             or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in relpath)
+            or relpath != relpath.strip()  # matched() strips; the loader must not diverge
         ):
             raise LoaderRefused("LD-NORM", relpath)
         rel = posixpath.normpath(relpath)
