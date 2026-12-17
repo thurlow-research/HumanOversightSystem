@@ -552,7 +552,7 @@ _pin_save() {
 # Step 3's single assignment: value, then the saved export state.
 _pin_assign() {
     printf -v "$1" '%s' "$2" || return 1
-    if [[ "$3" -eq 1 ]]; then export "$1"; else export -n "$1"; fi
+    if [[ "$3" -eq 1 ]]; then export "${1?}"; else export -n "${1?}"; fi
 }
 
 # Step 4: the restored state must equal the saved state, attribute token included.
