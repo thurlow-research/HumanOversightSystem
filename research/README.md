@@ -49,7 +49,7 @@ Durable learnings extracted from one or more sessions and written in a form suit
 
 ## `CANDIDATE-FINDINGS.md`
 
-A register of claims we believe but cannot yet support with data, each with what would settle it and when to look again. When the data arrives, the claim becomes a file in `findings/` and its row is deleted; if the data contradicts it, the row records that in one line.
+A register of claims we believe but cannot yet support with data, each with what would settle it and when to look again. When the data supports a claim, it becomes a file in `findings/` (or amends the existing finding its row names), the row is deleted, and one line is added under "Graduated". When the data contradicts it, the row is deleted and one line is added under "Died". The register's header gives the full steps.
 
 ---
 
