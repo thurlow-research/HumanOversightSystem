@@ -57,3 +57,15 @@ Include prompts/bootstrap/hos_install.v2674.md in the commit (it already exists;
 
 Verify before committing: scripts/oversight/.venv/bin/python -m pytest tests/framework/test_install_archive_retention.py tests/framework/test_install_hos_hardening.py -q ; shellcheck bootstrap/hos_install.sh (no NEW findings vs origin/main) ; bash -n bootstrap/hos_install.sh. After committing run: bash scripts/oversight/run_gates.sh --diff origin/main and report its summary. Report: files changed, commit SHA, test results, gate result, your self-flag (RISK/CONFIDENCE/BLAST RADIUS).
 ```
+
+## Follow-up prompt (worker → same coder agent, amended into the first commit)
+
+The worker reviewed the first diff and found that `python3 -` puts the caller's cwd on `sys.path` (CWE-427). Exact text sent:
+
+```
+One more change before review (worker decision, same branch, same rules: no stash/checkout). `python3 -` puts the cwd ('') on sys.path, so a `shutil.py` planted in the operator's cwd (e.g. the target checkout root when the installer is run from there) would be imported and executed (CWE-427). Change the helper invocation to `python3 -I - "$1" "$2" <<'PYEOF'` (isolated mode: no cwd/script dir on sys.path, PYTHON* env ignored, no user site) and add a one-line comment saying why. Add a test: cwd contains a `shutil.py` that writes a marker file on import; run retention with 3+ sets; assert the marker file does not exist and retention still worked. Also extend the static guard to assert `python3 -I -` is used in the function. Then black the test, run the same pytest + shellcheck + bash -n, and AMEND the existing unpushed commit (keep the message and trailer block byte-identical). Re-run `bash scripts/oversight/run_gates.sh --diff origin/main` and report the new SHA, test count and gate result.
+```
+
+## Unit-test lane
+
+The `unit-test` agent ran 20 manual mutants and added 5 killing tests in a separate commit (`test(#2674): kill surviving retention mutants`). It was given no new behaviour to build.
