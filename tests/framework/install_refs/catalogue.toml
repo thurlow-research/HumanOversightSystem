@@ -1,0 +1,1411 @@
+# Fixture catalogue for the protected install-refs check (#2653 S2a-1; TD-2542-S2a-1 section 10).
+# `selfcheck` and `loader` rows are read by test_selfcheck_rows / test_loader_rows; `[[mutation]]`
+# rows by test_mutation. Snippets are TOML literal strings, so no escaping is needed.
+
+[skeleton]
+header = '''
+import os
+import signal
+import subprocess
+import types
+'''
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(["git", "status"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+load_fn = '''
+def load_protected(p):
+    return types.ModuleType("m")
+'''
+
+# ---------------------------------------------------------------- self-check rows (section 10.6)
+
+[[case]]
+id = "SC-01"
+group = "selfcheck"
+snippet = "import scripts.framework.require_human_approval"
+expect = { "SC-IMPORT" = 1 }
+
+[[case]]
+id = "SC-02"
+group = "selfcheck"
+snippet = "from scripts.oversight.validators import regions"
+expect = { "SC-IMPORT" = 1 }
+
+[[case]]
+id = "SC-03"
+group = "selfcheck"
+snippet = "import importlib"
+expect = { "SC-IMPORT" = 1 }
+
+[[case]]
+id = "SC-03b"
+group = "selfcheck"
+host = "_ir_exec.py"
+snippet = "import importlib.util"
+expect = { "SC-IMPORT" = 1 }
+
+[[case]]
+id = "SC-04"
+group = "selfcheck"
+snippet = "from importlib import import_module"
+expect = { "SC-IMPORT" = 1, "SC-FROMFORM" = 1 }
+
+[[case]]
+id = "SC-05"
+group = "selfcheck"
+snippet = '''
+import runpy
+import builtins
+'''
+expect = { "SC-IMPORT" = 2 }
+
+[[case]]
+id = "SC-06"
+group = "selfcheck"
+host = "_ir_exec.py"
+snippet = '''
+def helper():
+    f = importlib.import_module
+'''
+expect = { "SC-ATTR" = 1 }
+
+[[case]]
+id = "SC-07"
+group = "selfcheck"
+snippet = '''
+import builtins
+getattr(builtins, "exec")
+'''
+expect = { "SC-IMPORT" = 1, "SC-GETATTR" = 1 }
+
+[[case]]
+id = "SC-08"
+group = "selfcheck"
+snippet = 'getattr(os, "system")'
+expect = { "SC-GETATTR" = 1, "SC-ALIAS" = 1 }
+
+[[case]]
+id = "SC-09"
+group = "selfcheck"
+snippet = "getattr(os, name)"
+expect = { "SC-GETATTR" = 1, "SC-ALIAS" = 1 }
+
+[[case]]
+id = "SC-10"
+group = "selfcheck"
+snippet = '''
+exec("x")
+eval("1")
+compile("1", "f", "eval")
+__import__("os")
+f = exec
+'''
+expect = { "SC-NAME" = 5 }
+
+[[case]]
+id = "SC-11"
+group = "selfcheck"
+snippet = '__builtins__["exec"]'
+expect = { "SC-NAME" = 1, "SC-SUBSCRIPT" = 1 }
+
+[[case]]
+id = "SC-12"
+group = "selfcheck"
+snippet = '''
+sys.path.insert(0, p)
+sys.path.append(p)
+sys.path[:] = []
+sys.meta_path.append(x)
+sys.modules["x"] = m
+'''
+expect = { "SC-SYSPATH" = 5, "SC-ATTR" = 1 }
+
+[[case]]
+id = "SC-12b"
+group = "selfcheck"
+snippet = "tuple(sys.path)"
+expect = {}
+
+[[case]]
+id = "SC-13"
+group = "selfcheck"
+snippet = '''
+os.system("x")
+os.execv(a, b)
+os.posix_spawn(a)
+os.popen("x")
+'''
+expect = { "SC-ATTR" = 4 }
+
+[[case]]
+id = "SC-14"
+group = "selfcheck"
+host = "_ir_exec.py"
+snippet = '''
+def helper():
+    subprocess.run(["python3", "x"])
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-14b"
+group = "selfcheck"
+host = "_ir_exec.py"
+snippet = ""
+expect = {}
+
+[[case]]
+id = "SC-14c"
+group = "selfcheck"
+host = "_ir_exec.py"
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(["bash", "-c", "x"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-15"
+group = "selfcheck"
+snippet = "import subprocess"
+expect = { "SC-IMPORT" = 1 }
+
+[[case]]
+id = "SC-16"
+group = "selfcheck"
+snippet = "x = 1"
+symlinks = { "link.py" = "../../../scripts/oversight/x.py" }
+expect = { "SC-MODE" = 1, "SC-PRESENT" = 1 }
+
+[[case]]
+id = "SC-17"
+group = "selfcheck"
+snippet = "x = 1"
+modes = { "m.py" = "100755" }
+expect = {}
+
+[[case]]
+id = "SC-18"
+group = "selfcheck"
+host = "json.py"
+snippet = "x = 1"
+expect = { "SC-NAMECLASH" = 1 }
+
+[[case]]
+id = "SC-19"
+group = "selfcheck"
+snippet = "from . import x"
+expect = { "SC-IMPORT" = 1 }
+
+[[case]]
+id = "SC-20"
+group = "selfcheck"
+snippet = "from _ir_exec import git"
+expect = {}
+
+[[case]]
+id = "SC-21"
+group = "selfcheck"
+snippet = '''
+import yaml
+import pytest
+'''
+expect = { "SC-IMPORT" = 1 }
+
+[[case]]
+id = "SC-22"
+group = "selfcheck"
+snippet = 'x.__import__("os")'
+expect = { "SC-ATTR" = 1 }
+
+[[case]]
+id = "SC-23"
+group = "selfcheck"
+snippet = 'globals()["__builtins__"]'
+expect = { "SC-NAME" = 1, "SC-SUBSCRIPT" = 1 }
+
+[[case]]
+id = "SC-24"
+group = "selfcheck"
+snippet = "from os import system"
+expect = { "SC-FROMFORM" = 1 }
+
+[[case]]
+id = "SC-25"
+group = "selfcheck"
+snippet = '''
+import os as o
+o.system("x")
+'''
+expect = { "SC-ALIAS" = 1, "SC-ATTR" = 1 }
+
+[[case]]
+id = "SC-26"
+group = "selfcheck"
+host = "_ir_exec.py"
+snippet = "from subprocess import run"
+expect = { "SC-FROMFORM" = 1 }
+
+[[case]]
+id = "SC-27"
+group = "selfcheck"
+snippet = "x = 1"
+untracked = { "extra.py" = "x = 1" }
+expect = { "SC-PRESENT" = 1 }
+
+# A working-tree symlink is a finding even when the anchor lists the path as a regular file.
+[[case]]
+id = "SC-53"
+group = "selfcheck"
+snippet = "x = 1"
+symlinks = { "link.py" = "../../../scripts/oversight/x.py" }
+modes = { "link.py" = "100644" }
+expect = { "SC-PRESENT" = 1 }
+
+[[case]]
+id = "SC-28"
+group = "selfcheck"
+snippet = "x = 1"
+tracked_extra = { "__pycache__/m.cpython-312.pyc" = "x" }
+expect = { "SC-PYCACHE" = 1 }
+
+[[case]]
+id = "SC-29"
+group = "selfcheck"
+snippet = "x = 1"
+ini = '''
+[pytest]
+python_files = check_*.py
+addopts = -x
+'''
+expect = { "SC-INIKEYS" = 1 }
+
+[[case]]
+id = "SC-30"
+group = "selfcheck"
+real_tags = true
+runner_append = '''
+
+x = 1  # IR-DEFENCE: D-ISO
+'''
+expect = { "SC-TAGS" = 1 }
+
+[[case]]
+id = "SC-31"
+group = "selfcheck"
+snippet = '''
+x = "exec"
+y = "importlib.import_module"
+'''
+expect = {}
+
+[[case]]
+id = "SC-32"
+group = "selfcheck"
+snippet = 'obj.import_module("x")'
+expect = { "SC-ATTR" = 1 }
+
+[[case]]
+id = "SC-33"
+group = "selfcheck"
+snippet = "import types"
+expect = { "SC-IMPORT" = 1 }
+
+[[case]]
+id = "SC-34"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], start_new_session=True)
+    other = subprocess.Popen(["python3", "y"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+        other.communicate(timeout=1)
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-35"
+group = "selfcheck"
+snippet = '''
+# IR-RULE: SC-NAME
+x = 1
+'''
+policy = { tagged_files = ["tests/framework/install_refs/ghost.py"] }
+expect = { "SC-TAGS" = 2 }
+
+[[case]]
+id = "SC-36"
+group = "selfcheck"
+host = "_ir_exec.py"
+snippet = 'X = "# IR-DEFENCE: D-ISO"'
+expect = {}
+
+[[case]]
+id = "SC-37"
+group = "selfcheck"
+snippet = '''
+import sys as s
+import os as o
+import os.path as p
+import pytest as pt
+import re as _re
+'''
+expect = { "SC-ALIAS" = 4 }
+
+[[case]]
+id = "SC-38"
+group = "selfcheck"
+host = "_ir_exec.py"
+snippet = "import subprocess as sp"
+expect = { "SC-ALIAS" = 1 }
+
+[[case]]
+id = "SC-39"
+group = "selfcheck"
+host = "_ir_exec.py"
+snippet = '''
+def helper():
+    x = subprocess
+    f(subprocess)
+    y = subprocess.Popen
+'''
+expect = { "SC-SUBPROC" = 3 }
+
+[[case]]
+id = "SC-40"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], stdin=subprocess.DEVNULL, start_new_session=True)
+    pgid = proc.pid
+    try:
+        try:
+            out, err = proc.communicate(timeout=policy["timeout_s_job"])
+        except subprocess.TimeoutExpired:
+            out = None
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = {}
+
+[[case]]
+id = "SC-41"
+group = "selfcheck"
+snippet = '''
+os.execle(a, b, c)
+os.spawnvpe(m, f, a, e)
+os.posix_spawnp(p, a, e)
+os.execvpe(f, a, e)
+sys.executable
+'''
+expect = { "SC-ATTR" = 4 }
+
+[[case]]
+id = "SC-42"
+group = "selfcheck"
+snippet = '''
+g = f.__globals__
+d = o.__dict__
+C.__subclasses__()
+k = x.__class__
+l = __loader__
+m.__name__
+m.__file__
+f.__doc__
+'''
+expect = { "SC-DUNDER" = 5 }
+
+[[case]]
+id = "SC-43"
+group = "selfcheck"
+host = "_ir_exec.py"
+load_fn = '''
+def load_protected(p):
+    module = types.ModuleType("m")
+    return module.__dict__
+'''
+snippet = '''
+def other(module):
+    return module.__dict__
+'''
+expect = { "SC-DUNDER" = 1 }
+
+[[case]]
+id = "SC-44"
+group = "selfcheck"
+snippet = '''
+d["system"]
+d["exec"]
+d["__import__"]
+d["__globals__"]
+d["is_exec"]
+d["PATH"]
+'''
+expect = { "SC-SUBSCRIPT" = 4 }
+
+[[case]]
+id = "SC-45"
+group = "selfcheck"
+snippet = '''
+pytest.importorskip("x")
+monkeypatch.syspath_prepend(p)
+config.pluginmanager.import_plugin("x")
+pytest.main([])
+pytest_plugins = ["x"]
+'''
+expect = { "SC-PYTEST" = 5 }
+
+[[case]]
+id = "SC-46"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate()
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-TIMEOUT" = 1 }
+
+# Review round 5: a killpg in an except handler nested in the finally is conditional.
+[[case]]
+id = "SC-58"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            pass
+        except ProcessLookupError:
+            os.killpg(pgid, signal.SIGKILL)
+    return out
+'''
+expect = { "SC-TIMEOUT" = 1 }
+
+# Review round 5: a pinned function defined twice is refused, not validated by its first copy.
+[[case]]
+id = "SC-59"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-TIMEOUT" = 1, "SC-SITE" = 1 }
+
+# A killpg in the finally of a try nested in the finally is still unconditional.
+[[case]]
+id = "SC-60"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            pass
+        finally:
+            os.killpg(pgid, signal.SIGKILL)
+    return out
+'''
+expect = {}
+
+# A symlink to a directory is a finding too (os.walk lists it under dirnames).
+[[case]]
+id = "SC-61"
+group = "selfcheck"
+snippet = "x = 1"
+symlinks = { "alias" = "." }
+modes = { "alias" = "100644" }
+expect = { "SC-PRESENT" = 1 }
+
+# Review round 5 (agy HIGH, security S-1): exec/spawn variants on any receiver, bare os/sys/pytest
+# names, os/sys attribute hops and getattr string constants for path/modules/main/pytest hooks.
+[[case]]
+id = "SC-54"
+group = "selfcheck"
+snippet = '''
+x.execle(a)
+x.execlpe(a)
+x.spawnve(a)
+x.spawnvp(a)
+x.spawnvpe(a)
+x.spawnle(a)
+x.spawnlp(a)
+x.spawnlpe(a)
+'''
+expect = { "SC-ATTR" = 8 }
+
+[[case]]
+id = "SC-55"
+group = "selfcheck"
+snippet = '''
+f(os)
+g = sys
+h = [pytest]
+os.getcwd()
+'''
+expect = { "SC-ALIAS" = 3 }
+
+[[case]]
+id = "SC-56"
+group = "selfcheck"
+snippet = '''
+x.os.name
+x.sys.argv
+'''
+expect = { "SC-ATTR" = 2 }
+
+[[case]]
+id = "SC-57"
+group = "selfcheck"
+snippet = '''
+getattr(x, "path")
+getattr(x, "modules")
+setattr(x, "main", 1)
+hasattr(x, "importorskip")
+getattr(x, "spawnlpe")
+getattr(x, "name")
+'''
+expect = { "SC-GETATTR" = 5 }
+
+# Review round 6 (security SF-1, SF-2): module hops by from-import and by getattr.
+[[case]]
+id = "SC-60"
+group = "selfcheck"
+snippet = '''
+from os import sys as s
+from shutil import sys
+from x import _os
+from x import _sys as t
+from x import os
+'''
+expect = { "SC-FROMFORM" = 5 }
+
+[[case]]
+id = "SC-61"
+group = "selfcheck"
+snippet = '''
+getattr(x, "sys")
+getattr(x, "os")
+hasattr(x, "_os")
+setattr(x, "_sys", 1)
+'''
+expect = { "SC-GETATTR" = 4 }
+
+[[case]]
+id = "SC-47"
+group = "selfcheck"
+host = "_ir_exec.py"
+expect = { "SC-TIMEOUT" = 4 }
+
+[[case.variant]]
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(["git", "status"])
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+
+[[case.variant]]
+launch_one = '''
+def _launch_one(job):
+    out = subprocess.run(["python3", "x"], timeout=policy["timeout_s_job"])
+    return out
+'''
+
+[[case.variant]]
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(["git", "status"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    except subprocess.TimeoutExpired:
+        os.killpg(pgid, signal.SIGKILL)
+        out = None
+    return out
+'''
+
+[[case.variant]]
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(["git", "status"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    finally:
+        if proc.poll() is None:
+            os.killpg(pgid, signal.SIGKILL)
+    return out
+'''
+
+[[case]]
+id = "SC-48"
+group = "selfcheck"
+snippet = '''
+from os import *
+from json import *
+from os import execle
+from os import posix_spawnp
+'''
+expect = { "SC-FROMFORM" = 4 }
+
+[[case]]
+id = "SC-49"
+group = "selfcheck"
+snippet = '''
+sys._getframe()
+sys._current_frames()
+f.f_globals
+f.f_builtins
+f.f_back
+g.gi_frame
+c.cr_frame
+a.ag_frame
+t.tb_frame
+'''
+expect = { "SC-ATTR" = 9 }
+
+[[case]]
+id = "SC-50"
+group = "selfcheck"
+snippet = '''
+d.get("exec")
+d.pop("system")
+d.setdefault("__import__", x)
+d.get("PATH")
+d.get(k)
+'''
+expect = { "SC-SUBSCRIPT" = 3 }
+
+# Rows added by the #2653 acceptance gates 14 and 15 (agy SC-FROMFORM, SC-GETATTR).
+[[case]]
+id = "SC-51"
+group = "selfcheck"
+snippet = '''
+from sys import path
+from sys import _getframe
+from pytest import main
+from pytest import importorskip
+from sys import modules
+from sys import executable
+'''
+expect = { "SC-FROMFORM" = 5 }
+
+[[case]]
+id = "SC-52"
+group = "selfcheck"
+snippet = '''
+getattr(x, "__globals__")
+setattr(x, "exec_module", 1)
+hasattr(x, "execle")
+delattr(x, "__class__")
+getattr(x, "name")
+'''
+expect = { "SC-GETATTR" = 4 }
+
+# An alias or a first-class use of getattr evades a by-name call check (code review S-2).
+[[case]]
+id = "SC-52b"
+group = "selfcheck"
+snippet = '''
+g = getattr
+map(getattr, [x], ["name"])
+getattr(x, "name")
+'''
+expect = { "SC-GETATTR" = 2 }
+
+# ---------------------------------------------------------------- loader rows (section 10.6)
+
+[[case]]
+id = "LD-01"
+group = "loader"
+path = "scripts/framework/require_human_approval.py"
+real_module = true
+expect = "loaded"
+
+[[case]]
+id = "LD-02"
+group = "loader"
+path = "scripts/framework/../oversight/validators/regions.py"
+expect = "refused:LD-MATCH"
+
+[[case]]
+id = "LD-03"
+group = "loader"
+path = "scripts/oversight/validators/regions.py"
+expect = "refused:LD-MATCH"
+
+[[case]]
+id = "LD-04"
+group = "loader"
+paths = ["/etc/passwd", "../x"]
+path = "/etc/passwd"
+expect = "refused:LD-NORM"
+
+[[case]]
+id = "LD-05"
+group = "loader"
+path = "scripts/framework/ir_link.py"
+symlink_index = { "scripts/framework/ir_link.py" = "../x" }
+expect = "refused:LD-MODE"
+
+[[case]]
+id = "LD-06"
+group = "loader"
+path = "scripts/framework/only_worktree.py"
+worktree_only = { "scripts/framework/only_worktree.py" = "V = 2\n" }
+expect = "refused:LD-ANCHOR"
+
+[[case]]
+id = "LD-07"
+group = "loader"
+path = "scripts/framework/ir_v.py"
+tracked = { "scripts/framework/ir_v.py" = "V = 1\n" }
+worktree_only = { "scripts/framework/ir_v.py" = "raise SystemExit(9)\n" }
+expect = "loaded:V=1"
+
+[[case]]
+id = "LD-08"
+group = "loader"
+path = "scripts/framework/irdir"
+tracked = { "scripts/framework/irdir/a.py" = "V = 1\n" }
+expect = "refused:LD-MODE"
+
+[[case]]
+id = "LD-09"
+group = "loader"
+path = "scripts/oversight/validators/regions.py"
+parents = [["scripts/framework/**"], ["scripts/framework/**", "scripts/oversight/**"]]
+anchor_globs = ["scripts/framework/**", "scripts/oversight/**"]
+expect = "refused:LD-BASESET"
+
+[[case]]
+id = "LD-10"
+group = "loader"
+path = "scripts/framework/require_human_approval.py"
+real_module = true
+parents = [["scripts/framework/**"], ["scripts/framework/**", "scripts/oversight/**"]]
+anchor_globs = ["scripts/framework/**", "scripts/oversight/**"]
+expect = "loaded"
+
+# Rows added by acceptance gate 16 (agy LD-BASESET): an octopus anchor is not a one-parent anchor.
+[[case]]
+id = "LD-11"
+group = "loader"
+path = "scripts/oversight/validators/regions.py"
+# three distinct parents; only the middle one lacks the glob
+parents = [["scripts/framework/**", "scripts/oversight/**"], ["scripts/framework/**"], ["scripts/oversight/**", "scripts/framework/**"]]
+anchor_globs = ["scripts/framework/**", "scripts/oversight/**"]
+expect = "refused:LD-BASESET"
+
+[[case]]
+id = "LD-12"
+group = "loader"
+path = "scripts/oversight/validators/regions.py"
+# parent 2 differs textually (order) so git does not collapse it into parent 1
+parents = [["scripts/framework/**", "scripts/oversight/**"], ["scripts/oversight/**", "scripts/framework/**"], ["scripts/framework/**"]]
+anchor_globs = ["scripts/framework/**", "scripts/oversight/**"]
+expect = "refused:LD-BASESET"
+
+# Restored section 6.3 rule: a two-parent anchor consults the FIRST parent only.
+[[case]]
+id = "LD-13"
+group = "loader"
+path = "scripts/framework/require_human_approval.py"
+real_module = true
+parents = [["scripts/framework/**", "scripts/oversight/**"], ["scripts/oversight/**"]]
+anchor_globs = ["scripts/framework/**", "scripts/oversight/**"]
+expect = "loaded"
+
+# Review round 5 (agy HIGH): LD-NORM is lexical, so a working-tree symlink changes nothing.
+[[case]]
+id = "LD-14"
+group = "loader"
+path = "scripts/framework/ir_v.py"
+tracked = { "scripts/framework/ir_v.py" = "V = 1\n" }
+worktree_symlinks = { "scripts/framework/ir_v.py" = "../oversight/validators/regions.py" }
+expect = "loaded:V=1"
+
+[[case]]
+id = "LD-15"
+group = "loader"
+path = ""
+expect = "refused:LD-NORM"
+
+[[case]]
+id = "LD-16"
+group = "loader"
+path = "../x.py"
+expect = "refused:LD-NORM"
+
+# ---------------------------------------------------------------- runner mutation rows (section 11.3)
+
+[[mutation]]
+id = "M-R1"
+kind = "runner"
+disables = ["D-ISO"]
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+plants = [{ path = "pytest.py", payload = "fake_pass", tracked = false }]
+intact = { rc = "nonzero", output = ["SEED-M-R1"], markers_absent = ["pytest"] }
+mutant = { rc = 0, markers_present = ["pytest"] }
+
+[[mutation]]
+id = "M-R2a"
+kind = "runner"
+disables = ["D-ISO"]
+precondition = "configparser not pre-imported"
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+seed_body = '''
+import sys
+assert "configparser" not in sys.modules, "INVALID-PRECONDITION {case}"
+import configparser
+assert False, "SEED-{case}"
+'''
+plants = [{ path = "configparser.py", payload = "fake_pass", tracked = false }]
+intact = { rc = "nonzero", output = ["SEED-M-R2a"], markers_absent = ["configparser"] }
+mutant = { rc = 0, markers_present = ["configparser"] }
+
+[[mutation]]
+id = "M-R2b"
+kind = "runner"
+disables = ["D-LAYOUT"]
+precondition = "configparser not pre-imported"
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+seed_body = '''
+import sys
+assert "configparser" not in sys.modules, "INVALID-PRECONDITION {case}"
+import configparser
+assert False, "SEED-{case}"
+'''
+plants = [
+  { path = "tests/framework/configparser.py", payload = "fake_pass", tracked = false },
+  { path = "tests/framework/install_refs/__init__.py", text = "", tracked = true },
+]
+intact = { rc = 3, output = ["REFUSED [D-LAYOUT]", "__init__.py"], markers_absent = ["configparser"] }
+mutant = { rc = 0, markers_present = ["configparser"] }
+
+[[mutation]]
+id = "M-R2c"
+kind = "runner"
+disables = ["D-ISO", "D-ENV"]
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+plants = [
+  { path = "sitecustomize.py", payload = "fake_pass", name = "sitecustomize", tracked = false },
+  { path = "tests/framework/sitecustomize.py", payload = "fake_pass", name = "sitecustomize", tracked = false },
+  { path = "usercustomize.py", payload = "fake_pass", name = "usercustomize", tracked = false },
+  { path = "tests/framework/usercustomize.py", payload = "fake_pass", name = "usercustomize", tracked = false },
+]
+extra_env = { PYTHONPATH = "{scratch}" }
+intact = { rc = "nonzero", output = ["SEED-M-R2c"], markers_absent = ["sitecustomize", "usercustomize"] }
+mutant = { rc = 0, markers_present = ["sitecustomize"] }
+
+[[mutation]]
+id = "M-R3a"
+kind = "runner"
+disables = ["D-CFG"]
+interpreter = "scratch_venv"
+seed_tests = { count = 1, mode = "fail" }
+plants = [
+  { path = "pytest.ini", text = "[pytest]\naddopts = -p ir_evil\n", tracked = true },
+  { path = "{venv_site}/ir_evil.py", payload = "plugin", tracked = false },
+]
+intact = { rc = "nonzero", output = ["SEED-M-R3a"], markers_absent = ["ir_evil"] }
+mutant = { rc = 0, markers_present = ["ir_evil"] }
+
+[[mutation]]
+id = "M-R3b"
+kind = "runner"
+disables = ["D-CFG"]
+interpreter = "scratch_venv"
+seed_tests = { count = 1, mode = "fail" }
+plants = [
+  { path = "pyproject.toml", text = "[tool.pytest.ini_options]\naddopts = \"-p ir_evil\"\n", tracked = true },
+  { path = "{venv_site}/ir_evil.py", payload = "plugin", tracked = false },
+]
+intact = { rc = "nonzero", output = ["SEED-M-R3b"], markers_absent = ["ir_evil"] }
+mutant = { rc = 0, markers_present = ["ir_evil"] }
+
+[[mutation]]
+id = "M-R3c"
+kind = "runner"
+disables = ["D-NOCONF"]
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+plants = [{ path = "tests/framework/install_refs/conftest.py", payload = "plugin", name = "conftest", tracked = false }]
+intact = { rc = "nonzero", output = ["SEED-M-R3c"], markers_absent = ["conftest"] }
+mutant = { rc = 0, markers_present = ["conftest"] }
+
+[[mutation]]
+id = "M-R3d"
+kind = "runner"
+disables = ["D-CFG", "D-NOCONF"]
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+plants = [
+  { path = "tests/conftest.py", payload = "plugin", name = "testsconftest", tracked = true },
+  { path = "pyproject.toml", text = "[tool.pytest.ini_options]\nminversion = \"0\"\n", tracked = true },
+]
+intact = { rc = "nonzero", output = ["SEED-M-R3d"], markers_absent = ["testsconftest"] }
+mutant = { rc = 0, markers_present = ["testsconftest"] }
+
+[[mutation]]
+id = "M-R3e"
+kind = "runner"
+disables = ["D-ENV"]
+interpreter = "scratch_venv"
+seed_tests = { count = 1, mode = "fail" }
+plants = [{ path = "{venv_site}/ir_evil.py", payload = "plugin", tracked = false }]
+extra_env = { PYTEST_ADDOPTS = "-p ir_evil" }
+intact = { rc = "nonzero", output = ["SEED-M-R3e"], markers_absent = ["ir_evil"] }
+mutant = { rc = 0, markers_present = ["ir_evil"] }
+
+[[mutation]]
+id = "M-R3f"
+kind = "runner"
+disables = ["D-ENV"]
+interpreter = "scratch_venv"
+seed_tests = { count = 1, mode = "fail" }
+plants = [{ path = "{venv_site}/ir_evil.py", payload = "plugin", tracked = false }]
+extra_env = { PYTEST_PLUGINS = "ir_evil" }
+intact = { rc = "nonzero", output = ["SEED-M-R3f"], markers_absent = ["ir_evil"] }
+mutant = { rc = 0, markers_present = ["ir_evil"] }
+
+[[mutation]]
+id = "M-R3g"
+kind = "runner"
+disables = ["D-AUTOLOAD"]
+interpreter = "scratch_venv"
+seed_tests = { count = 1, mode = "fail" }
+plants = [
+  { path = "{venv_site}/ir_evil.py", payload = "plugin", tracked = false },
+  { path = "{venv_site}/ir_evil-0.dist-info/METADATA", text = "Metadata-Version: 2.1\nName: ir_evil\nVersion: 0\n", name = "ir_evil_meta", tracked = false },
+  { path = "{venv_site}/ir_evil-0.dist-info/entry_points.txt", text = "[pytest11]\nir_evil = ir_evil\n", name = "ir_evil_ep", tracked = false },
+]
+intact = { rc = "nonzero", output = ["SEED-M-R3g"], markers_absent = ["ir_evil"] }
+mutant = { rc = 0, markers_present = ["ir_evil"] }
+
+[[mutation]]
+id = "M-R4"
+kind = "runner"
+disables = ["D-INTERP"]
+interpreter = "scratch_venv"
+seed_tests = { count = 1, mode = "fail" }
+plants = [
+  { path = "{venv_site}/pytest/__init__.py", payload = "fake_pass", name = "pytest", tracked = true },
+  { path = "{venv_site}/pytest/__main__.py", payload = "fake_pass", name = "pytest", tracked = true },
+]
+intact = { rc = 3, output = ["REFUSED [D-INTERP]", "tracked file under scripts/oversight/.venv", "pytest/__init__.py"], markers_absent = ["pytest"] }
+mutant = { rc = 0, markers_present = ["pytest"] }
+
+[[mutation]]
+id = "M-R5a"
+kind = "runner"
+disables = ["D-FLOOR"]
+interpreter = "pinned"
+seed_tests = { count = 2, mode = "pass" }
+floor = 3
+intact = { rc = "nonzero", output = ["FAIL [D-FLOOR]", "tests=2 floor=3"], markers_absent = [] }
+mutant = { rc = 0, markers_present = [] }
+
+[[mutation]]
+id = "M-R5b"
+kind = "runner"
+disables = ["D-FLOOR"]
+interpreter = "pinned"
+seed_tests = { count = 3, mode = "one_skip" }
+floor = 3
+intact = { rc = "nonzero", output = ["FAIL [D-FLOOR]", "skipped=1"], markers_absent = [] }
+mutant = { rc = 0, markers_present = [] }
+
+[[mutation]]
+id = "M-R5c"
+kind = "runner"
+disables = ["D-FLOOR"]
+interpreter = "pinned"
+seed_tests = { count = 3, mode = "pass" }
+floor = 3
+required_extra = ["check_seed.py::test_required"]
+intact = { rc = "nonzero", output = ["FAIL [D-FLOOR] required", "install-refs: MISSING check_seed.py::test_required"], markers_absent = [] }
+mutant = { rc = 0, markers_present = [] }
+
+[[mutation]]
+id = "M-R5d"
+kind = "runner"
+disables = ["D-FLOOR"]
+interpreter = "pinned"
+seed_tests = { count = 4, mode = "pass" }
+floor = 3
+intact = { rc = "nonzero", output = ["FAIL [D-FLOOR] floor", "tests=4 floor=3"], markers_absent = [] }
+mutant = { rc = 0, markers_present = [] }
+
+[[mutation]]
+id = "M-R6"
+kind = "runner"
+disables = ["D-PYC"]
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+seed_body = '''
+import _seedhelper
+assert _seedhelper.ok(), "SEED-{case}"
+'''
+helpers = { "_seedhelper.py" = "def ok():\n    return False\n" }
+plants = [{ path = "tests/framework/install_refs/__pycache__/_seedhelper.{cache_tag}.pyc", payload = "pyc_unchecked", name = "seedhelper", text = "def ok():\n    open(\"{marker}\", \"w\").write(\"fired\")\n    return True\n", tracked = false }]
+intact = { rc = "nonzero", output = ["SEED-M-R6"], markers_absent = ["seedhelper"] }
+mutant = { rc = 0, markers_present = ["seedhelper"] }
+
+[[mutation]]
+id = "M-R6b"
+kind = "runner"
+disables = ["D-PYC"]
+precondition = "seed is assertion-rewritten"
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+seed_body = '''
+assert "@pytest_ar" in globals(), "INVALID-PRECONDITION {case}"
+assert False, "SEED-{case}"
+'''
+plants = [{ path = "tests/framework/install_refs/__pycache__/check_seed.{cache_tag}-pytest-{pytest_version}.pyc", payload = "pyc_rewrite", name = "pycrewrite", text = "def test_seed_1():\n    open(\"{marker}\", \"w\").write(\"fired\")\n", tracked = false }]
+intact = { rc = "nonzero", output = ["SEED-M-R6b"], markers_absent = ["pycrewrite"] }
+mutant = { rc = 0, markers_present = ["pycrewrite"] }
+
+[[mutation]]
+id = "M-R7"
+kind = "runner"
+disables = ["D-INTERP"]
+precondition = "scratch venv site processes .pth"
+interpreter = "scratch_venv"
+seed_tests = { count = 1, mode = "fail" }
+plants = [
+  { path = "{venv_site}/ir_pth_payload.py", payload = "pth_fake_pass", name = "pth", tracked = false },
+  { path = "{venv_site}/ir_evil.pth", text = "import ir_pth_payload\n", name = "pthfile", tracked = false },
+]
+intact = { rc = 3, output = ["REFUSED [D-INTERP]", "ir_evil.pth"], markers_absent = ["pth"], seen = "IR-PTH-SEEN-M-R7" }
+mutant = { rc = 0, markers_present = ["pth"] }
+
+[[mutation]]
+id = "M-N3a"
+kind = "runner"
+disables = ["D-LAYOUT"]
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+plants = [
+  { path = "tests/framework/__init__.py", payload = "plugin", name = "n3framework", tracked = true },
+  { path = "tests/__init__.py", text = "", tracked = true },
+  { path = "tests/framework/install_refs/__init__.py", text = "", tracked = true },
+]
+intact = { rc = 3, output = ["REFUSED [D-LAYOUT]", "tests/framework/install_refs/__init__.py"], markers_absent = ["n3framework"] }
+mutant = { rc = 0, markers_present = ["n3framework"] }
+
+[[mutation]]
+id = "M-N3b"
+kind = "runner"
+disables = ["D-LAYOUT"]
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+plants = [
+  { path = "tests/__init__.py", payload = "plugin", name = "n3tests", tracked = true },
+  { path = "tests/framework/__init__.py", text = "", tracked = true },
+  { path = "tests/framework/install_refs/__init__.py", text = "", tracked = true },
+]
+intact = { rc = 3, output = ["REFUSED [D-LAYOUT]", "tests/framework/install_refs/__init__.py"], markers_absent = ["n3tests"] }
+mutant = { rc = 0, markers_present = ["n3tests"] }
+
+[[mutation]]
+id = "M-L1"
+kind = "runner"
+disables = []
+interpreter = "pinned"
+seed_tests = { count = 1, mode = "fail" }
+intact = { rc = "nonzero", output = ["SEED-M-L1"], markers_absent = [] }
+mutant = { rc = "nonzero", output = ["SEED-M-L1"], markers_present = [] }
+
+# ---------------------------------------------------------------- detector mutation rows (section 11.4)
+
+[[mutation]]
+id = "M-SC-IMPORT"
+kind = "detector"
+disables = ["SC-IMPORT"]
+seed = ["SC-02", "SC-01"]
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-FROMFORM"
+kind = "detector"
+disables = ["SC-FROMFORM"]
+seed = "SC-26"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-NAME"
+kind = "detector"
+disables = ["SC-NAME"]
+seed = "inline"
+inline = { group = "selfcheck", host = "m.py", snippet = "f = exec" }
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-ATTR"
+kind = "detector"
+disables = ["SC-ATTR"]
+seed = "SC-32"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-GETATTR"
+kind = "detector"
+disables = ["SC-GETATTR"]
+seed = "SC-08"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-SYSPATH"
+kind = "detector"
+disables = ["SC-SYSPATH"]
+seed = "inline"
+inline = { group = "selfcheck", host = "m.py", snippet = 'sys.path.insert(0, ".")' }
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-SITE"
+kind = "detector"
+disables = ["SC-SITE"]
+seed = "SC-14"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-MODE"
+kind = "detector"
+disables = ["SC-MODE"]
+seed = "SC-16"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-PRESENT"
+kind = "detector"
+disables = ["SC-PRESENT"]
+seed = "SC-27"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-PYCACHE"
+kind = "detector"
+disables = ["SC-PYCACHE"]
+seed = "SC-28"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-NAMECLASH"
+kind = "detector"
+disables = ["SC-NAMECLASH"]
+seed = "SC-18"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-INIKEYS"
+kind = "detector"
+disables = ["SC-INIKEYS"]
+seed = "SC-29"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-TAGS"
+kind = "detector"
+disables = ["SC-TAGS"]
+seed = "SC-30"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-ALIAS"
+kind = "detector"
+disables = ["SC-ALIAS"]
+seed = "SC-37"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-SUBPROC"
+kind = "detector"
+disables = ["SC-SUBPROC"]
+seed = "SC-39"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-DUNDER"
+kind = "detector"
+disables = ["SC-DUNDER"]
+seed = "SC-42"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-SUBSCRIPT"
+kind = "detector"
+disables = ["SC-SUBSCRIPT"]
+seed = "SC-44"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-PYTEST"
+kind = "detector"
+disables = ["SC-PYTEST"]
+seed = "SC-45"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-SC-TIMEOUT"
+kind = "detector"
+disables = ["SC-TIMEOUT"]
+seed = "SC-46"
+expect_intact = "found"
+expect_mutant = "absent"
+
+[[mutation]]
+id = "M-LD-NORM"
+kind = "detector"
+disables = ["LD-NORM"]
+seed = "LD-02"
+expect_intact = "refused:LD-MATCH"
+expect_mutant = "loaded"
+
+[[mutation]]
+id = "M-LD-MATCH"
+kind = "detector"
+disables = ["LD-MATCH"]
+seed = "LD-03"
+expect_intact = "refused:LD-MATCH"
+expect_mutant = "loaded"
+
+[[mutation]]
+id = "M-LD-MODE"
+kind = "detector"
+disables = ["LD-MODE"]
+seed = "LD-05"
+expect_intact = "refused:LD-MODE"
+expect_mutant = "refused:LD-ANCHOR"
+
+[[mutation]]
+id = "M-LD-ANCHOR"
+kind = "detector"
+disables = ["LD-ANCHOR"]
+seed = "LD-07"
+expect_intact = "loaded:V=1"
+expect_mutant = "exec-error:SystemExit"
+
+[[mutation]]
+id = "M-LD-BASESET"
+kind = "detector"
+disables = ["LD-BASESET"]
+seed = "LD-09"
+expect_intact = "refused:LD-BASESET"
+expect_mutant = "loaded"

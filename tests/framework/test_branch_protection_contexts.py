@@ -23,6 +23,7 @@ import shutil
 import stat
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -138,6 +139,7 @@ _HOS_EFFECTIVE_CONTEXTS = (
     "oversight-validator-diff-size",
     "oversight-gate-lint",
     "oversight-gate-type-check",
+    "install-refs-check",
 )
 
 
@@ -355,3 +357,93 @@ def test_script_refuses_to_apply_when_payload_parse_fails(tmp_path, extra):
     assert "not valid JSON" in proc.stderr + proc.stdout
     assert not log.exists() or "--method PUT" not in log.read_text()
     assert not capture.exists()
+
+
+_INSTALL_REFS_WORKFLOW = _WORKFLOWS_DIR / "install-refs.yml"
+_INNER_LOOP = _FRAMEWORK_DIR / "run_tests_inner_loop.sh"
+_SHA_RE = re.compile(r"@[0-9a-f]{40}$")
+
+
+def _install_refs_workflow() -> dict:
+    return yaml.safe_load(_INSTALL_REFS_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _workflow_triggers(data: dict) -> Any:
+    # PyYAML parses the bare `on:` key as the boolean True.
+    return data.get("on", data.get(True))
+
+
+def _install_refs_steps() -> list:
+    return _install_refs_workflow()["jobs"]["install-refs-check"]["steps"]
+
+
+def test_install_refs_context_is_produced_by_its_workflow():
+    """#2653: `install-refs-check` is HOS-only and produced by install-refs.yml."""
+    assert "install-refs-check" in _hos_only_contexts()
+    assert _workflow_job_names().get("install-refs-check") == "install-refs.yml"
+
+
+def test_install_refs_workflow_always_runs():
+    """No filter, condition or concurrency group can skip or cancel the required check."""
+    data = _install_refs_workflow()
+    trigger = _workflow_triggers(data)
+    assert set(trigger) == {"pull_request"}
+    assert "paths" not in trigger["pull_request"] and "paths-ignore" not in trigger["pull_request"]
+    tests_trigger = _workflow_triggers(
+        yaml.safe_load((_WORKFLOWS_DIR / "tests.yml").read_text(encoding="utf-8"))
+    )
+    assert trigger["pull_request"]["branches"] == tests_trigger["pull_request"]["branches"]
+    assert "concurrency" not in data
+    for job in data["jobs"].values():
+        assert "concurrency" not in job and "if" not in job and "continue-on-error" not in job
+        for step in job["steps"]:
+            assert "if" not in step and "continue-on-error" not in step
+    assert data["permissions"] == {"contents": "read"}
+    job = data["jobs"]["install-refs-check"]
+    assert job["name"] == "install-refs-check" and job["timeout-minutes"] == 20
+
+
+def test_install_refs_workflow_provisioning_is_pinned():
+    steps = _install_refs_steps()
+    for step in steps:
+        if "uses" in step:
+            assert _SHA_RE.search(step["uses"]), f"unpinned action: {step['uses']}"
+    runs = "\n".join(step.get("run", "") for step in steps)
+    assert "--require-hashes" in runs and "--timeout 60" in runs
+    assert "--only-binary=:all:" in runs and "--no-deps" in runs
+    assert "tests/framework/install_refs/requirements.txt" in runs
+    assert "scripts/oversight/requirements.txt" not in runs and "ensure_venv.sh" not in runs
+    commands = [ln.strip() for ln in runs.splitlines() if "run_install_refs.py" in ln]
+    assert len(commands) == 1
+    assert commands[0].endswith("-I -B scripts/framework/run_install_refs.py --mode ci")
+    final = steps[-1]
+    assert final["timeout-minutes"] == 16, "runner step: ci timeout 900 s plus margin"
+    provision = next(st for st in steps if "--require-hashes" in st.get("run", ""))
+    assert provision["timeout-minutes"] == 5
+    assert final["env"]["TMPDIR"].startswith("${{ runner.temp }}")
+    checkout = steps[0]["with"]
+    assert checkout["fetch-depth"] == 0 and checkout["persist-credentials"] is False
+
+
+def test_install_refs_workflow_trusts_the_tmpdir_ancestry_before_the_runner():
+    steps = _install_refs_steps()
+    walk = [i for i, st in enumerate(steps) if "chmod go-w" in st.get("run", "")]
+    assert len(walk) == 1, "exactly one ancestry step"
+    run = steps[walk[0]]["run"]
+    assert "$RUNNER_TEMP/ir-tmp" in run and 'dirname "$d"' in run and '"/"' in run
+    assert "stat -c %u" in run and "id -u" in run, "only runner-owned ancestors are changed"
+    provision = next(i for i, st in enumerate(steps) if "--require-hashes" in st.get("run", ""))
+    runner = next(i for i, st in enumerate(steps) if "run_install_refs.py" in st.get("run", ""))
+    assert provision < walk[0] < runner
+    assert runner == len(steps) - 1
+
+
+def test_inner_loop_runs_the_protected_runner():
+    text = _INNER_LOOP.read_text(encoding="utf-8")
+    assert text.count('run_install_refs.py" --mode inner') == 1
+    line = next(ln for ln in text.splitlines() if "--mode inner" in ln)
+    assert line.strip().startswith('TMPDIR="$_ir_base" "$IR_PY" -I -B ')
+    assert line.rstrip().endswith("|| _rc_ir=$?")
+    assert not any("install_refs" in ln for ln in text.splitlines() if "pytest -m" in ln)
+    assert '-n "${TMPDIR:-}"' in text
+    assert "ensure_venv.sh" not in text and "scripts/oversight/requirements.txt" not in text

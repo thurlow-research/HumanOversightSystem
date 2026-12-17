@@ -499,3 +499,595 @@ def test_c1_without_the_reaper_file_nothing_is_called(tmp_path):
 def test_c1_help_names_the_reaper(tmp_path):
     repo, _ = _build_reaper_repo(tmp_path)
     assert "tmp_reaper.py" in _run(repo, "--help").stdout
+
+
+# ---------------------------------------------------------------------------
+# #2653 S2a-1: the advisory install-refs wiring and its per-run `$IR_PY` (TD-2542-S2a-1
+# section 4.7.2/4.7.3). The real script runs against stubs for `$PYTHON`, its venv, pip,
+# `timeout`, `stat`, `mktemp` and the runner, so these cases never provision a venv or
+# touch the network. Every case is host independent: `stat` reports every directory
+# above tmp_path as root-owned 0755, and tmp_path and everything under it is chmod 0700.
+# ---------------------------------------------------------------------------
+
+import contextlib  # noqa: E402
+import os  # noqa: E402
+import signal  # noqa: E402
+import stat as stat_mod  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
+
+import pytest  # noqa: E402
+
+_VALID_REQ = (
+    "exceptiongroup==1.2.2 \\\n"
+    "    --hash=sha256:" + "a" * 64 + "\n"
+    "pytest==9.1.1 \\\n"
+    "    --hash=sha256:" + "b" * 64 + " \\\n"
+    "    --hash=sha256:" + "c" * 64 + "\n"
+)
+_MISMATCH = "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE."
+_SKIP = "install-refs check: check interpreter not provisioned"
+_UNTRUSTED = "install-refs check: TMPDIR not a trusted per-user root"
+_REAL_STAT = "/usr/bin/stat"
+_REAL_PY = "/usr/bin/python3"
+
+_STUB_VENV_PY = r"""#!/usr/bin/env bash
+echo "venv-python $*" >> "$STUB_LOG"
+if [[ "$1 $2" == "-I -m" && "$3" == "pip" && "$4" == "install" ]]; then
+  [[ -n "${PIP_STUB_STDERR:-}" ]] && echo "$PIP_STUB_STDERR" >&2
+  exit "${PIP_STUB_RC:-0}"
+fi
+if [[ "$1 $2" == "-I -m" && "$3" == "pip" && "$4" == "uninstall" ]]; then exit "${UNINSTALL_STUB_RC:-0}"; fi
+if [[ "$1 $2" == "-I -m" && "$3" == "pip" ]]; then exit 0; fi
+if [[ "$1 $2" == "-I -c" ]]; then exit "${PROBE_STUB_RC:-0}"; fi
+if [[ "$1 $2" == "-I -B" ]]; then
+  echo "runner-ran" >> "$STUB_LOG"
+  exit "${RUNNER_STUB_EXIT:-0}"
+fi
+exit 0
+"""
+
+_STUB_PYTHON = r"""#!/usr/bin/env bash
+echo "python $*" >> "$STUB_LOG"
+if [[ "$1 $2" == "-I -c" && "$3" == *listxattr* ]]; then
+  if [[ -n "${STUB_REAL_ACL:-}" ]]; then exec REAL_PY "$@"; fi
+  [[ -n "${ACL_STUB_DIR:-}" ]] && echo "$ACL_STUB_DIR"
+  exit "${ACL_STUB_RC:-0}"
+fi
+if [[ "$1 $2" == "-I -c" ]]; then exit "${VERSION_STUB_RC:-0}"; fi
+if [[ "$1 $2 $3" == "-I -m venv" ]]; then
+  [[ -n "${VENV_STUB_RC:-}" ]] && exit "$VENV_STUB_RC"
+  mkdir -p "$4/bin"
+  cp "$VENV_STUB" "$4/bin/python"
+  chmod 0755 "$4/bin/python"
+  exit 0
+fi
+echo "pytest-stub-stdout args=$*"
+exit "${PYTEST_STUB_EXIT:-0}"
+"""
+
+
+def _chmod_tree(root: Path) -> None:
+    for path in [root, *root.rglob("*")]:
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o700)
+
+
+def _build_ir_repo(tmp_path: Path, requirements: bytes | str = _VALID_REQ) -> tuple:
+    repo = _build_repo(tmp_path)
+    fw = repo / "scripts" / "framework"
+    (fw / "run_install_refs.py").write_text("# stub runner\n")
+    check = repo / "tests" / "framework" / "install_refs"
+    check.mkdir(parents=True)
+    data = requirements if isinstance(requirements, bytes) else requirements.encode()
+    (check / "requirements.txt").write_bytes(data)
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    _write_exec(stubs / "venv-python", _STUB_VENV_PY)
+    _write_exec(
+        repo / "scripts" / "oversight" / ".venv" / "bin" / "python",
+        _STUB_PYTHON.replace("REAL_PY", _REAL_PY),
+    )
+    _write_exec(
+        stubs / "timeout",
+        "#!/usr/bin/env bash\n"
+        'echo "timeout $*" >> "$STUB_LOG"\n'
+        '[[ -n "${TIMEOUT_STUB_RC:-}" ]] && exit "$TIMEOUT_STUB_RC"\n'
+        '[[ -n "${TIMEOUT_STUB_SLEEP:-}" ]] && { echo "provisioning" >> "$STUB_LOG"; exec setsid sleep 30; }\n'
+        'shift 2\nexec "$@"\n',
+    )
+    _write_exec(
+        stubs / "stat",
+        "#!/usr/bin/env bash\n"
+        '[[ -n "${STAT_STUB_FAIL:-}" ]] && exit 1\n'
+        'p="${@: -1}"\n'
+        '[[ -n "${STAT_STUB_LINE:-}" && "$p" == "${STAT_STUB_PATH:-}" ]] && { echo "$STAT_STUB_LINE"; exit 0; }\n'
+        'case "$p" in "$IR_TMP_PATH"|"$IR_TMP_PATH"/*) exec '
+        + _REAL_STAT
+        + ' "$@";; *) echo "0 0 755";; esac\n',
+    )
+    _write_exec(
+        stubs / "mktemp",
+        "#!/usr/bin/env bash\n"
+        '[[ -n "${MKTEMP_STUB_RC:-}" ]] && exit "$MKTEMP_STUB_RC"\n'
+        '[[ -n "${MKTEMP_STUB_EMPTY:-}" ]] && exit 0\n'
+        '[[ -n "${MKTEMP_STUB_FIXED:-}" ]] && { mkdir -p "$MKTEMP_STUB_FIXED"; echo "$MKTEMP_STUB_FIXED"; exit 0; }\n'
+        'exec /usr/bin/mktemp "$@"\n',
+    )
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    _chmod_tree(tmp_path)
+    return repo, tmpdir
+
+
+def _run_ir(repo: Path, tmpdir, tmp_path: Path, env: dict | None = None):
+    full = {
+        "PATH": f"{tmp_path / 'stubs'}:/usr/bin:/bin",
+        "STUB_LOG": str(tmp_path / "stub.log"),
+        "VENV_STUB": str(tmp_path / "stubs" / "venv-python"),
+        "IR_TMP_PATH": str(tmp_path),
+    }
+    if tmpdir is not None:
+        full["TMPDIR"] = str(tmpdir)
+    if env:
+        full.update(env)
+    result = _run(repo, "-q", env=full)
+    log = tmp_path / "stub.log"
+    return result, (log.read_text() if log.exists() else "")
+
+
+def _calls(log: str) -> str:
+    """Only the recorded stub invocations (the timeout stub also logs the script text)."""
+    keep = ("python ", "venv-python ", "runner-ran")
+    return "\n".join(ln for ln in log.splitlines() if ln.startswith(keep))
+
+
+def _leftovers(tmpdir: Path) -> list:
+    return sorted(p.name for p in tmpdir.glob("hos-ir-venv.*"))
+
+
+def test_ir_py_runs_runner_under_per_run_interpreter(tmp_path):  # case (a), (h)
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, log = _run_ir(repo, tmpdir, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    runs = [ln for ln in log.splitlines() if ln.startswith("venv-python -I -B ")]
+    assert len(runs) == 1 and runs[0].endswith("run_install_refs.py --mode inner"), log
+    assert log.count("runner-ran") == 1
+    assert "pip install --isolated --no-input --timeout 60 --retries 2 --require-hashes" in log
+    assert "-r " in log and "requirements.txt" in log
+    assert _leftovers(tmpdir) == []
+
+
+def test_ir_py_pip_failure_is_an_advisory_skip(tmp_path):  # (b)
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_SKIP} (pip rc=11;" in result.stderr
+    assert "runner-ran" not in log and _leftovers(tmpdir) == []
+
+
+def test_ir_py_hash_mismatch_is_red(tmp_path):  # (c)
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    env = {"PIP_STUB_RC": "1", "PIP_STUB_STDERR": _MISMATCH}
+    result, log = _run_ir(repo, tmpdir, tmp_path, env)
+    assert result.returncode != 0
+    assert "requirements hash mismatch (integrity failure, not a skip)" in result.stderr
+    assert "runner-ran" not in log and _leftovers(tmpdir) == []
+
+
+def test_ir_py_probe_failure_is_an_advisory_skip(tmp_path):  # (d)
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"PROBE_STUB_RC": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_SKIP} (probe rc=12;" in result.stderr and "runner-ran" not in log
+
+
+def test_ir_py_deadline_is_an_advisory_skip(tmp_path):  # (e)
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"TIMEOUT_STUB_RC": "124"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_SKIP} (deadline rc=124;" in result.stderr and "runner-ran" not in log
+
+
+@pytest.mark.parametrize("code", ["3", "1", "4"])
+def test_ir_py_runner_status_is_never_mapped_to_zero(tmp_path, code):  # (f)
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"RUNNER_STUB_EXIT": code})
+    assert result.returncode == int(code), result.stdout + result.stderr
+    assert log.count("runner-ran") == 1
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_ir_py_tmpdir_unset_or_empty_is_not_run(tmp_path, value):  # (g)
+    repo, _ = _build_ir_repo(tmp_path)
+    env = {
+        "PATH": f"{tmp_path / 'stubs'}:/usr/bin:/bin",
+        "STUB_LOG": str(tmp_path / "stub.log"),
+        "VENV_STUB": str(tmp_path / "stubs" / "venv-python"),
+        "IR_TMP_PATH": str(tmp_path),
+        "HOS_TMP_REGISTRY_FILE": str(tmp_path / "reg" / "tmp-roots.json"),
+    }
+    if value == "":
+        env["TMPDIR"] = ""
+    script = repo / "scripts" / "framework" / "run_tests_inner_loop.sh"
+    result = subprocess.run(
+        ["bash", str(script), "-q"], cwd=repo, capture_output=True, text=True, env=env
+    )
+    log = tmp_path / "stub.log"
+    text = log.read_text() if log.exists() else ""
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "install-refs check: TMPDIR unset, not run (advisory; CI runs it)" in result.stderr
+    assert not re.search(r"-m venv|runner-ran", _calls(text))
+
+
+_BAD_REQS = {
+    "index-url": "--index-url https://x\n",
+    "url-pin": "a==1 @ https://x\n",
+    "crlf": _VALID_REQ.replace("\n", "\r\n"),
+    "comment": "# comment\n" + _VALID_REQ,
+    "blank": _VALID_REQ + "\n",
+    "vtab": "a==1\x0b--index-url https://x\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_BAD_REQS))
+def test_ir_py_requirements_shape_is_red(tmp_path, name):  # (i)
+    repo, tmpdir = _build_ir_repo(tmp_path, _BAD_REQS[name])
+    result, log = _run_ir(repo, tmpdir, tmp_path)
+    assert result.returncode != 0
+    assert "requirements shape" in result.stderr
+    assert not re.search(r"venv|pip|runner-ran", _calls(log))
+    assert _leftovers(tmpdir) == []
+
+
+def test_ir_py_old_interpreter_is_a_version_skip(tmp_path):  # (j) and the 3.11 refusal
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"VERSION_STUB_RC": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_SKIP} (version rc=15;" in result.stderr
+    assert not re.search(r"-m venv|pip", _calls(log))
+
+
+@pytest.mark.parametrize("mode", [0o777, 0o1777, 0o775], ids=["0777", "1777", "0775-private-group"])
+def test_ir_py_untrusted_base_is_not_run(tmp_path, mode):  # (k): every group-writable ancestor
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    base = parent / "base"
+    base.mkdir(mode=0o700)
+    parent.chmod(mode)
+    result, log = _run_ir(repo, base, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _UNTRUSTED in result.stderr and str(parent) in result.stderr
+    assert not re.search(r"-m venv|runner-ran", _calls(log)) and _leftovers(base) == []
+    parent.chmod(0o700)
+
+
+def test_ir_py_acl_probe_failure_and_undeterminable_are_untrusted(tmp_path):  # (k) ACL, stubbed
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    env = {"ACL_STUB_RC": "1", "ACL_STUB_DIR": str(tmpdir)}
+    result, log = _run_ir(repo, tmpdir, tmp_path, env)
+    assert result.returncode == 0 and _UNTRUSTED in result.stderr and str(tmpdir) in result.stderr
+    assert "-m venv" not in _calls(log)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"ACL_STUB_RC": "2"})
+    assert result.returncode == 0 and _UNTRUSTED in result.stderr and "-m venv" not in _calls(log)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"STAT_STUB_FAIL": "1"})
+    assert result.returncode == 0 and _UNTRUSTED in result.stderr and "-m venv" not in _calls(log)
+
+
+def test_ir_py_trusted_private_base_runs(tmp_path):  # (k) control: nothing group-writable
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, log = _run_ir(repo, tmpdir, tmp_path)
+    assert result.returncode == 0 and _UNTRUSTED not in result.stderr
+    assert "runner-ran" in log
+
+
+@pytest.mark.skipif(shutil.which("setfacl") is None, reason="setfacl is not installed")
+def test_ir_py_real_named_user_acl_is_untrusted(tmp_path):  # acceptance gate 12 (CWE-863)
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    probe = subprocess.run(
+        ["setfacl", "-m", "u:nobody:rwx", str(tmpdir)], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip(f"setfacl failed: {probe.stderr.strip()}")
+    tmpdir.chmod(0o700)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"STUB_REAL_ACL": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _UNTRUSTED in result.stderr and str(tmpdir) in result.stderr
+    assert not re.search(r"-m venv|runner-ran", _calls(log))
+
+
+@pytest.mark.parametrize("variant", ["fails", "empty"])
+def test_ir_py_mktemp_failure_is_an_advisory_skip(tmp_path, variant):  # (l)
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    env = {"MKTEMP_STUB_RC": "1"} if variant == "fails" else {"MKTEMP_STUB_EMPTY": "1"}
+    result, log = _run_ir(repo, tmpdir, tmp_path, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_SKIP} (mktemp rc=" in result.stderr
+    assert not re.search(r"-m venv|runner-ran", _calls(log))
+
+
+def test_ir_py_script_wiring_is_pinned():  # TD 4.7.3, with the acceptance-gate overrides
+    text = SCRIPT.read_text()
+    assert text.count('run_install_refs.py" --mode inner') == 1
+    line = next(ln for ln in text.splitlines() if "--mode inner" in ln)
+    assert line.strip().startswith('TMPDIR="$_ir_base" "$IR_PY" -I -B ')
+    assert line.rstrip().endswith("|| _rc_ir=$?")
+    assert "install_refs" not in "".join(ln for ln in text.splitlines() if "pytest -m" in ln)
+    for needle in (
+        '-n "${TMPDIR:-}"',
+        "timeout --kill-after=10 240",
+        'mktemp -d "$_ir_base/hos-ir-venv.',
+        "pwd -P",
+        "stat -c '%u %g %a'",
+        "id -u",
+        "listxattr",
+        "sys.version_info < (3, 11)",
+        "--require-hashes",
+        "--no-deps",
+        "--only-binary=:all:",
+        "--isolated",
+        "--timeout 60",
+        "uninstall --isolated --yes setuptools",
+        "-I -c 'import pytest'",
+        "tests/framework/install_refs/requirements.txt",
+        "THESE PACKAGES DO NOT MATCH THE HASHES",
+        "requirements shape",
+        'cp -- "$3" "$2/requirements.txt"',
+        "LC_ALL=C grep -a",
+        "trap '_ir_abort 130' INT",
+        "trap '_ir_abort 143' TERM",
+    ):
+        assert needle in text, needle
+    assert text.count("_rc_ir=0") == 1
+    assert ".hos-ir-ready" not in text and "hos-ir-venv-" not in text
+    assert "getent" not in text and "ls -ld" not in text
+    block = text[text.index("_ir_check_run() {") : text.index("_run_suite() {")]
+    assert "scripts/oversight/requirements.txt" not in block and "ensure_venv.sh" not in block
+    assert '-r "$2/requirements.txt"' in block and '-r "$3"' not in block
+    assert block.index('cp -- "$3"') < block.index("-m venv")
+    assert os.access(SCRIPT, os.R_OK) and stat_mod.S_ISREG(SCRIPT.stat().st_mode)
+
+
+def _stub_audit_writer(repo: Path) -> None:
+    lib = repo / "scripts" / "oversight" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "audit_log.sh").write_text(
+        "audit_write_event() {\n"
+        '  echo "audit $1 root=$2" >> "$STUB_LOG"\n'
+        '  return "${AUDIT_STUB_RC:-0}"\n'
+        "}\n"
+    )
+
+
+def _audit_lines(log: str) -> list:
+    return [ln for ln in log.splitlines() if ln.startswith("audit ")]
+
+
+@pytest.mark.parametrize(
+    "env,step,rc",
+    [
+        ({"PIP_STUB_RC": "1"}, "pip", 11),
+        ({"PROBE_STUB_RC": "1"}, "probe", 12),
+        ({"TIMEOUT_STUB_RC": "124"}, "deadline", 124),
+        ({"MKTEMP_STUB_RC": "1"}, "mktemp", 1),
+    ],
+)
+def test_ir_py_skip_appends_one_audit_record(tmp_path, env, step, rc):  # O-1
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    _stub_audit_writer(repo)
+    result, log = _run_ir(repo, tmpdir, tmp_path, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    (line,) = _audit_lines(log)
+    assert '"event":"cycle-install-refs-skipped"' in line
+    assert f'"step":"{step}"' in line and f'"rc":{rc},' in line
+    assert '"host":"' in line and "root=" in line
+
+
+@pytest.mark.parametrize("rc", ["0", "1"])
+def test_ir_py_audit_writer_failure_never_changes_status(tmp_path, rc):  # O-1 best-effort
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    _stub_audit_writer(repo)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1", "AUDIT_STUB_RC": rc})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_SKIP} (pip rc=11;" in result.stderr
+
+
+def test_ir_py_missing_audit_writer_is_ignored(tmp_path):  # O-1 best-effort
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not _audit_lines(log)
+
+
+def test_ir_py_no_audit_record_on_pass_or_integrity_failure(tmp_path):  # O-1
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    _stub_audit_writer(repo)
+    _, log = _run_ir(repo, tmpdir, tmp_path)
+    assert not _audit_lines(log)
+
+
+def test_ir_py_pip_first_line_is_in_skip_and_mismatch_lines(tmp_path):  # O-2
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    env = {"PIP_STUB_RC": "1", "PIP_STUB_STDERR": "ERROR: no matching wheel\nsecond line"}
+    result, _ = _run_ir(repo, tmpdir, tmp_path, env)
+    assert "ERROR: no matching wheel" in result.stderr
+    skip = next(ln for ln in result.stderr.splitlines() if "(pip rc=11;" in ln)
+    assert "ERROR: no matching wheel" in skip and "second line" not in skip
+    repo, tmpdir = _build_ir_repo(tmp_path / "m")
+    env = {"PIP_STUB_RC": "1", "PIP_STUB_STDERR": _MISMATCH}
+    result, _ = _run_ir(repo, tmpdir, tmp_path / "m", env)
+    bad = next(ln for ln in result.stderr.splitlines() if "hash mismatch" in ln)
+    assert bad.split("a skip): ", 1)[1].strip()
+
+
+@pytest.mark.parametrize("sig,code", [(signal.SIGTERM, 143), (signal.SIGINT, 130)])
+def test_ir_py_signal_during_provisioning_leaves_no_directory(tmp_path, sig, code):  # S-5
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    log = tmp_path / "stub.log"
+    env = child_env(
+        {
+            "PATH": f"{tmp_path / 'stubs'}:/usr/bin:/bin",
+            "STUB_LOG": str(log),
+            "VENV_STUB": str(tmp_path / "stubs" / "venv-python"),
+            "IR_TMP_PATH": str(tmp_path),
+            "TMPDIR": str(tmpdir),
+            "TIMEOUT_STUB_SLEEP": "1",
+            "HOS_TMP_REGISTRY_FILE": str(tmp_path / "reg-state" / "hos" / "tmp-roots.json"),
+        }
+    )
+    proc = subprocess.Popen(
+        ["bash", str(repo / "scripts" / "framework" / "run_tests_inner_loop.sh"), "-q"],
+        cwd=repo,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if log.exists() and "provisioning" in log.read_text():
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("provisioning never started")
+        assert _leftovers(tmpdir), "non-vacuity: the per-run directory exists mid-provisioning"
+        sent = time.monotonic()
+        os.killpg(proc.pid, sig)
+        proc.communicate(timeout=60)
+        assert time.monotonic() - sent < 10, "cleanup waited for the 30 s provisioning child"
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+    assert proc.returncode == code, proc.stdout
+    assert _leftovers(tmpdir) == [], "a hos-ir-venv.* directory survived the signal"
+
+
+def test_ir_py_erroring_shape_grep_is_exit_14_not_a_pass(tmp_path):  # S-3
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    _write_exec(
+        tmp_path / "stubs" / "grep",
+        '#!/usr/bin/env bash\ncase " $* " in *" -a "*) exit 2;; esac\nexec /usr/bin/grep "$@"\n',
+    )
+    result, log = _run_ir(repo, tmpdir, tmp_path)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "requirements shape (integrity failure, not a skip)" in result.stderr
+    assert "runner-ran" not in log and _leftovers(tmpdir) == []
+
+
+@pytest.mark.parametrize("flag", [" -a -q ", " -a -v "], ids=["non-ascii-grep", "grammar-grep"])
+def test_ir_py_each_shape_grep_error_is_exit_14(tmp_path, flag):  # S-3, per grep
+    """An erroring (rc 2) grep must fail closed whichever of the two greps errors."""
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    _write_exec(
+        tmp_path / "stubs" / "grep",
+        f'#!/usr/bin/env bash\ncase " $* " in *"{flag}"*) exit 2;; esac\nexec /usr/bin/grep "$@"\n',
+    )
+    result, log = _run_ir(repo, tmpdir, tmp_path)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "requirements shape (integrity failure, not a skip)" in result.stderr
+    assert "runner-ran" not in log and _leftovers(tmpdir) == []
+
+
+def test_ir_py_symlinked_requirements_is_a_shape_failure(tmp_path):  # [ -f ] && [ ! -L ]
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    req = repo / "tests" / "framework" / "install_refs" / "requirements.txt"
+    real = tmp_path / "real-requirements.txt"
+    real.write_bytes(req.read_bytes())
+    req.unlink()
+    req.symlink_to(real)
+    result, log = _run_ir(repo, tmpdir, tmp_path)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "requirements shape (integrity failure, not a skip)" in result.stderr
+    assert "runner-ran" not in log and _leftovers(tmpdir) == []
+
+
+def test_ir_py_require_hashes_complaint_is_red_too(tmp_path):  # the second pip phrase
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    env = {
+        "PIP_STUB_RC": "1",
+        "PIP_STUB_STDERR": "ERROR: Hashes are required in --require-hashes mode, but pytest has none",
+    }
+    result, log = _run_ir(repo, tmpdir, tmp_path, env)
+    assert result.returncode != 0
+    assert "requirements hash mismatch (integrity failure, not a skip)" in result.stderr
+    assert "runner-ran" not in log and _leftovers(tmpdir) == []
+
+
+@pytest.mark.parametrize(
+    "env,step,rc",
+    [({"VENV_STUB_RC": "1"}, "venv", 10), ({"UNINSTALL_STUB_RC": "1"}, "uninstall", 13)],
+)
+def test_ir_py_venv_and_uninstall_failures_are_named_skips(tmp_path, env, step, rc):
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, log = _run_ir(repo, tmpdir, tmp_path, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_SKIP} ({step} rc={rc};" in result.stderr
+    assert "runner-ran" not in log and _leftovers(tmpdir) == []
+
+
+@pytest.mark.parametrize(
+    "line", ["4242 4242 700", "0 0 zz"], ids=["foreign-owner", "non-octal-mode"]
+)
+def test_ir_py_foreign_owner_or_garbled_stat_is_untrusted(tmp_path, line):
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    env = {"STAT_STUB_LINE": line, "STAT_STUB_PATH": os.path.realpath(tmpdir)}
+    result, log = _run_ir(repo, tmpdir, tmp_path, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _UNTRUSTED in result.stderr and str(tmpdir) in result.stderr
+    assert not re.search(r"-m venv|runner-ran", _calls(log)) and _leftovers(tmpdir) == []
+
+
+def test_ir_py_cleanup_never_removes_a_foreign_directory(tmp_path):  # the rm -rf guard
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    foreign = tmpdir / "not-ours"
+    result, log = _run_ir(repo, tmpdir, tmp_path, {"MKTEMP_STUB_FIXED": str(foreign)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert foreign.is_dir(), "cleanup removed a directory that is not a hos-ir-venv.* one"
+
+
+def _acl_probe_source() -> str:
+    match = re.search(r"^_IR_ACL_PROBE='(.*?)'$", SCRIPT.read_text(), re.S | re.M)
+    assert match, "the ACL probe is no longer an _IR_ACL_PROBE='...' literal"
+    return match.group(1)
+
+
+@pytest.mark.parametrize(
+    "behaviour,rc,printed",
+    [
+        ("raise OSError(95, 'ENOTSUP')", 0, ""),
+        ("raise OSError(5, 'EIO')", 1, "/probed"),
+        ("return ['user.other']", 0, ""),
+        ("return ['system.posix_acl_access']", 1, "/probed"),
+        ("return ['system.posix_acl_default']", 1, "/probed"),
+    ],
+    ids=["enotsup-ok", "other-error-untrusted", "other-xattr-ok", "access-acl", "default-acl"],
+)
+def test_ir_acl_probe_verdicts(behaviour, rc, printed):  # acceptance gate 12 (CWE-863)
+    prelude = f"import os\ndef _fake(d):\n    {behaviour}\nos.listxattr = _fake\n"
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", prelude + _acl_probe_source(), "/probed"],
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode, result.stdout.strip()) == (rc, printed), result.stderr
+
+
+def test_ir_py_acl_probe_failure_prints_one_line_reason(tmp_path):  # review r5 item 8
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    result, _ = _run_ir(repo, tmpdir, tmp_path, {"ACL_STUB_RC": "2"})
+    assert f"{_UNTRUSTED} ((ACL probe failed)), not run" in result.stderr
+
+
+def test_ir_py_relative_tmpdir_is_untrusted(tmp_path):  # review r5 item 8
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    # Relative to the repo (the script's cwd) this names a trusted directory outside the clone,
+    # so only the absolute-path test in _ir_check_run can refuse it.
+    result, log = _run_ir(repo, "../tmpdir", tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_UNTRUSTED} (../tmpdir)" in result.stderr
+    assert "not run (advisory; CI runs it)" in result.stderr
+    assert not re.search(r"-m venv|runner-ran", _calls(log))
