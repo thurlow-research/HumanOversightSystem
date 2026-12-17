@@ -55,22 +55,42 @@ CLI: python -m scripts.automation.lib.pr_readiness --cid C --base-sha B \
     --head-sha H --step N --risk-tier TIER [--system-test-applicable] \
     [--manifest PATH] [--repo-root PATH] [--no-write-state]
 Exit 0 = PASS, 1 = FAIL, 2 = operational error (bad arguments/environment).
+
+Environment: HOS_PR_READINESS_INNER_LOOP_TIMEOUT (integer seconds, 60..7200,
+default 1800) caps the REQ-W-01 inner-loop test run (#2660). An unset or empty
+value uses the default; any other invalid value fails REQ-W-01 closed.
+
+REQ-W-01 teardown (#2660, #2668): the suite runs in its own session behind a watchdog shim
+(_WATCHDOG_SHIM). Cancellation (SIGTERM, KeyboardInterrupt, timeout), SIGKILL of this process,
+and a normal exit of the suite all end with the whole test group SIGKILLed, so no background
+descendant outlives the run. The shim reports the suite's outcome on a status pipe; REQ-W-01
+passes or fails on that line, never on the shim's own exit code. Output is captured into bounded
+tails (last 64 KiB per stream). Residuals: the watchdog relies on POSIX pipe EOF semantics and
+polls at 0.2 s; on platforms without os.waitid/WNOWAIT the SIGTERM grace is a fixed sleep instead
+of an early-exit wait; descendants that deliberately leave the group (setsid) are out of reach of
+any group signal.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import importlib.util
 import json
 import os
 import re
+import select
+import signal
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Union
+from time import sleep as _sleep  # by name: tests swap pr_readiness.time for a fake lacking sleep
+from typing import IO, Optional, Union
 
 from scripts.automation.lib.gate_compliance import gates_required as _gates_required_flag
 from scripts.automation.lib.gate_compliance import load_composite_score, load_gate_results
@@ -81,6 +101,22 @@ from scripts.automation.lib.merge_authority import RiskTier
 # ---------------------------------------------------------------------------
 
 _INNER_LOOP_TEST_SCRIPT = "scripts/framework/run_tests_inner_loop.sh"
+# REQ-W-01 wall-clock cap (#2660): the suite outgrew the old hard-coded 900 s.
+_INNER_LOOP_TIMEOUT_ENV = "HOS_PR_READINESS_INNER_LOOP_TIMEOUT"
+_INNER_LOOP_TIMEOUT_DEFAULT = 1800
+_INNER_LOOP_TIMEOUT_MIN = 60
+_INNER_LOOP_TIMEOUT_MAX = 7200
+_INNER_LOOP_TERM_GRACE_SECONDS = 10
+_INNER_LOOP_DRAIN_SECONDS = 5
+_INNER_LOOP_REAP_SECONDS = 5
+_INNER_LOOP_POLL_SECONDS = 0.05
+_INNER_LOOP_TAIL_BYTES = 64 * 1024
+_STATUS_MAX_BYTES = 1024
+# Leader wait states: "lost" means waitid says the pid is no longer our child, so ownership of
+# its pid (= pgid) is unknown and no group signal may be sent.
+_LEADER_EXITED = "exited"
+_LEADER_TIMEOUT = "timeout"
+_LEADER_LOST = "lost"
 # run_tests_inner_loop.sh self-heals these in place before pytest runs (#1414).
 # REQ-W-01 must confirm the self-heal result made it into a commit, not just
 # that pytest exited 0 — the freshness tests read the post-self-heal working
@@ -179,6 +215,82 @@ class CheckResult:
     detail: str
 
 
+_DETAIL_MAX_LINES = 30
+_DETAIL_MAX_LINE_CHARS = 1000
+_DETAIL_CONTINUATION_INDENT = " " * 6
+_DETAIL_FENCE_INDENT = " " * 4
+
+
+def _escape_char(c: str) -> str:
+    if c == "\n" or c.isprintable():
+        return c
+    if ord(c) < 0x100:
+        return f"\\x{ord(c):02x}"
+    if ord(c) < 0x10000:
+        return f"\\u{ord(c):04x}"
+    return f"\\U{ord(c):08x}"
+
+
+def _escape_bounded(raw: str, limit: int) -> str:
+    """Escape `raw` but stop scanning once the escaped text exceeds `limit` characters."""
+    pieces: list[str] = []
+    size = 0
+    for c in raw:
+        piece = _escape_char(c)
+        pieces.append(piece)
+        size += len(piece)
+        if size > limit:
+            return "".join(pieces)[:limit] + "..."
+    return "".join(pieces)
+
+
+def _bounded_lines(detail: str) -> list[str]:
+    """Escaped lines of `detail`, with the line and per-line budgets applied while scanning the RAW
+    input, so an unbounded input is never fully escaped or split (CWE-400)."""
+    lines: list[str] = []
+    pos = 0
+    total = len(detail)
+    while True:
+        end = detail.find("\n", pos)
+        if end == -1:
+            end = total
+        # Escaping never shrinks a character, so 1001 raw chars always overflow the line budget.
+        lines.append(
+            _escape_bounded(
+                detail[pos : min(end, pos + _DETAIL_MAX_LINE_CHARS + 1)], _DETAIL_MAX_LINE_CHARS
+            )
+        )
+        if end >= total:
+            return lines
+        pos = end + 1
+        if len(lines) >= _DETAIL_MAX_LINES:
+            lines.append("... (truncated)")
+            return lines
+
+
+def _literal_detail(detail: str) -> str:
+    """Render untrusted check output as bounded, literal single-stream text (CWE-117).
+
+    Non-printable characters (terminal escapes, CR, ...) become visible \\xNN escapes; "\n" is the
+    only line break kept. Every line after the first is indented, so no line of the detail can
+    start at column 0 as a heading or list item. Used for the console; the session-state file
+    wraps the same lines in a code fence (_fenced_detail).
+    """
+    return ("\n" + _DETAIL_CONTINUATION_INDENT).join(_bounded_lines(detail))
+
+
+def _fenced_detail(detail: str, indent: str) -> list[str]:
+    """The escaped, bounded detail as a fenced code block indented by `indent` (CWE-117).
+
+    Inside a fence no renderer sees headings, lists, links, HTML or inline markup. The fence is
+    longer than any backtick run in the content, so the content cannot close it.
+    """
+    lines = _bounded_lines(detail)
+    longest = max((len(m) for line in lines for m in re.findall("`+", line)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [indent + fence, *(indent + line for line in lines), indent + fence]
+
+
 @dataclass
 class ReadinessResult:
     cid: str
@@ -213,9 +325,11 @@ class ReadinessResult:
         if self.failures:
             lines.append("- Failing checks:")
             for c in self.failures:
-                lines.append(f"  - [{c.check_id}] {c.detail}")
+                lines.append(f"  - [{c.check_id}]")
+                lines.extend(_fenced_detail(c.detail, _DETAIL_FENCE_INDENT))
         if self.session_state_error:
-            lines.append(f"- session-state write error: {self.session_state_error}")
+            lines.append("- session-state write error:")
+            lines.extend(_fenced_detail(self.session_state_error, "  "))
         return "\n".join(lines) + "\n"
 
 
@@ -358,19 +472,426 @@ def _parse_required_signoffs(manifest_path: Path, step: Union[str, int]) -> list
 # ---------------------------------------------------------------------------
 
 
+# Watchdog shim (#2668). The suite's session/group leader is this fixed shim, not bash: it starts
+# the real command in the same group, then reports the outcome and SIGKILLs the whole group, on
+# every path: the command exited (`exit <code>` / `signal <n>` on the status pipe), the read end
+# of the parent-death pipe reached EOF (readiness died, even by SIGKILL), or the shim itself
+# failed (`error <message>`, also written to stderr). Killing the group each time means no
+# background descendant outlives the run, and stdout/stderr reach EOF even if one held them. The
+# shim is alive until that final kill, so the pgid cannot be recycled while it watches; the parent
+# judges REQ-W-01 from the status line, never from the shim's (always SIGKILL) exit code. SIGTERM
+# is caught (not ignored: an ignored disposition would be inherited by the command) so a group
+# SIGTERM reaches the command and the shim then reports and kills the rest. argv: <parent-death
+# fd> <status fd> <command...>; no user data is interpolated into the code. The parent launches
+# it with SIGINT/SIGTERM blocked (fork/exec inherits the mask), so the shim's first act is to
+# clear the mask for itself and everything it spawns. poll(), not select(): select() rejects fds
+# >= 1024. The command does not inherit either fd (close_fds).
+_WATCHDOG_SHIM = """
+import os, select, signal, subprocess, sys
+status = -1
+line = "error supervisor did not start"
+try:
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    signal.pthread_sigmask(signal.SIG_SETMASK, set())
+    pfd = int(sys.argv[1])
+    status = int(sys.argv[2])
+    child = subprocess.Popen(sys.argv[3:])
+    poller = select.poll()
+    poller.register(pfd, select.POLLIN)
+    while True:
+        rc = child.poll()
+        if rc is not None:
+            line = "exit %d" % rc if rc >= 0 else "signal %d" % -rc
+            break
+        if poller.poll(200) and not os.read(pfd, 1):
+            line = "error parent exited"
+            break
+except BaseException as exc:
+    line = "error " + ascii(exc)[:200]
+    try:
+        sys.stderr.write("watchdog shim: " + line + "\\n")
+        sys.stderr.flush()
+    except BaseException:
+        pass
+try:
+    os.write(status, (line + "\\n").encode("ascii"))
+    os.close(status)
+except BaseException:
+    pass
+os.killpg(0, signal.SIGKILL)
+"""
+
+
+def _inner_loop_timeout() -> Union[int, str]:
+    """The REQ-W-01 cap in seconds, or an error message when the env value is invalid."""
+    raw = os.environ.get(_INNER_LOOP_TIMEOUT_ENV)
+    if raw is None or raw == "":
+        return _INNER_LOOP_TIMEOUT_DEFAULT
+    # The length guard keeps int() under Python's int-string digit limit for absurd values.
+    if len(raw) <= len(str(_INNER_LOOP_TIMEOUT_MAX)) and re.fullmatch(r"[0-9]+", raw):
+        value = int(raw)
+        if _INNER_LOOP_TIMEOUT_MIN <= value <= _INNER_LOOP_TIMEOUT_MAX:
+            return value
+    shown = "".join(c for c in raw[:32] if c.isprintable())
+    return (
+        f"{_INNER_LOOP_TIMEOUT_ENV} must be an integer number of seconds between "
+        f"{_INNER_LOOP_TIMEOUT_MIN} and {_INNER_LOOP_TIMEOUT_MAX} (got {shown!r})"
+    )
+
+
+def _kill_group(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _leader_lost(pid: int) -> bool:
+    """True if `pid` is no longer our child (reaped elsewhere): its pid, and so the pgid, may be
+    recycled, and no group signal may be sent."""
+    flags = getattr(os, "WNOWAIT", None)
+    if not hasattr(os, "waitid") or flags is None:
+        return False
+    try:
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | flags)
+    except ChildProcessError:
+        return True
+    return False
+
+
+def _wait_exited_unreaped(pid: int, grace: float) -> str:
+    """Wait up to `grace` s for child `pid` to exit WITHOUT reaping it.
+
+    The leader stays an unreaped zombie so its pid, which is also the process-group id, cannot be
+    recycled before the final group SIGKILL (a reaped pgid could be reused by an unrelated group).
+    Returns "exited" once the child has exited and is still ours to signal, "timeout" if `grace`
+    elapsed, or "lost" if it is no longer our child (never treated as exited: ownership of the
+    pgid is then unknown). Without os.waitid/WNOWAIT (non-Linux) this returns "timeout"
+    immediately; callers do the plain bounded-wait fallback.
+    """
+    flags = getattr(os, "WNOWAIT", None)
+    if not hasattr(os, "waitid") or flags is None:
+        return _LEADER_TIMEOUT
+    deadline = None
+    while True:
+        try:
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | flags) is not None:
+                return _LEADER_EXITED
+        except ChildProcessError:
+            return _LEADER_LOST
+        now = time.monotonic()
+        if deadline is None:
+            deadline = now + grace
+        if now >= deadline:
+            return _LEADER_TIMEOUT
+        _sleep(_INNER_LOOP_POLL_SECONDS)
+
+
+def _wait_leader(proc: "subprocess.Popen[bytes]", timeout: float) -> str:
+    """Wait for the group leader (the shim): "exited", "timeout" or "lost" (see
+    _wait_exited_unreaped).
+
+    Where possible the leader is left unreaped, so its pgid cannot be recycled before any final
+    group signal; without WNOWAIT the plain wait reaps it (and the shim has already killed the
+    group by then).
+    """
+    if hasattr(os, "waitid") and getattr(os, "WNOWAIT", None) is not None:
+        return _wait_exited_unreaped(proc.pid, timeout)
+    try:
+        proc.wait(timeout=timeout)
+        return _LEADER_EXITED
+    except subprocess.TimeoutExpired:
+        return _LEADER_TIMEOUT
+
+
+def _terminate_group(proc: "subprocess.Popen[bytes]") -> None:
+    """SIGTERM the child's process group, wait a bounded grace, then SIGKILL it and reap.
+
+    No group signal is ever sent once the leader has been reaped (`proc.returncode` set, whether
+    here or by communicate()'s internal wait): a reaped pgid may already belong to an unrelated
+    group. The early return can leave descendants running when an interrupt arrives after the
+    reap (accepted trade-off against PGID reuse). On the WNOWAIT path the leader stays an unreaped
+    zombie until after the final SIGKILL. Without WNOWAIT the grace is a plain bounded sleep (the
+    leader cannot be observed without being reaped), and the reap likewise happens only after the
+    SIGKILL.
+    """
+    if proc.returncode is not None or _leader_lost(proc.pid):
+        return
+    _kill_group(proc.pid, signal.SIGTERM)
+    lost = False
+    try:
+        if hasattr(os, "waitid") and getattr(os, "WNOWAIT", None) is not None:
+            lost = _wait_exited_unreaped(proc.pid, _INNER_LOOP_TERM_GRACE_SECONDS) == _LEADER_LOST
+        else:
+            _sleep(_INNER_LOOP_TERM_GRACE_SECONDS)
+    finally:
+        if not lost:
+            _kill_group(proc.pid, signal.SIGKILL)
+        try:
+            proc.wait(timeout=_INNER_LOOP_REAP_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+@contextlib.contextmanager
+def _signals_blocked():
+    """Block SIGTERM/SIGINT (main thread, where supported); blocked signals are delivered when the
+    old mask is restored on exit, i.e. only after the guarded section has completed."""
+    old_mask = None
+    if hasattr(signal, "pthread_sigmask") and threading.current_thread() is threading.main_thread():
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        yield
+    finally:
+        if old_mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+
+def _terminate_group_masked(proc: "subprocess.Popen[bytes]") -> None:
+    """_terminate_group with SIGTERM/SIGINT blocked so a second signal cannot abort the teardown
+    before the group SIGKILL. A signal that was held back is raised when the mask is restored; the
+    caller's finally blocks (pipe/fd closes, handler restore) still run when it does."""
+    with _signals_blocked():
+        _terminate_group(proc)
+
+
+def _raise_on_sigterm(signum: int, frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
+def _close_fd(fd: Optional[int]) -> None:
+    """Close an fd, tolerating an already-closed one; callers drop their reference first."""
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _close_pipe(pipe: object) -> None:
+    close = getattr(pipe, "close", None)
+    if close is not None:
+        try:
+            close()
+        except OSError:
+            pass
+
+
+class _Drain:
+    """Drains a child's stdout and stderr completely, keeping only a bounded tail of each.
+
+    One reader thread per stream polls its fd so it can be told to stop; the fds are only closed
+    by the caller after finish(), never while a reader is mid-read.
+    """
+
+    def __init__(self, proc: "subprocess.Popen[bytes]") -> None:
+        self._stop = threading.Event()
+        self._tails = (bytearray(), bytearray())
+        self._threads = [
+            threading.Thread(target=self._pump, args=(pipe, tail), daemon=True)
+            for pipe, tail in zip((proc.stdout, proc.stderr), self._tails)
+            if pipe is not None
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def _pump(self, pipe: IO[bytes], tail: bytearray) -> None:
+        fd = pipe.fileno()
+        poller = select.poll()
+        poller.register(fd, select.POLLIN)
+        try:
+            while not self._stop.is_set():
+                if not poller.poll(100):
+                    continue
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    return
+                tail += chunk
+                if len(tail) > _INNER_LOOP_TAIL_BYTES:
+                    del tail[: len(tail) - _INNER_LOOP_TAIL_BYTES]
+        except OSError:
+            return
+
+    def finish(self) -> tuple[str, str]:
+        """Join the readers (bounded), stop any straggler, and return (stdout, stderr) tails."""
+        for thread in self._threads:
+            thread.join(timeout=_INNER_LOOP_DRAIN_SECONDS)
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(timeout=1)
+        return tuple(bytes(t).decode("utf-8", "replace") for t in self._tails)  # type: ignore[return-value]
+
+
+def _read_status(fd: int) -> str:
+    """The single status record the shim wrote ("" unless exactly one newline-terminated line
+    followed by EOF, within the size cap). The shim writes one line, then kills the group, so any
+    extra line, overflow or partial tail means something else wrote to the pipe: fail closed. A
+    bounded, non-blocking read done after the shim is gone: it can neither block nor grow."""
+    os.set_blocking(fd, False)
+    data = b""
+    try:
+        while len(data) <= _STATUS_MAX_BYTES:
+            chunk = os.read(fd, _STATUS_MAX_BYTES + 1 - len(data))
+            if not chunk:
+                break  # EOF
+            data += chunk
+        else:
+            return ""  # more than the cap
+    except OSError:  # includes BlockingIOError: the write end is still open, so no EOF
+        return ""
+    text = data.decode("ascii", "replace")
+    if text.count("\n") != 1 or not text.endswith("\n"):
+        return ""
+    return text[:-1]
+
+
+_STATUS_EXIT_RE = re.compile(r"exit (0|[1-9][0-9]{0,2})")
+# Only `exit 0` may pass: a signal number is 1..64, never 0.
+_STATUS_SIGNAL_RE = re.compile(r"signal ([1-9][0-9]?)")
+
+
+def _inner_loop_outcome(status: str) -> Union[int, str]:
+    """The suite's exit code (negative for a signal death) from the shim's status line, or an
+    error message when the line reports a shim failure or is missing/unparseable (fail closed)."""
+    if m := _STATUS_EXIT_RE.fullmatch(status):
+        return int(m.group(1))
+    if (m := _STATUS_SIGNAL_RE.fullmatch(status)) and int(m.group(1)) <= 64:
+        return -int(m.group(1))
+    shown = "".join(c for c in status[:200] if c.isprintable())
+    if status.startswith("error "):
+        return f"inner-loop test run failed to start (supervisor error): {shown[6:]}"
+    return f"inner-loop test status missing or unparseable (got {shown!r})"
+
+
+def _tail15(*streams: Optional[str]) -> str:
+    return "\n".join("".join(s or "" for s in streams).splitlines()[-15:])
+
+
 def _check_inner_loop_tests(repo_root: Path) -> CheckResult:
     script = repo_root / _INNER_LOOP_TEST_SCRIPT
     if not script.exists():
         return CheckResult("REQ-W-01", False, f"missing {_INNER_LOOP_TEST_SCRIPT}")
-    result = _run(["bash", str(script)], cwd=repo_root, timeout=900)
-    if result is None:
+    cap = _inner_loop_timeout()
+    if isinstance(cap, str):
+        return CheckResult("REQ-W-01", False, cap)
+    started = time.monotonic()
+    on_main = threading.current_thread() is threading.main_thread()
+    # The suite runs in its own session, so a group-wide signal aimed at this process (GNU
+    # timeout without --foreground, a supervisor) no longer reaches it. SIGTERM is turned into
+    # SystemExit so the teardown below runs; the handler is installed BEFORE the launch so no
+    # window exists where a SIGTERM could orphan the group. SIGKILL of this process cannot be
+    # handled: the watchdog shim sees the pipe close and kills the group (Linux/POSIX; the
+    # residual is a SIGKILL landing inside Popen itself, which the watchdog also covers once this
+    # process is gone). Signal handlers can only be set from the main thread.
+    previous = None
+    proc: "Optional[subprocess.Popen[bytes]]" = None
+    drain: Optional[_Drain] = None
+    watch_r: Optional[int] = None
+    watch_w: Optional[int] = None
+    status_r: Optional[int] = None
+    status_w: Optional[int] = None
+    finished = False
+    try:
+        if on_main:
+            previous = signal.signal(signal.SIGTERM, _raise_on_sigterm)
+        # Signals are held back from here until every fd is accounted for, so a SIGTERM/SIGINT
+        # cannot land between Popen returning and `proc` being set, nor between an fd close and
+        # its bookkeeping (each fd is closed exactly once). A held signal is raised on leaving the
+        # block, with `proc` set, and the finally below tears the group down.
+        with _signals_blocked():
+            # os.pipe fds are non-inheritable: only the shim gets watch_r and status_w (pass_fds).
+            try:
+                watch_r, watch_w = os.pipe()
+                status_r, status_w = os.pipe()
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-c",
+                        _WATCHDOG_SHIM,
+                        str(watch_r),
+                        str(status_w),
+                        "bash",
+                        str(script),
+                    ],
+                    cwd=repo_root,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    start_new_session=True,
+                    pass_fds=(watch_r, status_w),
+                )
+            except OSError as exc:
+                return CheckResult(
+                    "REQ-W-01",
+                    False,
+                    f"inner-loop test run failed to start: {type(exc).__name__}: {exc}",
+                )
+            read_end, watch_r = watch_r, None
+            write_end, status_w = status_w, None
+            _close_fd(read_end)
+            _close_fd(write_end)
+            drain = _Drain(proc)
+        leader = _wait_leader(proc, cap)
+        if leader == _LEADER_LOST:
+            # Not our child any more: its pid/pgid may belong to someone else, so signal nothing.
+            finished = True
+            out, err = drain.finish()
+            return CheckResult(
+                "REQ-W-01",
+                False,
+                "inner-loop test run: lost track of the suite leader (it is no longer our child); "
+                f"its process group was not signalled\n{_tail15(out, err)}",
+            )
+        if leader == _LEADER_TIMEOUT:
+            elapsed = int(time.monotonic() - started)
+            _terminate_group_masked(proc)
+            finished = True
+            out, err = drain.finish()
+            return CheckResult(
+                "REQ-W-01",
+                False,
+                f"inner-loop tests timed out after {elapsed}s (cap {cap}s; raise "
+                f"{_INNER_LOOP_TIMEOUT_ENV} if the suite has outgrown it)\n{_tail15(out, err)}",
+            )
+        # Normally the shim has reported and SIGKILLed the group already (a no-op repeat here). If
+        # it died abnormally (OOM, external SIGKILL) this is what stops the suite. Safe: the
+        # leader is still an unreaped zombie on the WNOWAIT path, so the pgid is held; never
+        # signal once it has been reaped.
+        if proc.returncode is None:
+            _kill_group(proc.pid, signal.SIGKILL)
+        out, err = drain.finish()
+        outcome = _inner_loop_outcome(_read_status(status_r))
+        proc.wait(timeout=_INNER_LOOP_REAP_SECONDS)
+        finished = True
+    finally:
+        try:
+            # Interrupted (KeyboardInterrupt, or SystemExit from the SIGTERM handler): never
+            # leave the test group running.
+            if proc is not None and not finished:
+                _terminate_group_masked(proc)
+        finally:
+            try:
+                try:
+                    if drain is not None:
+                        drain.finish()
+                finally:
+                    if proc is not None:
+                        _close_pipe(proc.stdout)
+                        _close_pipe(proc.stderr)
+                    for fd in (watch_r, watch_w, status_r, status_w):
+                        _close_fd(fd)
+            finally:
+                if on_main:
+                    # previous is None when the old handler was installed from C.
+                    signal.signal(
+                        signal.SIGTERM,
+                        previous if previous is not None else signal.SIG_DFL,
+                    )
+    if isinstance(outcome, str):
+        return CheckResult("REQ-W-01", False, f"{outcome}\n{_tail15(out, err)}")
+    if outcome != 0:
         return CheckResult(
-            "REQ-W-01", False, "inner-loop test run failed to execute (timeout/OS error)"
-        )
-    if result.returncode != 0:
-        tail = "\n".join((result.stdout + result.stderr).splitlines()[-15:])
-        return CheckResult(
-            "REQ-W-01", False, f"inner-loop tests exited {result.returncode}\n{tail}"
+            "REQ-W-01", False, f"inner-loop tests exited {outcome}\n{_tail15(out, err)}"
         )
     stale = _uncommitted_self_heal_artifacts(repo_root)
     if stale:
@@ -999,7 +1520,12 @@ def assess_pr_readiness(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Worker pre-PR deterministic self-assessment gate (#317)."
+        description="Worker pre-PR deterministic self-assessment gate (#317).",
+        epilog=(
+            f"Environment: {_INNER_LOOP_TIMEOUT_ENV} = REQ-W-01 inner-loop test cap in seconds "
+            f"({_INNER_LOOP_TIMEOUT_MIN}..{_INNER_LOOP_TIMEOUT_MAX}, "
+            f"default {_INNER_LOOP_TIMEOUT_DEFAULT})."
+        ),
     )
     parser.add_argument("--cid", required=True)
     parser.add_argument("--base-sha", required=True)
@@ -1034,9 +1560,9 @@ def main() -> int:
     print(f"=== pr_readiness — cid={result.cid} step={result.step} ===")
     for c in result.checks:
         mark = "✓" if c.passed else "✗"
-        print(f"  {mark} [{c.check_id}] {c.detail}")
+        print(f"  {mark} [{c.check_id}] {_literal_detail(c.detail)}")
     if result.session_state_error:
-        print(f"  ✗ session-state.md write failed: {result.session_state_error}")
+        print(f"  ✗ session-state.md write failed: {_literal_detail(result.session_state_error)}")
     print()
     print(f"pr_readiness: {'PASS' if result.passed else 'FAIL'}")
     return 0 if result.passed else 1

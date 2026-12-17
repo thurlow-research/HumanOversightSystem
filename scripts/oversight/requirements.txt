@@ -69,6 +69,9 @@ mypy>=1.8
 
 # Testing
 pytest>=8.0
+# Rendered-structure test for the session-state Markdown (tests/automation/test_pr_readiness.py);
+# also arrives via rich, but declare what the tests import.
+markdown-it-py>=3.0
 pytest-cov>=5.0
 # Retry tolerance for the required "tests" CI gate (#1244 ruling, 2026-09-10):
 # a test that fails once then passes on an immediate retry is flaky by
