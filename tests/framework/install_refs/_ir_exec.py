@@ -801,6 +801,9 @@ def scan_source(rel: str, source: str, policy: dict, local_modules: set) -> list
                 if len(calls) != pinned[qual]:
                     add("SC-SITE", calls[0])
                 for call in calls:
+                    # Popen's second and later positionals are bufsize, executable, ...
+                    if len(call.args) != 1 or isinstance(call.args[0], ast.Starred):
+                        add("SC-SITE", call)
                     for kw in call.keywords:
                         if kw.arg is None:
                             add("SC-SITE", call)

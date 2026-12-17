@@ -961,6 +961,84 @@ def _launch_one(job):
 '''
 expect = { "SC-SITE" = 1 }
 
+# Popen's second and later positionals are bufsize and executable: a pinned site takes one.
+
+[[case]]
+id = "SC-72"
+group = "selfcheck"
+host = "_ir_exec.py"
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(["git", "status"], -1, "/bin/sh", start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-73"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], -1, "/bin/sh", start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-74"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(*argv, start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-75"
+group = "selfcheck"
+host = "_ir_exec.py"
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(*argv, start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 2 }  # the starred argument and the missing literal "git" head
+
 # ---------------------------------------------------------------- loader rows (section 10.6)
 
 [[case]]
