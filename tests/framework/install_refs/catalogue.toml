@@ -653,7 +653,7 @@ expect = { "SC-GETATTR" = 5 }
 
 # Review round 6 (security SF-1, SF-2): module hops by from-import and by getattr.
 [[case]]
-id = "SC-60"
+id = "SC-62"
 group = "selfcheck"
 snippet = '''
 from os import sys as s
@@ -662,10 +662,10 @@ from x import _os
 from x import _sys as t
 from x import os
 '''
-expect = { "SC-FROMFORM" = 5 }
+expect = { "SC-FROMFORM" = 5, "SC-IMPORT" = 3 }
 
 [[case]]
-id = "SC-61"
+id = "SC-63"
 group = "selfcheck"
 snippet = '''
 getattr(x, "sys")
