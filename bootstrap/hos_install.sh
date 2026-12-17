@@ -230,8 +230,17 @@ import os
 import shutil
 import sys
 
-root, keep = sys.argv[1], int(sys.argv[2])
-if os.path.islink(root) or not os.path.isdir(root):
+try:
+    keep = int(sys.argv[2])
+except ValueError:
+    keep = -1
+if keep < 0:
+    print("  archive retention refused: keep count must be a non-negative integer",
+          file=sys.stderr)
+    sys.exit(2)
+# lstat("link/") follows the link, so strip trailing separators before the islink check.
+root = sys.argv[1].rstrip("/") or sys.argv[1]
+if not root or os.path.islink(root) or not os.path.isdir(root):
     print("  archive retention skipped: archive root is a symlink or not a directory",
           file=sys.stderr)
     sys.exit(0)
@@ -239,8 +248,14 @@ if os.path.islink(root) or not os.path.isdir(root):
 sets = []
 with os.scandir(root) as it:
     for entry in it:
-        if entry.name.startswith("removed-in-") and entry.is_dir(follow_symlinks=False):
-            sets.append((entry.stat(follow_symlinks=False).st_mtime, entry.name))
+        if not entry.name.startswith("removed-in-"):
+            continue
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                sets.append((entry.stat(follow_symlinks=False).st_mtime, entry.name))
+        except OSError as exc:
+            print("  archive retention: skipped %s: %s" % (ascii(entry.name), exc),
+                  file=sys.stderr)
 sets.sort(key=lambda t: (-t[0], t[1]))
 for _, name in sets[keep:]:
     try:

@@ -151,6 +151,45 @@ def test_symlinked_archive_root_is_not_followed(tmp_path):
     assert len(list(target.iterdir())) == 4
 
 
+@pytest.mark.parametrize("suffix", ["/", "//"])
+def test_symlinked_root_with_trailing_slash_not_followed(tmp_path, suffix):
+    target = tmp_path / "real"
+    target.mkdir()
+    for i in range(1, 5):
+        _mkset(target, f"removed-in-v{i}", i * 1000)
+    root = tmp_path / ".hos-archive"
+    root.symlink_to(target)
+    r = _run_retention(str(root) + suffix, tmp_path)
+    assert r.returncode == 0
+    assert len(list(target.iterdir())) == 4
+
+
+def test_empty_root_deletes_nothing(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    for i in range(1, 5):
+        _mkset(work, f"removed-in-v{i}", i * 1000)
+    assert _run_retention("", work).returncode == 0
+    assert len(list(work.iterdir())) == 4
+
+
+@pytest.mark.parametrize("keep", ["-1", "abc"])
+def test_invalid_keep_deletes_nothing_and_fails(tmp_path, keep):
+    for i in range(1, 5):
+        _mkset(tmp_path, f"removed-in-v{i}", i * 1000)
+    r = _run_retention(tmp_path, tmp_path, keep=keep)
+    assert r.returncode == 2
+    assert len(list(tmp_path.iterdir())) == 4
+
+
+def test_static_guard_per_entry_lstat_is_guarded():
+    # No portable way to make is_dir/stat raise mid-scan from another process
+    # (entry vanishing is a race), so assert the guard is present in the source.
+    text = _function_text()
+    assert re.search(r"try:\s+if entry\.is_dir\(follow_symlinks=False\):", text)
+    assert "except OSError" in text.split("for entry in it:")[1].split("sets.sort")[0]
+
+
 def test_missing_root_exits_zero(tmp_path):
     assert _run_retention(tmp_path / "nope", tmp_path).returncode == 0
 
