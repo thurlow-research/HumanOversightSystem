@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","decision":"PROPOSE_ONLY","event":"pr-review","expected_action":"APPROVE","head_sha":"a0b251892b44ff675bb24b233436d17481369e58","lenses":"code-review,security,reliability,ops=CLEAN","pr":2690,"review_id":6391204150,"tier":"MEDIUM"}
