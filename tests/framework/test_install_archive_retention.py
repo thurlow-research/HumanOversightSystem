@@ -277,3 +277,18 @@ def test_unremovable_set_warns_with_ascii_name_and_continues(tmp_path):
 def test_call_site_failure_is_nonfatal_warn():
     src = INSTALLER.read_text()
     assert '_hos_archive_retention "$_arch_root" 2 || warn "archive retention failed' in src
+
+
+def test_keep_zero_is_valid_and_removes_every_set(tmp_path):
+    for i in range(1, 4):
+        _mkset(tmp_path, f"removed-in-v{i}", i * 1000)
+    keepme = _mkset(tmp_path, "other-dir", 1)
+    r = _run_retention(tmp_path, tmp_path, keep=0)
+    assert r.returncode == 0, r.stderr
+    assert sorted(p.name for p in tmp_path.iterdir()) == [keepme.name]
+
+
+def test_static_guard_per_entry_skip_is_reported_with_ascii_name():
+    scan = _function_text().split("for entry in it:")[1].split("sets.sort")[0]
+    assert "skipped %s: %s" in scan
+    assert "ascii(entry.name)" in scan
