@@ -174,3 +174,67 @@ def test_planted_shutil_in_cwd_is_not_imported(tmp_path):
     assert _run_retention(arch, cwd).returncode == 0
     assert not marker.exists()
     assert sorted(p.name for p in arch.iterdir()) == ["removed-in-v3", "removed-in-v4"]
+
+
+def test_prefix_is_exactly_removed_in_dash(tmp_path):
+    for i in range(1, 4):
+        _mkset(tmp_path, f"removed-in-v{i}", i * 1000)
+    near = _mkset(tmp_path, "removed-other", 1)
+    assert _run_retention(tmp_path, tmp_path).returncode == 0
+    assert near.is_dir()
+    assert not (tmp_path / "removed-in-v1").exists()
+
+
+def test_newer_symlink_does_not_consume_a_keep_slot(tmp_path):
+    external = tmp_path / "external"
+    external.mkdir()
+    arch = tmp_path / "arch"
+    arch.mkdir()
+    for i in range(1, 4):
+        _mkset(arch, f"removed-in-v{i}", i * 1000)
+    link = arch / "removed-in-link"
+    link.symlink_to(external)
+    os.utime(link, (9000, 9000), follow_symlinks=False)
+    assert _run_retention(arch, tmp_path).returncode == 0
+    assert link.is_symlink()
+    assert sorted(p.name for p in arch.iterdir()) == [
+        "removed-in-link",
+        "removed-in-v2",
+        "removed-in-v3",
+    ]
+
+
+def test_equal_mtime_ties_break_by_name_ascending(tmp_path):
+    names = [f"removed-in-{c}" for c in "hdfbgace"]
+    for n in names:
+        _mkset(tmp_path, n, 5000)
+    assert _run_retention(tmp_path, tmp_path).returncode == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["removed-in-a", "removed-in-b"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permission bits")
+def test_unremovable_set_warns_with_ascii_name_and_continues(tmp_path):
+    bad = _mkset(tmp_path, EVIL, 100)
+    inner = bad / "locked"
+    inner.mkdir()
+    (inner / "g.txt").write_text("x")
+    inner.chmod(0o500)
+    os.utime(bad, (100, 100))
+    _mkset(tmp_path, "removed-in-v2", 200)
+    _mkset(tmp_path, "removed-in-v3", 300)
+    _mkset(tmp_path, "removed-in-v4", 50)
+    try:
+        r = _run_retention(tmp_path, tmp_path)
+    finally:
+        inner.chmod(0o700)
+    assert r.returncode == 0
+    assert "could not remove" in r.stderr
+    assert ascii(EVIL) in r.stderr
+    assert "\nsentinel" not in r.stderr
+    assert not (tmp_path / "removed-in-v4").exists()
+    assert (tmp_path / "removed-in-v2").exists() and (tmp_path / "removed-in-v3").exists()
+
+
+def test_call_site_failure_is_nonfatal_warn():
+    src = INSTALLER.read_text()
+    assert '_hos_archive_retention "$_arch_root" 2 || warn "archive retention failed' in src
