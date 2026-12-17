@@ -69,3 +69,13 @@ One more change before review (worker decision, same branch, same rules: no stas
 ## Unit-test lane
 
 The `unit-test` agent ran 20 manual mutants and added 5 killing tests in a separate commit (`test(#2674): kill surviving retention mutants`). It was given no new behaviour to build.
+
+## Second-review fix prompt (worker → same coder agent, new commit)
+
+agy's full-range second review (`step2674-20261217T201238`) raised one medium and two lows. The worker reproduced the medium (`lstat("link/")` follows the link) and sent all three to the coder:
+
+1. MEDIUM logic-error: strip trailing separators from the root before the `islink` check, refuse an empty root; test `link/` and `link//`.
+2. LOW error-handling: wrap per-entry `is_dir`/`stat` in `try/except OSError`, warn with `ascii(entry.name)`, continue.
+3. LOW: reject a negative or non-integer keep with a warning and exit 2, deleting nothing.
+
+The coder made one new commit (`fix(#2674): retention normalizes trailing-slash roots, guards per-entry lstat, rejects negative keep (second review)`). Item 2 has a static test only: no portable way exists to make `is_dir`/`stat` raise mid-scan from another process.
