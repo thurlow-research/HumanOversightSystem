@@ -736,7 +736,9 @@ def test_scan_source_from_import_of_dunder_names():
 def test_scan_source_pinned_site_keyword_checks():
     """Every call at a pinned site is keyword-checked; explicit safe values pass, others fail."""
     policy = _policy()
-    pinned = {s[1]: s[2] for s in _ir_exec.parse_sites(policy["git_sites"]) if s[0] == "_ir_exec.py"}
+    pinned = {
+        s[1]: s[2] for s in _ir_exec.parse_sites(policy["git_sites"]) if s[0] == "_ir_exec.py"
+    }
     assert pinned.get("git") == 1
 
     def site_lines(*calls: str) -> list:
@@ -756,6 +758,11 @@ def test_scan_source_pinned_site_keyword_checks():
     assert site_lines(argv, f"{argv}, shell=True") == [2, 3]
     assert site_lines(argv, f"{argv}, **opts") == [2, 3]
     assert site_lines(argv, f"{argv}, executable='/bin/sh'") == [2, 3]
+    # positional-count check: an extra positional is flagged at its own call's line
+    assert site_lines(argv, f"{argv}, -1") == [2, 3]
+    assert site_lines(f"{argv}, -1, '/bin/sh'") == [2]
+    # no positional at all is refused too (twice here: the count check and the missing git head)
+    assert site_lines("start_new_session=True") == [2, 2]
 
 
 def test_layout_refusals(case_dir):
