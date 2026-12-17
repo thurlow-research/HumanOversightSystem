@@ -845,6 +845,122 @@ getattr(x, "name")
 '''
 expect = { "SC-GETATTR" = 2 }
 
+# A pinned subprocess site may not widen its launch with shell=, executable= or a ** unpack.
+
+[[case]]
+id = "SC-66"
+group = "selfcheck"
+host = "_ir_exec.py"
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(["git", "status"], shell=True, start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-67"
+group = "selfcheck"
+host = "_ir_exec.py"
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(["git", "status"], executable="/bin/sh", start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-68"
+group = "selfcheck"
+host = "_ir_exec.py"
+git_fn = '''
+def git(args):
+    proc = subprocess.Popen(["git", "status"], **opts, start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_git"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-69"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], shell=True, start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-70"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], executable="/bin/sh", start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
+[[case]]
+id = "SC-71"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], **opts, start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return out
+'''
+expect = { "SC-SITE" = 1 }
+
 # ---------------------------------------------------------------- loader rows (section 10.6)
 
 [[case]]

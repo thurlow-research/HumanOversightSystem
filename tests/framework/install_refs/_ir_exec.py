@@ -434,11 +434,16 @@ def trusted_globs(repo, anchor, tree=None) -> tuple:
     agreed = set(anchor_globs)
     for parent in parents[:1] if len(parents) == 2 else parents:
         try:
-            text = git(["cat-file", "blob", f"{parent}:{SURFACES_REL}"], cwd=repo)
-        except GitError:
+            listed = git(["ls-tree", "--full-tree", parent, "--", SURFACES_REL], cwd=repo)
+            fields = listed.decode("utf-8").rstrip("\n").split(None, 3)
+            if len(fields) != 4 or fields[0] not in REGULAR_MODES or fields[1] != "blob":
+                raise GitError(f"{parent}: {SURFACES_REL} is not a regular blob")
+            text = git(["cat-file", "blob", fields[2]], cwd=repo)
+            parent_globs = set(load_globs_text(text.decode("utf-8")))
+        except (GitError, UnicodeDecodeError):
             agreed = set()
             break
-        agreed &= set(load_globs_text(text.decode("utf-8")))
+        agreed &= parent_globs
     trusted = [g for g in anchor_globs if g in agreed]
     return trusted, [g for g in anchor_globs if g not in agreed]
 
@@ -553,6 +558,10 @@ def _import_ok(name: str, allowed: set) -> bool:
 
 def _is_name(node, ident: str) -> bool:
     return isinstance(node, ast.Name) and node.id == ident
+
+
+def _is_const(node, value) -> bool:
+    return isinstance(node, ast.Constant) and node.value is value
 
 
 def _call_kw(call, key: str):
@@ -791,6 +800,14 @@ def scan_source(rel: str, source: str, policy: dict, local_modules: set) -> list
             else:
                 if len(calls) != pinned[qual]:
                     add("SC-SITE", calls[0])
+                for call in calls:
+                    for kw in call.keywords:
+                        if kw.arg is None:
+                            add("SC-SITE", call)
+                        elif kw.arg == "shell" and not _is_const(kw.value, False):
+                            add("SC-SITE", call)
+                        elif kw.arg == "executable" and not _is_const(kw.value, None):
+                            add("SC-SITE", call)
                 if qual in git_names:
                     for call in calls:
                         argv = call.args[0] if call.args else None

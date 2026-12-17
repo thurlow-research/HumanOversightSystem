@@ -681,6 +681,48 @@ def test_trusted_globs_base_parent_agreement(case_dir):
     assert _ir_exec.trusted_globs(repo, anchor) == (["docs/**", "bin/**"], [])
 
 
+def test_trusted_globs_fail_closed_on_irregular_parent_blob(case_dir):
+    """The base parent's surfaces file must be a regular UTF-8 blob, else nothing is trusted."""
+
+    def merge_anchor(name: str, plant) -> tuple:
+        repo = case_dir / name
+        repo.mkdir()
+
+        def run(*args):
+            return _ir_exec.git(list(args), cwd=repo)
+
+        surfaces = repo / _ir_exec.SURFACES_REL
+        run("init", "-q", "-b", "main")
+        (repo / "a.txt").write_text("a", encoding="utf-8")
+        surfaces.parent.mkdir(parents=True)
+        plant(surfaces)
+        run("add", "-A", "-f", ".")
+        run("commit", "-q", "--no-gpg-sign", "-m", "base")
+        run("checkout", "-q", "-b", "feature")
+        surfaces.unlink()
+        surfaces.write_text("docs/**\nbin/**\n", encoding="utf-8")
+        run("add", "-A", "-f", ".")
+        run("commit", "-q", "--no-gpg-sign", "-m", "feature")
+        run("checkout", "-q", "main")
+        run("merge", "-q", "--no-ff", "--no-gpg-sign", "--no-edit", "-m", "pr", "feature")
+        return repo, run("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+
+    def regular(path):
+        path.write_text("docs/**\n", encoding="utf-8")
+
+    def symlink(path):
+        path.symlink_to("docs/**")  # the link text itself is a glob that cat-file would return
+
+    def non_utf8(path):
+        path.write_bytes(b"docs/**\n\xff\xfe\n")
+
+    repo, anchor = merge_anchor("regular", regular)
+    assert _ir_exec.trusted_globs(repo, anchor) == (["docs/**"], ["bin/**"])  # control
+    for name, plant in (("symlink", symlink), ("non-utf8", non_utf8)):
+        repo, anchor = merge_anchor(name, plant)
+        assert _ir_exec.trusted_globs(repo, anchor) == ([], ["docs/**", "bin/**"]), name
+
+
 def test_scan_source_from_import_of_dunder_names():
     def rules(source: str) -> list:
         found = _ir_exec.scan_source("check_x.py", source, _policy(), set())
