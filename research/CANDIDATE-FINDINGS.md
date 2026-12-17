@@ -26,12 +26,13 @@ Rows that name an existing finding are claims that finding makes, or implies, wh
 | Which local-model mode (fallback, feed, parallel) adds value, per task class | spotter pilot | #2567 | as the pilot reports | #2378, #2678 |
 | A function index plus the duplicate gate hold down duplicate helpers through v0.7.2 | duplicate counts before/after, gate firings, index hit rate | #2680, #1573 | end of v0.7.2 | #2680 |
 | Local-model search beats keyword search on recall for finding existing functions | golden set of known duplicates | #2378 | when #2378 lands | #2378 |
+| A cheapest-first test-writing cascade saves tokens, not only frontier calls (`a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md` counts calls) | tokens per accepted kill, cascade vs. frontier-only | R0 (#2670); the next mutant-killing run | after R0 | #2670 |
 
 Also pending from #2670: add the cost-of-oversight-per-change numbers to `OBSERVATIONS.md` once R0 has data (needed by the paper's evaluation plan, #2569).
 
 ## Graduated
 
-- 2026-12-16, from the mutant-killing trial (#2670): `findings/a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`, `findings/the-acceptance-check-needs-a-brittleness-screen.md`, `findings/raw-mutation-survivor-counts-overstate-test-gaps.md`, `findings/model-size-is-not-test-writing-capability.md`. The cascade's saving is still to be confirmed in tokens (R0).
+- 2026-12-16, from the mutant-killing trial (#2670): `findings/a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`, `findings/the-acceptance-check-needs-a-brittleness-screen.md`, `findings/raw-mutation-survivor-counts-overstate-test-gaps.md`, `findings/model-size-is-not-test-writing-capability.md`. The cascade's token saving is tracked as an open row above.
 
 ## Died
 

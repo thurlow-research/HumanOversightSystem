@@ -22,7 +22,7 @@ An earlier, narrower run (three modules) showed the same shape: 828 mutants, 11 
 - `capacity._give_up_11` changes a stored value that is only ever read on a path the mutant cannot reach.
 - `capture._apps_6` changes `.strip(BLANKS)` to `.strip(None)` on a field already validated to start and end with a digit or bracket, so there is nothing left to strip. One model (Hydrogen) had argued exactly this.
 
-So even after hand-picking, the true denominator was **28, not 30**, and every killable mutant was killed.
+So even after hand-picking, the denominator was **at most 28, not 30**: the 2 never-killed mutants were proved equivalent (the other 28 were not audited for equivalence, since each was killed). Some model's test killed each of those 28 under the deterministic check, but kill counts are upper bounds: the hand check found one accepted kill invalid (Hydrogen's on `num_ctx.shared_name_6`), and only 10 kills were hand-checked.
 
 ## Limits
 
