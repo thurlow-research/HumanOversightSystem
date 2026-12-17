@@ -1082,6 +1082,14 @@ def test_ir_py_acl_probe_failure_prints_one_line_reason(tmp_path):  # review r5 
     assert f"{_UNTRUSTED} ((ACL probe failed)), not run" in result.stderr
 
 
+def test_ir_py_acl_probe_reports_only_the_first_line_of_its_output(tmp_path):  # review r5 item 8
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    env = {"ACL_STUB_RC": "1", "ACL_STUB_DIR": "/first-line\n/second-line"}
+    result, _ = _run_ir(repo, tmpdir, tmp_path, env)
+    assert f"{_UNTRUSTED} (/first-line), not run" in result.stderr
+    assert "second-line" not in result.stderr
+
+
 def test_ir_py_relative_tmpdir_is_untrusted(tmp_path):  # review r5 item 8
     repo, tmpdir = _build_ir_repo(tmp_path)
     # Relative to the repo (the script's cwd) this names a trusted directory outside the clone,

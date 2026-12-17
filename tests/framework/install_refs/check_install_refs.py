@@ -202,13 +202,51 @@ def test_loader_rows(row):
 
 @pytest.mark.parametrize(
     "path",
-    ["..", "a/../..", "scripts/framework/a\x01b.py", "scripts/framework/a\x7fb.py"],
-    ids=["dotdot", "climbs-out", "control-01", "control-7f"],
+    [
+        "..",
+        "a/../..",
+        ".",
+        "a/..",
+        "scripts/framework/a\x01b.py",
+        "scripts/framework/a\x1fb.py",
+        "scripts/framework/a\x7fb.py",
+    ],
+    ids=["dotdot", "climbs-out", "dot", "dot-after-dir", "control-01", "control-1f", "control-7f"],
 )
 def test_loader_refuses_lexically_before_matching(path):
     with pytest.raises(_ir_exec.LoaderRefused) as caught:
         _ir_exec.load_protected(path)
     assert caught.value.args[0] == "LD-NORM", caught.value.args
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["scripts/framework/a b.py", "scripts/framework/\u00e9.py", "..hidden.py"],
+    ids=["space", "non-ascii", "leading-dots"],
+)
+def test_loader_lexical_check_leaves_ordinary_names_to_the_matcher(path):
+    with pytest.raises(_ir_exec.LoaderRefused) as caught:
+        _ir_exec.load_protected(path)
+    assert caught.value.args[0] != "LD-NORM", caught.value.args
+
+
+def test_loader_row_places_worktree_symlinks_before_loading(monkeypatch):
+    seen = {}
+
+    def fake_load(path, *, repo=None, anchor=None):
+        link = Path(repo) / "deep" / "er" / "alias.py"
+        seen["is_link"] = link.is_symlink()
+        seen["dest"] = os.readlink(link) if link.is_symlink() else None
+        raise _ir_exec.LoaderRefused("LD-NORM", path)
+
+    monkeypatch.setattr(_ir_exec, "load_protected", fake_load)
+    row = {
+        "id": "T",
+        "path": "scripts/oversight/validators/regions.py",
+        "worktree_symlinks": {"deep/er/alias.py": "/nonexistent-target"},
+    }
+    assert _ir_exec.run_loader_row(row, _ctx()["real_files"]) == "refused:LD-NORM"
+    assert seen == {"is_link": True, "dest": "/nonexistent-target"}
 
 
 def test_matcher_parity():
@@ -681,7 +719,7 @@ def _unreadable(path: Path):
     assert not os.access(path, os.R_OK), "INVALID-PRECONDITION: the directory is readable"
 
 
-def test_unreadable_directory_is_a_refusal_not_a_skip(case_dir):
+def test_unreadable_directory_is_a_refusal_not_a_skip(case_dir, monkeypatch):
     runner = _runner_module()
     bad = case_dir / "layout"
     _unreadable(bad / "locked")
@@ -698,8 +736,22 @@ def test_unreadable_directory_is_a_refusal_not_a_skip(case_dir):
         anchor = _ir_exec.AnchorTree.from_entries({})
         with pytest.raises(PermissionError):
             _ir_exec.selfcheck(root, anchor, _policy())
+        # The first walk guards the directory on its own: disable the SC-PRESENT walk.
+        monkeypatch.setitem(_ir_exec._RULES, "SC-PRESENT", False)
+        with pytest.raises(PermissionError):
+            _ir_exec.selfcheck(root, anchor, _policy())
     finally:
         (root / _ir_exec.CHECK_REL / "locked").chmod(0o700)
+
+
+def test_selfcheck_names_a_symlink_by_its_repo_relative_path(case_dir):
+    root = case_dir / "sc"
+    (root / _ir_exec.CHECK_REL).mkdir(parents=True)
+    (root / _ir_exec.CHECK_REL / "alias").symlink_to(".")
+    anchor = _ir_exec.AnchorTree.from_entries({})
+    findings = _ir_exec.selfcheck(root, anchor, _policy())
+    named = [f.file for f in findings if f.rule == "SC-PRESENT" and "symlink" in f.text]
+    assert named == [f"{_ir_exec.CHECK_REL}/alias"]
 
 
 def test_symlinked_ancestor_of_the_check_directory_is_refused(case_dir):
@@ -743,6 +795,94 @@ def test_junit_with_invalid_counts_fails_the_check_not_the_runner(case_dir, bad)
     assert caught.value.args[0] == "junit"
 
 
+def test_parse_junit_sums_every_suite_and_keeps_each_count_apart(case_dir):
+    runner = _runner_module()
+    path = case_dir / "junit.xml"
+    path.write_text(
+        '<testsuites><testsuite tests="5" failures="1" errors="2" skipped="3">'
+        '<testcase classname="a" name="t1"/></testsuite>'
+        '<testsuite tests="7" failures="10" errors="20" skipped="30">'
+        '<testcase classname="a" name="t2"/></testsuite></testsuites>',
+        encoding="utf-8",
+    )
+    junit = runner._parse_junit(path)
+    assert (junit.ok, junit.tests, junit.failures, junit.errors, junit.skipped) == (
+        True,
+        12,
+        11,
+        22,
+        33,
+    )
+
+
+@pytest.mark.parametrize("attr", ["tests", "failures", "errors", "skipped"])
+def test_junit_negative_count_in_any_attribute_of_any_suite_is_invalid(case_dir, attr):
+    runner = _runner_module()
+    counts = {"tests": "1", "failures": "0", "errors": "0", "skipped": "0", attr: "-1"}
+    bad = " ".join(f'{k}="{v}"' for k, v in counts.items())
+    path = case_dir / "junit.xml"
+    path.write_text(
+        '<testsuites><testsuite tests="1" failures="0" errors="0" skipped="0">'
+        '<testcase classname="a" name="t1"/></testsuite>'
+        f'<testsuite {bad}><testcase classname="a" name="t2"/></testsuite></testsuites>',
+        encoding="utf-8",
+    )
+    assert runner._parse_junit(path).ok is False
+
+
+def _layout_repo(case_dir, name):
+    repo = case_dir / name
+    (repo / "scripts" / "framework").mkdir(parents=True)
+    script = repo / "scripts" / "framework" / "run_install_refs.py"
+    script.write_text("# stub\n", encoding="utf-8")
+    (repo / "tests" / "framework" / "install_refs").mkdir(parents=True)
+    return repo, script
+
+
+def test_resolve_layout_refuses_an_irregular_runner_or_check_directory(case_dir, monkeypatch):
+    runner = _runner_module()
+
+    def refusal(script):
+        with pytest.raises(runner.Refused) as caught:
+            runner._resolve_layout(script)
+        assert caught.value.args[0] == "D-LAYOUT"
+        return caught.value.args[1]
+
+    repo, script = _layout_repo(case_dir, "linked-runner")
+    real = case_dir / "real-runner.py"
+    real.write_text("# stub\n", encoding="utf-8")
+    script.unlink()
+    script.symlink_to(real)
+    assert "not a regular file" in refusal(script)
+
+    repo, script = _layout_repo(case_dir, "directory-runner")
+    script.unlink()
+    script.mkdir()
+    assert "not a regular file" in refusal(script)
+
+    repo, script = _layout_repo(case_dir, "missing-check-directory")
+    (repo / "tests" / "framework" / "install_refs").rmdir()
+    assert "not a regular directory" in refusal(script)
+
+    repo, script = _layout_repo(case_dir, "linked-check-directory")
+    (repo / "tests" / "framework" / "install_refs").rmdir()
+    elsewhere = case_dir / "elsewhere"
+    elsewhere.mkdir()
+    (repo / "tests" / "framework" / "install_refs").symlink_to(elsewhere, target_is_directory=True)
+    assert "not a regular directory" in refusal(script)
+
+    repo, script = _layout_repo(case_dir, "unreadable")
+
+    def boom(self):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "is_symlink", boom)
+    try:
+        assert "PermissionError" in refusal(script)
+    finally:
+        monkeypatch.undo()
+
+
 def test_launch_one_requires_the_interpreter_dir_to_resolve_into_the_scratch(case_dir):
     scratch = case_dir / "s"
     (scratch / "bin").mkdir(parents=True)
@@ -751,7 +891,15 @@ def test_launch_one_requires_the_interpreter_dir_to_resolve_into_the_scratch(cas
     (scratch / "evil").symlink_to(outside, target_is_directory=True)
     (scratch / "tmp").mkdir()
     (scratch / "markers").mkdir()
-    for interp in (scratch / "evil" / "python", scratch / "bin" / "..", scratch / "bin" / "-c"):
+    for interp in (
+        scratch / "evil" / "python",
+        scratch / "bin" / "..",
+        scratch / "bin" / "-c",
+        f"{scratch}/bin/",
+        f"{scratch}/bin/.",
+        f"{scratch}-sibling/bin/python",
+        scratch / "python",
+    ):
         job = _ir_exec.Job(scratch, str(interp), scratch / "tmp", scratch / "markers")
         with pytest.raises(_ir_exec.MutationInvalid):
             _ir_exec._launch_one(job)

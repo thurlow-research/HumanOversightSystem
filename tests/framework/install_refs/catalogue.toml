@@ -601,6 +601,46 @@ symlinks = { "alias" = "." }
 modes = { "alias" = "100644" }
 expect = { "SC-PRESENT" = 1 }
 
+# A killpg in the else clause of a try nested in the finally is conditional.
+[[case]]
+id = "SC-64"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        try:
+            pass
+        except ProcessLookupError:
+            pass
+        else:
+            os.killpg(pgid, signal.SIGKILL)
+    return out
+'''
+expect = { "SC-TIMEOUT" = 1 }
+
+# A killpg inside a with block in the finally is unconditional.
+[[case]]
+id = "SC-65"
+group = "selfcheck"
+host = "_ir_exec.py"
+launch_one = '''
+def _launch_one(job):
+    proc = subprocess.Popen(["python3", "x"], start_new_session=True)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=policy["timeout_s_job"])
+    finally:
+        with lock:
+            os.killpg(pgid, signal.SIGKILL)
+    return out
+'''
+expect = {}
+
 # Review round 5 (agy HIGH, security S-1): exec/spawn variants on any receiver, bare os/sys/pytest
 # names, os/sys attribute hops and getattr string constants for path/modules/main/pytest hooks.
 [[case]]
