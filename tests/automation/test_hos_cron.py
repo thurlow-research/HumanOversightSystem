@@ -6705,8 +6705,41 @@ class TestCycleContextBlock:
         assert "NEW WORK: ALLOWED" in context
         assert "NEW WORK: BLOCKED" not in context
         # The directive must not claim "no open PRs" — it names the ignored draft.
-        assert "abandoned drafts #856" in context
+        assert "unlabeled drafts #856" in context
         assert "no open PRs authored by this worker" not in context
+        # #2634: the directive must not tell the worker to close the draft.
+        assert "NOT an instruction to close" in context
+        assert "Close them per" not in context
+
+    def test_context_block_human_held_draft_never_told_to_close(self, cron):
+        """#2634 replay of PR #2633: a draft a human ruling keeps open for a
+        hand-merge carries no actor label. It stays excluded (ALLOWED) but the
+        directive must never tell the worker to close it."""
+        stdin_capture = self._setup_stdin_capture(cron)
+        r = cron.run(
+            env_overrides={
+                "HOS_TEST_OPEN_PR_NUMS": "856",
+                "HOS_TEST_PR_CR": "0",
+                "HOS_TEST_PR_AP": "0",
+                "HOS_TEST_PR_MS": "clean",
+                "HOS_TEST_PR_DRAFT": "true",
+                "HOS_TEST_PR_LABELS": "",
+            }
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        context = stdin_capture.read_text()
+        assert "NEW WORK: ALLOWED" in context
+        assert not [ln for ln in context.splitlines() if "#856" in ln and "Close them" in ln]
+        assert "Do not close" in context
+
+    def test_worker_md_step6_never_closes_on_directive_alone(self):
+        """#2634: worker.md step 6 must not carry the blanket close-if-unlabeled
+        rule and must forbid closing on the New work directive alone."""
+        text = " ".join(
+            (Path(__file__).parent.parent.parent / ".claude/agents/worker.md").read_text().split()
+        )
+        assert "never close one on the strength of the cycle's New work directive alone" in text
+        assert "if no actor label applies, close it" not in text
 
     def test_context_block_abandoned_draft_cannot_hide_a_degraded_sibling(self, cron):
         """#2351 fail-closed: an abandoned draft (#856) next to a PR whose state
@@ -6729,6 +6762,8 @@ class TestCycleContextBlock:
         assert "NEW WORK: BLOCKED" in context
         assert "routing=unknown" in context
         assert "#857" in context
+        # #2634: no close instruction anywhere on the unknown path.
+        assert "Close them" not in context
 
     def test_context_block_draft_with_needs_human_still_blocks(self, cron):
         """A draft carrying `needs-human` is waiting on a human, not abandoned
