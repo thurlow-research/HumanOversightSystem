@@ -1,0 +1,66 @@
+name: Install refs
+
+# Required status check `install-refs-check` (#2653 S2a-1, ADR-2542 D4.7): runs the
+# protected install-completeness runner on every PR. Always runs: no paths filter, no
+# `if:`, no `continue-on-error`, and no `concurrency:` key (another PR's run must never be
+# able to cancel this required check).
+#
+# Regular `pull_request` (not `pull_request_target`): the job executes the PR's own check
+# code and must run with the restricted default token. The check interpreter is provisioned
+# OUTSIDE the checkout from hash-pinned, binary-only wheels, never through
+# scripts/oversight/requirements.txt or ensure_venv.sh (the #1380 reason tests.yml records).
+#
+# Residual accepted with ESC-1 = A (ADR-2542 D5.3): the check runs from the PR's own tree,
+# so the control is the CODEOWNERS human approval on every protected surface it touches.
+
+on:
+  pull_request:
+    branches: [main, "release/v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  install-refs-check:
+    name: install-refs-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout PR merge commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        id: py
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Provision the check interpreter outside the checkout
+        timeout-minutes: 5
+        run: |
+          "${{ steps.py.outputs.python-path }}" -I -m venv "$RUNNER_TEMP/ir-venv"
+          "$RUNNER_TEMP/ir-venv/bin/python" -I -m pip install --isolated --no-input --timeout 60 --retries 2 --require-hashes --no-deps --only-binary=:all: -r tests/framework/install_refs/requirements.txt
+
+      - name: Create a private TMPDIR directly under / (hosted VM)
+        # The runner's TMPDIR-base predicate (D-TMP, acceptance gate 13) requires every
+        # directory from / to TMPDIR to be root- or runner-owned, not group/other-writable,
+        # and free of an extended ACL. On the hosted VM /home is root-owned and carries an
+        # ACL, so nothing under /home/runner can pass and a root-owned ancestor cannot be
+        # chmod-fixed by the runner user. The VM is ephemeral and single-tenant, so a fresh
+        # runner-owned 0700 directory directly under / leaves an ancestry of / and /ir-tmp
+        # only, and the predicate holds without being weakened.
+        run: sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /ir-tmp
+
+      - name: Run the protected install-refs check
+        # The runner's own ci timeout is 900 s; the job total stays 20 minutes.
+        timeout-minutes: 16
+        env:
+          # The runner refuses an unset, empty or untrusted TMPDIR (D-TMP), and the hosted
+          # runner does not reliably export one. The private 0700 directory created above,
+          # directly under /, so the /home ACL is not in its ancestry.
+          TMPDIR: /ir-tmp
+        run: |
+          "$RUNNER_TEMP/ir-venv/bin/python" -I -B scripts/framework/run_install_refs.py --mode ci

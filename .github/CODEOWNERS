@@ -21,6 +21,7 @@
 /bin/                                      @ScottThurlow
 /bootstrap/                                @ScottThurlow
 /scripts/framework/                        @ScottThurlow
+/tests/framework/install_refs/             @ScottThurlow
 /scripts/oversight/gates/                  @ScottThurlow
 /scripts/oversight/run_validators.sh       @ScottThurlow
 /scripts/oversight/validators/schema.py    @ScottThurlow
