@@ -3165,8 +3165,10 @@ _build_context() {
       printf 'NEW WORK: ALLOWED\n'
       if [[ -n "${_pr_abandoned_nums:-}" ]]; then
         # #2351: say so, rather than the false "no open PRs" — the worker must
-        # see that a draft was deliberately ignored (and should close it).
-        printf 'Reason: the only open worker PR(s) are abandoned drafts #%s (draft, neither `needs-ai` nor `needs-human`) — excluded from the in-flight count (#2351). Close them per .claude/agents/worker.md "Re-entry after a bounce" step 6.\n' \
+        # see that a draft was excluded. The directive never instructs closing
+        # it: the draft may be held open by a human ruling (e.g. awaiting a
+        # hand-merge), and closing deletes its head branch (#2634).
+        printf 'Reason: the only open worker PR(s) are unlabeled drafts #%s (draft, neither `needs-ai` nor `needs-human`) — excluded from the in-flight count (#2351). This is NOT an instruction to close them: a draft may be held open by a human ruling (e.g. awaiting a hand-merge). Do not close, push to, or relabel them on the strength of this directive; close one only under .claude/agents/worker.md "Re-entry after a bounce" step 6, in the cycle that escalates or replaces it.\n' \
           "$(printf '%s' "$_pr_abandoned_nums" | sed 's/ /, #/g')"
       else
         printf 'Reason: no open PRs authored by this worker.\n'

@@ -388,7 +388,7 @@ Related audit event (role `worker`, #2351):
 
 | Event | When |
 |---|---|
-| `cycle-pr-abandoned-draft` | Each cycle, once per open worker draft PR that carries neither `needs-ai` nor `needs-human`: `role`, `project`, `cycle_id`, `pr_num`. Nothing is pending on such a draft, so it is excluded from the in-flight count and the New work directive can read `ALLOWED`; the repeat each cycle is the signal to close it (`.claude/agents/worker.md` "Re-entry after a bounce" step 6). |
+| `cycle-pr-abandoned-draft` | Each cycle, once per open worker draft PR that carries neither `needs-ai` nor `needs-human`: `role`, `project`, `cycle_id`, `pr_num`. Nothing is pending on such a draft, so it is excluded from the in-flight count and the New work directive can read `ALLOWED`; the repeat each cycle makes a draft left open visible to the human; it is not a close instruction — the draft may be human-held (#2634). |
 
 ### Worker branch hygiene (`worker_branch_reap`)
 
