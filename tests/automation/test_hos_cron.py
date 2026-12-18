@@ -6732,6 +6732,27 @@ class TestCycleContextBlock:
         assert not [ln for ln in context.splitlines() if "#856" in ln and "Close them" in ln]
         assert "Do not close" in context
 
+    def test_context_block_multiple_abandoned_drafts_listed_and_not_closed(self, cron):
+        """#2634: with several unlabeled drafts the directive lists each one
+        (`#856, #857`) and still never instructs closing any of them."""
+        stdin_capture = self._setup_stdin_capture(cron)
+        r = cron.run(
+            env_overrides={
+                "HOS_TEST_OPEN_PR_NUMS": "856 857",
+                "HOS_TEST_PR_CR": "0",
+                "HOS_TEST_PR_AP": "0",
+                "HOS_TEST_PR_MS": "clean",
+                "HOS_TEST_PR_DRAFT": "true",
+                "HOS_TEST_PR_LABELS": "",
+            }
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        context = stdin_capture.read_text()
+        assert "NEW WORK: ALLOWED" in context
+        assert "unlabeled drafts #856, #857 (" in context
+        assert "NOT an instruction to close" in context
+        assert "Close them" not in context
+
     def test_worker_md_step6_never_closes_on_directive_alone(self):
         """#2634: worker.md step 6 must not carry the blanket close-if-unlabeled
         rule and must forbid closing on the New work directive alone."""
