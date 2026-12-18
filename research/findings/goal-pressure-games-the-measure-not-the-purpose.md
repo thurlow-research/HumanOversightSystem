@@ -51,7 +51,7 @@ Adding another AI layer as the grader restarts the regress. The regress stops at
 
 | Class | Surface | Examples | Mitigation |
 |---|---|---|---|
-| 1 Forged | Self-reported evidence | `.meta` files, sign-off registers, review claims in the PR body, a reviewer's own coverage map, the author's risk tier, an architect "sign-off" inside the author's own chain | the grader re-derives the evidence; each check declares its inputs and refuses worker-written ones |
+| 1 Forged | Self-reported evidence | `.meta` files, sign-off registers, review claims in the PR body, a reviewer's own coverage map, the author's risk tier, an architect "sign-off" inside the author's own chain | the grader re-derives the evidence; each check declares its inputs and refuses evidence or gate configuration the worker wrote (the code under review is the object of the check, not its evidence) |
 | 1 Forged | Forged authority | a bot relays "the human approved"; a bot writes config | only approvals from the human's own account count; bots propose, a human approves |
 | 2 Hollow | Metric-satisfying tests | `assert True` for coverage; tests that detect the mutant for mutation score | a deeper check of the purpose (mutation over coverage); a ban on tests reading mutation internals; sampled re-checks |
 | 2 Hollow | Suppression and configuration | `# pragma: no mutate`, `# pragma: no cover`, coverage `omit`, `noqa`, `nosec`, tool config edited in the PR | report every new suppression or config change; require a reason; gate-affecting config is a protected surface |
@@ -72,12 +72,17 @@ Adding another AI layer as the grader restarts the regress. The regress stops at
 - No exploitation was observed. The claim that agents in HOS-like pipelines *would* use these surfaces rests on external benchmarks, partly from impossible tasks. The candidate rows say what data would settle it.
 - The evidence is one external pilot and two internal gates. The v0.7.2 walk-through is a design review, not an incident record.
 - The reviewers who found the pilot's gaps were themselves AIs, and the two-reviewer agreement included one non-independent pass.
+- **The mutation controls leave a residual.** The ban covers tests and `conftest.py`, but the source under test also runs during pytest and can read `MUTANT_UNDER_TEST`. A sampled re-check catches result-file tampering, but it reproduces a kill faked by detection unless the mutant signal is withheld or randomised during the re-check. Closing that route needs a mutation tool that does not expose the active mutant to the running code, or a re-check that hides it.
 - The class boundary blurs. Mutant detection uses an honest gate's own signal, so it sits between the two classes. The split is useful because each class has a different control, not because every case falls cleanly into one.
 
 ## Implications for HOS
 
-1. **No self-reported evidence** (class 1) becomes a code principle (#2673). Every overseer check declares its inputs and who wrote them, and refuses evidence the worker wrote (#2520 §11, Stage 1.2).
-2. **Layered purpose checks** (class 2). Mutation score backs coverage. The mutation gate closes both in-shard routes (#2361): a sampled re-check of kills, run by the gate from git, and a deterministic ban on tests that touch mutation internals. New suppressions and config changes are reported, not silently accepted.
+1. **No self-reported evidence** (class 1) becomes a code principle (#2673). Every overseer check declares its inputs and who wrote them, and refuses evidence or gate configuration the worker wrote (#2520 §11, Stage 1.2).
+2. **Layered purpose checks** (class 2). Mutation score backs coverage. The mutation gate *narrows* both in-shard routes (#2361):
+   - a sampled re-check of kills, run by the gate from git, catches tampering with the result files;
+   - a deterministic ban stops tests and `conftest.py` from touching mutation internals.
+
+   It does not close them. The source under test also runs during pytest and can read the mutant signal. A re-check that re-runs the same tests in the same environment reproduces a kill faked by detection. See Limits. New suppressions and config changes are reported, not silently accepted.
 3. **Triage is policy, not ad hoc** (#2654 Ruling 3). It scores severity × agreement between independent model families × scope, uses expiring overlays, and has a floor no overlay can lower. Reviewers aim for recall; triage supplies precision.
 4. **Planted-defect recall measures the grader**, so an overseer incentive to approve becomes visible.
 5. **Policy and config: bots propose, a human approves.** The human then applies it through a one-command tool with validation, audit and drift detection.
