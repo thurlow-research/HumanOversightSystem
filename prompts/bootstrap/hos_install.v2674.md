@@ -6,7 +6,7 @@
 | **Description** | #2674 (CWE-22): replace the `ls -dt … \| tail \| while read; rm -rf` archive-retention pipeline with a NUL-free, line-free enumeration that deletes only verified direct-child `removed-in-*` directories of `.hos-archive/`, plus a regression test. |
 | **Date** | 2026-12-17 |
 | **Model** | claude-opus-5-5 |
-| **Risk level** | MEDIUM (worker-declared; risk-assessor may raise) |
+| **Risk level** | HIGH (validated by risk-assessor; worker-declared HIGH) |
 | **Human review status** | ⬜ Pending |
 
 ---
@@ -130,3 +130,7 @@ Include prompts/bootstrap/hos_install.v2674.md in the commit (already modified i
 
 Verify: scripts/oversight/.venv/bin/python -m pytest tests/framework/test_install_archive_retention.py tests/framework/test_install_hos_hardening.py -q ; bash -n bootstrap/hos_install.sh. After committing: bash scripts/oversight/run_gates.sh --diff origin/main. Report SHA, test count, gate result, self-flag.
 ```
+
+## Human ruling "2674 A" fix prompt (worker -> coder, new commit, 2026-12-18)
+
+ScottThurlow ruled "2674 A" (2026-12-18T00:22Z), authorising exactly three small fixes to `_hos_archive_retention`: (1) capture each child directory's (st_dev, st_ino) from `entry.stat(follow_symlinks=False)` during the `os.scandir(dfd)` listing, before any child is opened or recursed into, with scan-time stat errors propagating to the per-set report; (2) add `os.O_NONBLOCK` to the archive-root open flags; (3) one-file-system guard: refuse (OSError, reported as "could not remove ...", loop continues) any child directory whose st_dev differs from its parent fd's st_dev and any surplus set whose st_dev differs from the root's, like `rm --one-file-system`. The header comment was updated to match and `ascii()` kept on every printed name. Tests added: scan-to-open child swap refused, root open flags include O_NONBLOCK, st_dev mismatch refused for child and for set (simulated, since a real mount needs root). Commit subject: `fix(#2674): scan-time child identity, nonblocking root open, one-file-system guard (ruling 2674 A)`.

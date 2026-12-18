@@ -224,8 +224,11 @@ HOS_REF="(local working copy)"
 # os.scandir, so they are never split, and only real direct-child removed-in-* directories
 # are removed. The root is opened once with O_NOFOLLOW and every scan, check and deletion
 # is dir_fd-relative to it (no path is re-resolved), so a swapped root or set cannot
-# redirect deletion outside the archive. Every directory open is O_NOFOLLOW|O_DIRECTORY|
-# O_NONBLOCK and identity-checked (st_dev, st_ino) against the scan; nothing is os.fwalk'd.
+# redirect deletion outside the archive. Every directory open (root included) is
+# O_NOFOLLOW|O_DIRECTORY|O_NONBLOCK and identity-checked (st_dev, st_ino) against the
+# identity captured when the parent was scanned (lstat at scan time, before any child is
+# opened or recursed into). The walk never crosses a mount point, like rm --one-file-system:
+# a set or child directory whose st_dev differs from its parent's is refused, not removed.
 _hos_archive_retention() {  # <archive_root> <keep_count>
   # -I: no cwd/script dir on sys.path, PYTHON* env ignored (a planted shutil.py in cwd must not run; CWE-427)
   python3 -I - "$1" "$2" <<'PYEOF'
@@ -251,13 +254,17 @@ if not root:
           file=sys.stderr)
     sys.exit(0)
 try:
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    root_fd = os.open(
+        root,
+        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+    )
 except OSError:
     print("  archive retention skipped: archive root is a symlink or not a directory",
           file=sys.stderr)
     sys.exit(0)
 
 try:
+    root_dev = os.stat(root_fd).st_dev
     sets = []
     with os.scandir(root_fd) as it:
         for entry in it:
@@ -273,28 +280,38 @@ try:
     sets.sort(key=lambda t: (-t[0], t[1]))
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
-    def _clear_dir(dfd):
+    def _clear_dir(dfd, dfd_dev):
         # Descriptor-relative: only real directories are opened (no-follow, non-blocking,
-        # identity-checked); symlinks, files, FIFOs and sockets are unlinked, never opened.
+        # identity-checked against the lstat taken during the scan); symlinks, files, FIFOs
+        # and sockets are unlinked, never opened. A child on another device is refused.
+        entries = []
         with os.scandir(dfd) as scan:
-            entries = list(scan)
-        for child_entry in entries:
-            if child_entry.is_dir(follow_symlinks=False):
-                seen = child_entry.stat(follow_symlinks=False)
-                child = os.open(child_entry.name, dir_flags, dir_fd=dfd)
+            for child_entry in scan:
+                if child_entry.is_dir(follow_symlinks=False):
+                    seen = child_entry.stat(follow_symlinks=False)
+                    entries.append((child_entry.name, True, (seen.st_dev, seen.st_ino)))
+                else:
+                    entries.append((child_entry.name, False, None))
+        for child_name, child_is_dir, child_ident in entries:
+            if child_is_dir:
+                if child_ident[0] != dfd_dev:
+                    raise OSError("%s is on another file system (mount point)" % ascii(child_name))
+                child = os.open(child_name, dir_flags, dir_fd=dfd)
                 try:
                     opened = os.fstat(child)
-                    if (opened.st_dev, opened.st_ino) != (seen.st_dev, seen.st_ino):
+                    if (opened.st_dev, opened.st_ino) != child_ident:
                         raise OSError("directory changed during removal")
-                    _clear_dir(child)
+                    _clear_dir(child, opened.st_dev)
                 finally:
                     os.close(child)
-                os.rmdir(child_entry.name, dir_fd=dfd)
+                os.rmdir(child_name, dir_fd=dfd)
             else:
-                os.unlink(child_entry.name, dir_fd=dfd)
+                os.unlink(child_name, dir_fd=dfd)
 
     for _, name, ident in sets[keep:]:
         try:
+            if ident[0] != root_dev:
+                raise OSError("set is on another file system (mount point)")
             set_fd = os.open(name, dir_flags, dir_fd=root_fd)
             try:
                 opened = os.fstat(set_fd)
@@ -302,7 +319,7 @@ try:
                     print("  archive retention: skipped %s: changed since scan" % ascii(name),
                           file=sys.stderr)
                     continue
-                _clear_dir(set_fd)
+                _clear_dir(set_fd, opened.st_dev)
             finally:
                 os.close(set_fd)
             os.rmdir(name, dir_fd=root_fd)

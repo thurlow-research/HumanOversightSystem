@@ -336,7 +336,7 @@ def test_static_guard_deletion_is_fd_anchored():
         assert needle in text, needle
     assert "os.fwalk" not in text
     assert "shutil" not in _python_body()
-    # Both directory opens (set, nested) share dir_flags; only the root open omits O_NONBLOCK.
+    # The set and nested opens share dir_flags; the root open spells O_NONBLOCK itself.
     assert "O_NONBLOCK" in text
     assert len(re.findall(r"os\.open\(", _python_body())) == 3
     assert _python_body().count("dir_flags") >= 3
@@ -428,7 +428,7 @@ def test_static_guard_set_open_is_nofollow_and_directory_only():
     for flag in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "O_RDONLY"):
         assert f"os.{flag}" in m.group(1), flag
     assert "os.open(name, dir_flags, dir_fd=root_fd)" in text
-    assert "os.open(child_entry.name, dir_flags, dir_fd=dfd)" in text
+    assert "os.open(child_name, dir_flags, dir_fd=dfd)" in text
 
 
 def test_set_fd_is_closed_so_many_sets_do_not_exhaust_descriptors(tmp_path):
@@ -610,4 +610,104 @@ def test_pathologically_deep_set_is_reported_not_crashed(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "Traceback" not in r.stderr
     assert "could not remove 'removed-in-v1'" in r.stderr
+    assert not (tmp_path / "removed-in-v0").exists()
+
+
+_SCAN_PRELUDE = """
+import os, types
+_real_scandir = os.scandir
+_done = []
+class _Scan:
+    def __init__(self, target):
+        self._it = _real_scandir(target)
+    def __enter__(self):
+        return self
+    def __exit__(self, *exc):
+        self._it.close()
+    def __iter__(self):
+        for e in self._it:
+            yield self._wrap(e)
+        if {trigger!r} in _seen and not _done:
+            _done.append(1)
+            {action}
+    def _wrap(self, e):
+        _seen.add(e.name)
+        if e.name != {devname!r}:
+            return e
+        class _E:
+            name = e.name
+            is_dir = staticmethod(e.is_dir)
+            @staticmethod
+            def stat(follow_symlinks=True):
+                r = e.stat(follow_symlinks=follow_symlinks)
+                return types.SimpleNamespace(
+                    st_dev=r.st_dev + {devshift}, st_ino=r.st_ino, st_mtime=r.st_mtime)
+        return _E
+_seen = set()
+os.scandir = lambda t: _Scan(t)
+os.supports_fd.add(os.scandir)
+"""
+
+
+def _scan_prelude(trigger="", action="pass", devname="", devshift=0):
+    return _SCAN_PRELUDE.format(trigger=trigger, action=action, devname=devname, devshift=devshift)
+
+
+def test_child_swapped_between_scan_and_open_is_refused(tmp_path):
+    # Identity is captured while scanning, so a swap after the listing (before the open)
+    # is caught; a lazily-taken lstat would adopt the decoy's identity and clear it.
+    arch = tmp_path / "arch"
+    arch.mkdir()
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    (decoy / "sentinel.txt").write_text("precious")
+    s = _mkset(arch, "removed-in-v1", 1000)
+    (s / "sub").mkdir()
+    action = (
+        f"os.rename({str(s / 'sub')!r}, {str(tmp_path / 'away')!r}); "
+        f"os.rename({str(decoy)!r}, {str(s / 'sub')!r})"
+    )
+    r = _run_body_with_prelude(_scan_prelude(trigger="sub", action=action), arch, keep=0)
+    assert r.returncode == 0, r.stderr
+    assert "directory changed during removal" in r.stderr
+    assert (s / "sub" / "sentinel.txt").read_text() == "precious"
+
+
+def test_root_open_is_nonblocking(tmp_path):
+    prelude = """
+import os, sys
+_real_open = os.open
+def _open(path, flags, mode=0o777, *, dir_fd=None):
+    if dir_fd is None:
+        print("ROOTFLAGS=%d" % flags, file=sys.stderr)
+    return _real_open(path, flags, mode, dir_fd=dir_fd)
+os.open = _open
+os.supports_dir_fd.add(_open)
+"""
+    r = _run_body_with_prelude(prelude, tmp_path, keep=0)
+    assert r.returncode == 0, r.stderr
+    m = re.search(r"ROOTFLAGS=(\d+)", r.stderr)
+    assert m, r.stderr
+    assert int(m.group(1)) & os.O_NONBLOCK
+
+
+def test_child_directory_on_another_device_is_refused_not_removed(tmp_path):
+    s = _mkset(tmp_path, "removed-in-v1", 1000)
+    (s / "sub").mkdir()
+    (s / "sub" / "g.txt").write_text("x")
+    r = _run_body_with_prelude(_scan_prelude(devname="sub", devshift=1), tmp_path, keep=0)
+    assert r.returncode == 0, r.stderr
+    assert "could not remove 'removed-in-v1'" in r.stderr
+    assert "mount point" in r.stderr
+    assert (s / "sub" / "g.txt").exists()
+
+
+def test_surplus_set_on_another_device_is_refused_not_removed(tmp_path):
+    _mkset(tmp_path, "removed-in-v1", 1000)
+    _mkset(tmp_path, "removed-in-v0", 500)
+    r = _run_body_with_prelude(_scan_prelude(devname="removed-in-v1", devshift=1), tmp_path, keep=0)
+    assert r.returncode == 0, r.stderr
+    assert "could not remove 'removed-in-v1'" in r.stderr
+    assert "mount point" in r.stderr
+    assert (tmp_path / "removed-in-v1" / "f.txt").exists()
     assert not (tmp_path / "removed-in-v0").exists()
