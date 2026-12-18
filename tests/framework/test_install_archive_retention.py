@@ -711,3 +711,43 @@ def test_surplus_set_on_another_device_is_refused_not_removed(tmp_path):
     assert "mount point" in r.stderr
     assert (tmp_path / "removed-in-v1" / "f.txt").exists()
     assert not (tmp_path / "removed-in-v0").exists()
+
+
+def test_scan_time_stat_failure_aborts_set_before_any_deletion(tmp_path):
+    # A child whose lstat fails during the scan (it vanished or was swapped) must fail the
+    # whole set closed: nothing in the set is removed, rather than clearing the siblings.
+    s = _mkset(tmp_path, "removed-in-v1", 1000)
+    (s / "sub").mkdir()
+    (s / "sub" / "g.txt").write_text("x")
+    (s / "sibling.txt").write_text("keep")
+    prelude = """
+import os
+_real_scandir = os.scandir
+class _Scan:
+    def __init__(self, target):
+        self._it = _real_scandir(target)
+    def __enter__(self):
+        return self
+    def __exit__(self, *exc):
+        self._it.close()
+    def __iter__(self):
+        for e in self._it:
+            yield _wrap(e)
+def _wrap(e):
+    if e.name != "sub":
+        return e
+    class _E:
+        name = e.name
+        is_dir = staticmethod(e.is_dir)
+        @staticmethod
+        def stat(follow_symlinks=True):
+            raise FileNotFoundError("vanished")
+    return _E
+os.scandir = lambda t: _Scan(t)
+os.supports_fd.add(os.scandir)
+"""
+    r = _run_body_with_prelude(prelude, tmp_path, keep=0)
+    assert r.returncode == 0, r.stderr
+    assert "could not remove 'removed-in-v1'" in r.stderr
+    assert (s / "sibling.txt").read_text() == "keep"
+    assert (s / "sub" / "g.txt").exists()
