@@ -218,6 +218,102 @@ detect_platform
 # not guaranteed shippable). --local uses the repo working copy (dev only).
 HOS_SOURCE="$HOS_REPO_ROOT"   # overridden below unless --local
 HOS_REF="(local working copy)"
+# Archive retention (#2674, CWE-22, CWE-367). The old `ls -dt ... | while read; rm -rf`
+# pipeline split a directory name containing a newline into two lines; the second line
+# became an rm -rf operand resolved against the caller's cwd. Names now come from
+# os.scandir, so they are never split, and only real direct-child removed-in-* directories
+# are removed. The root is opened once with O_NOFOLLOW and every scan, check and deletion
+# is dir_fd-relative to it (no path is re-resolved), so a swapped root or set cannot
+# redirect deletion outside the archive. Every directory open is O_NOFOLLOW|O_DIRECTORY|
+# O_NONBLOCK and identity-checked (st_dev, st_ino) against the scan; nothing is os.fwalk'd.
+_hos_archive_retention() {  # <archive_root> <keep_count>
+  # -I: no cwd/script dir on sys.path, PYTHON* env ignored (a planted shutil.py in cwd must not run; CWE-427)
+  python3 -I - "$1" "$2" <<'PYEOF'
+import os
+import sys
+
+try:
+    keep = int(sys.argv[2])
+except ValueError:
+    keep = -1
+if keep < 0:
+    print("  archive retention refused: keep count must be a non-negative integer",
+          file=sys.stderr)
+    sys.exit(2)
+if not {os.open, os.unlink, os.rmdir} <= os.supports_dir_fd or os.scandir not in os.supports_fd:
+    print("  archive retention skipped: dir_fd support is unavailable on this platform",
+          file=sys.stderr)
+    sys.exit(0)
+# Strip trailing separators so O_NOFOLLOW applies to the final component (open("link/") follows it).
+root = sys.argv[1].rstrip("/") or sys.argv[1]
+if not root:
+    print("  archive retention skipped: archive root is empty",
+          file=sys.stderr)
+    sys.exit(0)
+try:
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+except OSError:
+    print("  archive retention skipped: archive root is a symlink or not a directory",
+          file=sys.stderr)
+    sys.exit(0)
+
+try:
+    sets = []
+    with os.scandir(root_fd) as it:
+        for entry in it:
+            if not entry.name.startswith("removed-in-"):
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    st = entry.stat(follow_symlinks=False)
+                    sets.append((st.st_mtime, entry.name, (st.st_dev, st.st_ino)))
+            except OSError as exc:
+                print("  archive retention: skipped %s: %s" % (ascii(entry.name), exc),
+                      file=sys.stderr)
+    sets.sort(key=lambda t: (-t[0], t[1]))
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+    def _clear_dir(dfd):
+        # Descriptor-relative: only real directories are opened (no-follow, non-blocking,
+        # identity-checked); symlinks, files, FIFOs and sockets are unlinked, never opened.
+        with os.scandir(dfd) as scan:
+            entries = list(scan)
+        for child_entry in entries:
+            if child_entry.is_dir(follow_symlinks=False):
+                seen = child_entry.stat(follow_symlinks=False)
+                child = os.open(child_entry.name, dir_flags, dir_fd=dfd)
+                try:
+                    opened = os.fstat(child)
+                    if (opened.st_dev, opened.st_ino) != (seen.st_dev, seen.st_ino):
+                        raise OSError("directory changed during removal")
+                    _clear_dir(child)
+                finally:
+                    os.close(child)
+                os.rmdir(child_entry.name, dir_fd=dfd)
+            else:
+                os.unlink(child_entry.name, dir_fd=dfd)
+
+    for _, name, ident in sets[keep:]:
+        try:
+            set_fd = os.open(name, dir_flags, dir_fd=root_fd)
+            try:
+                opened = os.fstat(set_fd)
+                if (opened.st_dev, opened.st_ino) != ident:
+                    print("  archive retention: skipped %s: changed since scan" % ascii(name),
+                          file=sys.stderr)
+                    continue
+                _clear_dir(set_fd)
+            finally:
+                os.close(set_fd)
+            os.rmdir(name, dir_fd=root_fd)
+        except (OSError, RecursionError) as exc:
+            print("  archive retention: could not remove %s: %s" % (ascii(name), exc),
+                  file=sys.stderr)
+finally:
+    os.close(root_fd)
+PYEOF
+}
+
 CLEANUP_DIRS=()
 # CLEANUP_DIRS holds temp dirs AND temp files (#2054 S3); -e covers both.
 cleanup() { for d in "${CLEANUP_DIRS[@]:-}"; do [[ -n "$d" && -e "$d" ]] && rm -rf "$d"; done; return 0; }
@@ -2482,7 +2578,7 @@ ARCH
           ok "Pruned $_pruned obsolete file(s) → .hos-archive/removed-in-${_ref_slug:-update}/ (archived, recoverable)"
           [[ $_skipped -gt 0 ]] && warn "$_skipped left in place (modified/unverifiable — see above)."
           # Retention: keep the 2 most recent archive sets.
-          ls -dt "$_arch_root"/removed-in-* 2>/dev/null | tail -n +3 | while IFS= read -r _old; do rm -rf "$_old"; done
+          _hos_archive_retention "$_arch_root" 2 || warn "archive retention failed (non-fatal)"
         fi
       else
         # Non-agent orphan files: always warn, suggest --prune.
