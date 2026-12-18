@@ -16,6 +16,7 @@ hold contexts whose producing workflow also ships. HOS-repo-only contexts live
 in scripts/framework/hos_required_contexts.txt, which never ships.
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import shutil
 import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -420,22 +422,88 @@ def test_install_refs_workflow_provisioning_is_pinned():
     assert final["timeout-minutes"] == 16, "runner step: ci timeout 900 s plus margin"
     provision = next(st for st in steps if "--require-hashes" in st.get("run", ""))
     assert provision["timeout-minutes"] == 5
-    assert final["env"]["TMPDIR"].startswith("${{ runner.temp }}")
+    assert final["env"]["TMPDIR"] == "/ir-tmp"
     checkout = steps[0]["with"]
     assert checkout["fetch-depth"] == 0 and checkout["persist-credentials"] is False
 
 
-def test_install_refs_workflow_trusts_the_tmpdir_ancestry_before_the_runner():
+def test_install_refs_workflow_creates_the_tmpdir_under_root_before_the_runner():
     steps = _install_refs_steps()
-    walk = [i for i, st in enumerate(steps) if "chmod go-w" in st.get("run", "")]
-    assert len(walk) == 1, "exactly one ancestry step"
-    run = steps[walk[0]]["run"]
-    assert "$RUNNER_TEMP/ir-tmp" in run and 'dirname "$d"' in run and '"/"' in run
-    assert "stat -c %u" in run and "id -u" in run, "only runner-owned ancestors are changed"
-    provision = next(i for i, st in enumerate(steps) if "--require-hashes" in st.get("run", ""))
+    creators = [i for i, st in enumerate(steps) if "sudo install -d" in st.get("run", "")]
+    assert len(creators) == 1, "exactly one step creates the runner's TMPDIR"
+    run = steps[creators[0]]["run"].strip()
+    assert run.startswith('sudo install -d -o "$(id -u)"') and " -m 0700 " in run
+    path = run.split()[-1]
     runner = next(i for i, st in enumerate(steps) if "run_install_refs.py" in st.get("run", ""))
-    assert provision < walk[0] < runner
+    assert steps[runner]["env"]["TMPDIR"] == path
+    assert path.startswith("/") and len(Path(path).parts) == 2, "one component under /"
+    for banned in ("/home", "$RUNNER_TEMP", "${{ runner.temp }}", "/tmp", "/var/tmp"):
+        assert not path.startswith(banned), banned
+    provision = next(i for i, st in enumerate(steps) if "--require-hashes" in st.get("run", ""))
+    assert provision < creators[0] < runner
     assert runner == len(steps) - 1
+
+
+def _load_install_refs_runner():
+    spec = importlib.util.spec_from_file_location(
+        "run_install_refs_under_test", _FRAMEWORK_DIR / "run_install_refs.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _fake_tree(monkeypatch, runner, tree: dict) -> None:
+    """tree maps directory -> (uid, mode, xattr names); os.stat/os.listxattr as the runner sees them."""
+
+    def fake_stat(path):
+        uid, mode, _ = tree[os.fspath(path)]
+        return SimpleNamespace(st_uid=uid, st_mode=stat.S_IFDIR | mode)
+
+    def fake_listxattr(path):
+        return list(tree[os.fspath(path)][2])
+
+    fake_os = SimpleNamespace(
+        stat=fake_stat, listxattr=fake_listxattr, geteuid=os.geteuid, path=os.path
+    )
+    monkeypatch.setattr(runner, "os", fake_os)
+
+
+def test_install_refs_tmpdir_predicate_hosted_runner_home_acl_and_new_path(monkeypatch):
+    """The real D-TMP predicate refuses the hosted VM's ACL on /home and accepts /ir-tmp."""
+    runner = _load_install_refs_runner()
+    me = os.geteuid()
+    acl = ["system.posix_acl_access"]
+    old = {
+        "/": (0, 0o755, []),
+        "/home": (0, 0o755, acl),
+        "/home/runner": (me, 0o755, []),
+        "/home/runner/work": (me, 0o755, []),
+        "/home/runner/work/_temp": (me, 0o755, []),
+        "/home/runner/work/_temp/ir-tmp": (me, 0o700, []),
+    }
+    _fake_tree(monkeypatch, runner, old)
+    assert runner.trusted_base_failure("/home/runner/work/_temp/ir-tmp") == "/home (extended ACL)"
+    new = {"/": (0, 0o755, []), "/ir-tmp": (me, 0o700, [])}
+    _fake_tree(monkeypatch, runner, new)
+    assert runner.trusted_base_failure("/ir-tmp") is None
+
+
+def test_install_refs_tmpdir_predicate_refuses_writable_and_foreign_owned_ancestors(monkeypatch):
+    """The /ir-tmp ancestry is safe only because D-TMP still refuses these; pin both."""
+    runner = _load_install_refs_runner()
+    me = os.geteuid()
+    foreign = me + 1 if me + 1 != 0 else me + 2
+    base = {"/": (0, 0o755, []), "/ir-tmp": (me, 0o700, [])}
+    _fake_tree(monkeypatch, runner, base)
+    assert runner.trusted_base_failure("/ir-tmp") is None
+    for mode in (0o775, 0o757, 0o777):
+        _fake_tree(monkeypatch, runner, {**base, "/": (0, mode, [])})
+        assert runner.trusted_base_failure("/ir-tmp") == "/ (group- or other-writable)", mode
+    _fake_tree(monkeypatch, runner, {**base, "/ir-tmp": (me, 0o770, [])})
+    assert runner.trusted_base_failure("/ir-tmp") == "/ir-tmp (group- or other-writable)"
+    _fake_tree(monkeypatch, runner, {**base, "/ir-tmp": (foreign, 0o700, [])})
+    assert runner.trusted_base_failure("/ir-tmp") == f"/ir-tmp (owned by uid {foreign})"
 
 
 def test_inner_loop_runs_the_protected_runner():

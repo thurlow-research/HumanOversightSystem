@@ -43,29 +43,24 @@ jobs:
         run: |
           "${{ steps.py.outputs.python-path }}" -I -m venv "$RUNNER_TEMP/ir-venv"
           "$RUNNER_TEMP/ir-venv/bin/python" -I -m pip install --isolated --no-input --timeout 60 --retries 2 --require-hashes --no-deps --only-binary=:all: -r tests/framework/install_refs/requirements.txt
-          install -d -m 0700 "$RUNNER_TEMP/ir-tmp"
 
-      - name: Make the TMPDIR ancestry trusted (hosted VM)
-        # The hosted VM is ephemeral and single-tenant, so removing group/other write from
-        # every runner-owned ancestor of TMPDIR costs nothing and makes the runner's own
-        # TMPDIR-base predicate (D-TMP, acceptance gate 13) hold without weakening it.
-        run: |
-          d="$(realpath "$RUNNER_TEMP/ir-tmp")"
-          uid="$(id -u)"
-          while :; do
-            if [ "$(stat -c %u "$d")" = "$uid" ]; then
-              chmod go-w "$d"
-            fi
-            [ "$d" = "/" ] && break
-            d="$(dirname "$d")"
-          done
+      - name: Create a private TMPDIR directly under / (hosted VM)
+        # The runner's TMPDIR-base predicate (D-TMP, acceptance gate 13) requires every
+        # directory from / to TMPDIR to be root- or runner-owned, not group/other-writable,
+        # and free of an extended ACL. On the hosted VM /home is root-owned and carries an
+        # ACL, so nothing under /home/runner can pass and a root-owned ancestor cannot be
+        # chmod-fixed by the runner user. The VM is ephemeral and single-tenant, so a fresh
+        # runner-owned 0700 directory directly under / leaves an ancestry of / and /ir-tmp
+        # only, and the predicate holds without being weakened.
+        run: sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /ir-tmp
 
       - name: Run the protected install-refs check
         # The runner's own ci timeout is 900 s; the job total stays 20 minutes.
         timeout-minutes: 16
         env:
           # The runner refuses an unset, empty or untrusted TMPDIR (D-TMP), and the hosted
-          # runner does not reliably export one. A private 0700 directory under runner.temp.
-          TMPDIR: ${{ runner.temp }}/ir-tmp
+          # runner does not reliably export one. The private 0700 directory created above,
+          # directly under /, so the /home ACL is not in its ancestry.
+          TMPDIR: /ir-tmp
         run: |
           "$RUNNER_TEMP/ir-venv/bin/python" -I -B scripts/framework/run_install_refs.py --mode ci

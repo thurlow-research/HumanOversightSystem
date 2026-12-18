@@ -97,3 +97,18 @@ numbered list of any TD questions or deviations (each with TD line numbers).
 ## Iterations
 
 Recorded in the sign-off register `.claudetmp/signoffs/step2653-S2a1-register.md`.
+
+## Bounce 1 (PR #2693): D-TMP on the hosted runner
+
+The required CI job `install-refs-check` failed on the ubuntu-latest hosted runner with exit 3:
+`install-refs: REFUSED [D-TMP] TMPDIR is not a trusted per-user base: /home (extended ACL)`
+(TMPDIR was `/home/runner/work/_temp/ir-tmp`). `/home` is root-owned and carries an ACL, and the
+old workflow step only ran `chmod go-w` on runner-owned ancestors, so it could not fix it.
+
+Fix (workflow provisioning only): replace that step with
+`sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /ir-tmp` and set the runner step's
+`TMPDIR: /ir-tmp`, so the ancestry is `/` and `/ir-tmp` only. Drop the old `ir-tmp` line from the
+provisioning step. Constraint: NO D-* predicate in `scripts/framework/run_install_refs.py` is
+changed or made configurable; no option, variable or file disables a defence. Tests in
+`tests/framework/test_branch_protection_contexts.py` pin the workflow shape and replay the real
+`trusted_base_failure` against both the hosted-runner tree and the new path.
