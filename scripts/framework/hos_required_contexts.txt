@@ -66,3 +66,9 @@ oversight-gate-type-check
 # pass, but that is not equivalent to a real-code crash baseline. Stays
 # advisory until real JS/TS content (or a deliberate synthetic corpus) exists
 # to baseline against. See DECISIONS.md's 2026-09-12 #1571 entry.
+
+# install-refs-check <- .github/workflows/install-refs.yml (#2653 S2a-1, ADR-2542
+# D4.7: the protected install-completeness runner, always runs, hash-pinned
+# provisioning outside the checkout). The context exists on main only once this
+# slice merges; a human then runs setup_branch_protection.sh (TD-2542-S2a-1 §15).
+install-refs-check

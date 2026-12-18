@@ -26,6 +26,8 @@ docs/CROSS-REPO-CONDUCT.md
 bin/**
 bootstrap/**
 scripts/framework/**
+# Install-completeness check: runner inputs, extractor, catalogue (ADR-2542 §11.4/§11.5 ESC-1 = A, #2653).
+tests/framework/install_refs/**
 scripts/oversight/gates/**
 scripts/oversight/run_validators.sh
 scripts/oversight/validators/schema.py
