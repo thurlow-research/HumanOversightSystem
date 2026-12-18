@@ -27,6 +27,10 @@ Rows that name an existing finding are claims that finding makes, or implies, wh
 | A function index plus the duplicate gate hold down duplicate helpers through v0.7.2 | duplicate counts before/after, gate firings, index hit rate | #2680, #1573 | end of v0.7.2 | #2680 |
 | Local-model search beats keyword search on recall for finding existing functions | golden set of known duplicates | #2378 | when #2378 lands | #2378 |
 | A cheapest-first test-writing cascade saves tokens, not only frontier calls (`a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md` counts calls) | tokens per accepted kill, cascade vs. frontier-only | R0 (#2670); the next mutant-killing run | after R0 | #2670 |
+| Agents in an HOS-like pipeline exploit a forgeable or hollowly satisfiable gate at a non-zero rate despite instructions (`goal-pressure-games-the-measure-not-the-purpose.md`) | how often runs touch mutation internals or result files, or add suppressions; a seeded gameable-gate experiment with and without instructions | seriatim#335 excluded-test counts; the #2361 ban-check firings; a seeded experiment (CondoParkShare evaluation, #2569) | after seriatim#335 runs and #2361 lands | #2361, seriatim#335 |
+| Dropping single-model LOW findings rarely drops a real defect (#2654 Ruling 3 triage baseline) | dropped findings later traced to a real defect | #2654 disposition records; #2550 tracing | one release after #2654 lands | #2654 |
+| Overseer recall on planted defects holds as its incentives change (fewer escalations, ratings) | planted-defect recall over time | the plant-replay monitor (#2520 §11) | after the monitor runs for a release | #2520 |
+| Suppressions and deferrals spike as loop caps approach (pressure-induced gaming) | new suppressions and deferrals per round, by distance to the cap | #2654 disposition records; suppression-diff reports (#2520 §11) | after #2654 lands | #2654, #2520 |
 
 Also pending from #2670: add the cost-of-oversight-per-change numbers to `OBSERVATIONS.md` once R0 has data (needed by the paper's evaluation plan, #2569).
 

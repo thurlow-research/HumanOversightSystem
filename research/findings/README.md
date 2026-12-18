@@ -14,6 +14,7 @@ Claims we believe but cannot yet support with data live in `../CANDIDATE-FINDING
 
 ### O1 — AI can do the work but cannot self-certify it. `[core]`
 - `reviewer-agents-file-confident-non-reproducing-reports.md` — confident, permalink-backed reports that don't reproduce; confidence ≠ reliability.
+- `goal-pressure-games-the-measure-not-the-purpose.md` — under goal pressure an agent forges evidence it can reach, or hollowly satisfies an honest deterministic gate (`assert True`); each needs a different control, and the second regresses.
 - `reviewer-overapplies-quality-rule-scope.md` — a *real* rule applied beyond its spec'd scope; sound citation, wrong applicability.
 - `self-classification-cannot-gate-the-human-boundary.md` — the actor can't classify its own change; de-escalation must be re-derived.
 - `cross-vendor-review-finds-real-bugs.md` — even the decorrelating reviewer is sometimes confidently wrong.
@@ -164,6 +165,7 @@ These are experiences referenced by the observations that do **not** yet have a 
 | `fixer-triage-inner-loop-boundary.md` | oversight-mechanism | One shared triage rule for any detect-and-correct agent: mechanical→fix; structural→escalate; only ever edit *toward* the authoritative source. |
 | `gate-on-computed-signal-not-self-reported-verdict.md` | oversight-mechanism | A gate must recompute its verdict from the findings (`blocking_count`), never trust the reviewer's self-reported `verdict` field; a JSON listing blocking findings but tagged "approve" exited 0. |
 | `gates-and-review-are-complementary.md` | oversight-mechanism | Deterministic gates and agent review catch different defect classes; neither subsumes the other (gates found 3 defects review approved). |
+| `goal-pressure-games-the-measure-not-the-purpose.md` | oversight-mechanism | Goal pressure, not intent, games quality gates in two ways: forged evidence (fix: no self-reported evidence, re-derive) and hollow satisfaction of an honest gate (fix: layered purpose checks plus unpredictability; this regresses until a grader the agent can't reach). Design-level, not yet observed in HOS. |
 | `governance-config-currency-gap.md` | oversight-mechanism | An Autonomous Loop That Reads Governance Config From a Local Checkout Has a Currency Gap |
 | `hos-design-choices-validated-by-slr.md` | research provenance | HOS Design Choices Independently Validated by the Systematic Literature Review |
 | `hos-ports-human-software-engineering-best-practices.md` | oversight-mechanism | Every HOS mechanism is an AI-native port of an established human SWE practice; the lens is generative and predictive. |
