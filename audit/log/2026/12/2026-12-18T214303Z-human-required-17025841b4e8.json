@@ -1,0 +1,1 @@
+{"agent":"hos-overseer-hos[bot]","event":"human-required","expected_action":"REQUEST_CHANGES","head_sha":"48bce2f800f73fa2f53b1c6dc30e8384f0875d72","pr":2698,"reason":"OSR request_changes (agy narrative, round 3) on human-proxy PR; route LEGACY non-worker-pr","review_id":6418526123}
