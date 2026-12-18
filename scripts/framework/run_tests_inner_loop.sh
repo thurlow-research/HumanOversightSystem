@@ -212,14 +212,27 @@ _ir_cleanup() {
 
 # O-1: one audit record per advisory skip. Best-effort: nothing here may change _rc_ir or the
 # exit status (the writer runs in a subshell, output discarded, failure ignored).
+# CWE-829: this path is protected, so the record is written inline with PATH tools only; nothing
+# under $REPO_ROOT is sourced or executed. The grammar mirrors scripts/oversight/lib/audit_log.py
+# (canonical sorted-key compact JSON + "\n"; <ts>-<slug>-<sha256[:12]>.json, write-once); a test
+# cross-checks the two writers.
 _ir_audit_skip() {
-  local _host _ts
+  local _host _ts _step _rc
   _host="$(hostname 2>/dev/null | LC_ALL=C tr -cd 'A-Za-z0-9._-')" || _host=""
   _ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || _ts=""
+  _step="$(printf '%s' "$1" | LC_ALL=C tr -cd 'a-z0-9-')" || _step=""
+  _rc="${2:-0}"
+  [[ "$_rc" =~ ^[0-9]{1,9}$ ]] || _rc=0
   (
-    # shellcheck source=scripts/oversight/lib/audit_log.sh
-    source "$REPO_ROOT/scripts/oversight/lib/audit_log.sh" &&
-      audit_write_event "{\"event\":\"cycle-install-refs-skipped\",\"host\":\"${_host}\",\"rc\":${2:-0},\"step\":\"$1\",\"timestamp\":\"${_ts}\"}" "$REPO_ROOT"
+    [[ "$_ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ && -n "$_step" ]] || exit 0
+    _json="{\"event\":\"cycle-install-refs-skipped\",\"host\":\"${_host}\",\"rc\":${_rc},\"step\":\"${_step}\",\"timestamp\":\"${_ts}\"}"
+    _fts="${_ts//:/}"
+    _hash="$(printf '%s\n' "$_json" | sha256sum | cut -c 1-12)" || exit 0
+    [[ "$_hash" =~ ^[0-9a-f]{12}$ ]] || exit 0
+    _dir="$REPO_ROOT/audit/log/${_fts:0:4}/${_fts:5:2}"
+    mkdir -p -- "$_dir" || exit 0
+    set -o noclobber
+    printf '%s\n' "$_json" > "$_dir/${_fts}-cycle-install-refs-skipped-${_hash}.json"
   ) > /dev/null 2>&1 || true
   return 0
 }

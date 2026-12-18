@@ -97,3 +97,35 @@ numbered list of any TD questions or deviations (each with TD line numbers).
 ## Iterations
 
 Recorded in the sign-off register `.claudetmp/signoffs/step2653-S2a1-register.md`.
+
+## Bounce 1 (PR #2693): D-TMP on the hosted runner
+
+The required CI job `install-refs-check` failed on the ubuntu-latest hosted runner with exit 3:
+`install-refs: REFUSED [D-TMP] TMPDIR is not a trusted per-user base: /home (extended ACL)`
+(TMPDIR was `/home/runner/work/_temp/ir-tmp`). `/home` is root-owned and carries an ACL, and the
+old workflow step only ran `chmod go-w` on runner-owned ancestors, so it could not fix it.
+
+Fix (workflow provisioning only): replace that step with
+`sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /ir-tmp` and set the runner step's
+`TMPDIR: /ir-tmp`, so the ancestry is `/` and `/ir-tmp` only. Drop the old `ir-tmp` line from the
+provisioning step. Constraint: NO D-* predicate in `scripts/framework/run_install_refs.py` is
+changed or made configurable; no option, variable or file disables a defence. Tests in
+`tests/framework/test_branch_protection_contexts.py` pin the workflow shape and replay the real
+`trusted_base_failure` against both the hosted-runner tree and the new path.
+
+## F1 bounce-2 fix (CWE-829)
+
+Codex HIGH: `_ir_audit_skip()` in `scripts/framework/run_tests_inner_loop.sh` sourced
+`scripts/oversight/lib/audit_log.sh` (which runs `python3 -m scripts.oversight.lib.audit_log`) from the
+checkout. That path is not a protected surface, so a candidate checkout controlled code executed by the
+protected install-refs skip path.
+
+Human-proxy ruling: keep O-1 (one best-effort record per advisory skip; never changes `_rc_ir` or the
+exit status; output discarded) but write the record inline, with PATH tools only (`date`, `sha256sum`,
+`mkdir`, `printf`, `tr`, `cut`), sourcing or executing nothing under `$REPO_ROOT`. The inline writer
+reproduces the `audit_log.py` grammar: compact sorted-key JSON plus one newline, path
+`audit/log/<YYYY>/<MM>/<ts>-cycle-install-refs-skipped-<sha256[:12]>.json` with a colon-free `<ts>`,
+exclusive create (`noclobber`), silent skip when the timestamp or hash is empty. `rc` is validated as
+digits (else 0) and `step` is reduced to `[a-z0-9-]`. Tests plant a hostile `audit_log.sh` / package
+`__init__.py` and assert nothing runs, cross-check bytes and path against the real
+`scripts.oversight.lib.audit_log` functions from the test process, and cover write failure.

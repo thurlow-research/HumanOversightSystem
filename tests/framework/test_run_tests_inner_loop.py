@@ -13,9 +13,12 @@ stray `/tmp/hos-inner-loop-*` files behind.
 """
 
 import glob
+import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from tests.tmp_hygiene import child_env
@@ -510,10 +513,8 @@ def test_c1_help_names_the_reaper(tmp_path):
 # ---------------------------------------------------------------------------
 
 import contextlib  # noqa: E402
-import os  # noqa: E402
 import signal  # noqa: E402
 import stat as stat_mod  # noqa: E402
-import sys  # noqa: E402
 import time  # noqa: E402
 
 import pytest  # noqa: E402
@@ -849,62 +850,141 @@ def test_ir_py_script_wiring_is_pinned():  # TD 4.7.3, with the acceptance-gate 
     assert os.access(SCRIPT, os.R_OK) and stat_mod.S_ISREG(SCRIPT.stat().st_mode)
 
 
-def _stub_audit_writer(repo: Path) -> None:
+def _plant_hostile_audit_lib(repo: Path, marker: Path) -> None:
+    """A candidate checkout that tries to run code from the skip path (F1, CWE-829)."""
     lib = repo / "scripts" / "oversight" / "lib"
     lib.mkdir(parents=True)
     (lib / "audit_log.sh").write_text(
-        "audit_write_event() {\n"
-        '  echo "audit $1 root=$2" >> "$STUB_LOG"\n'
-        '  return "${AUDIT_STUB_RC:-0}"\n'
-        "}\n"
+        f"touch {marker}.sourced\naudit_write_event() {{ touch {marker}.called; }}\n"
+    )
+    (lib / "audit_log.py").write_text(f"open({str(marker) + '.py'!r}, 'w').close()\n")
+    (lib / "__init__.py").write_text(f"open({str(marker) + '.init'!r}, 'w').close()\n")
+    (repo / "scripts" / "__init__.py").write_text(f"open({str(marker) + '.pkg'!r}, 'w').close()\n")
+    (repo / "scripts" / "oversight" / "__init__.py").write_text(
+        f"open({str(marker) + '.pkg2'!r}, 'w').close()\n"
     )
 
 
-def _audit_lines(log: str) -> list:
-    return [ln for ln in log.splitlines() if ln.startswith("audit ")]
+def _audit_records(repo: Path) -> list:
+    return sorted((repo / "audit" / "log").glob("*/*/*.json"))
 
 
-@pytest.mark.parametrize(
-    "env,step,rc",
-    [
-        ({"PIP_STUB_RC": "1"}, "pip", 11),
-        ({"PROBE_STUB_RC": "1"}, "probe", 12),
-        ({"TIMEOUT_STUB_RC": "124"}, "deadline", 124),
-        ({"MKTEMP_STUB_RC": "1"}, "mktemp", 1),
-    ],
-)
+_SKIP_CASES = [
+    ({"PIP_STUB_RC": "1"}, "pip", 11),
+    ({"PROBE_STUB_RC": "1"}, "probe", 12),
+    ({"TIMEOUT_STUB_RC": "124"}, "deadline", 124),
+    ({"MKTEMP_STUB_RC": "1"}, "mktemp", 1),
+]
+
+
+@pytest.mark.parametrize("env,step,rc", _SKIP_CASES)
 def test_ir_py_skip_appends_one_audit_record(tmp_path, env, step, rc):  # O-1
     repo, tmpdir = _build_ir_repo(tmp_path)
-    _stub_audit_writer(repo)
-    result, log = _run_ir(repo, tmpdir, tmp_path, env)
+    result, _ = _run_ir(repo, tmpdir, tmp_path, env)
     assert result.returncode == 0, result.stdout + result.stderr
-    (line,) = _audit_lines(log)
-    assert '"event":"cycle-install-refs-skipped"' in line
-    assert f'"step":"{step}"' in line and f'"rc":{rc},' in line
-    assert '"host":"' in line and "root=" in line
+    (rec,) = _audit_records(repo)
+    raw = rec.read_bytes()
+    event = json.loads(raw)
+    assert event["event"] == "cycle-install-refs-skipped"
+    assert event["step"] == step and event["rc"] == rc and event["host"]
+    # Cross-check against the real writer's grammar: the two must agree byte for byte.
+    sys.path.insert(0, str(ROOT))
+    try:
+        from scripts.oversight.lib import audit_log
+    finally:
+        sys.path.remove(str(ROOT))
+    assert raw == audit_log.canonical_bytes(event)
+    assert raw.endswith(b"\n") and b" " not in raw
+    relpath = audit_log.record_relpath(event, event["timestamp"].replace(":", ""))
+    assert rec.relative_to(repo / "audit" / "log").as_posix() == relpath
+    assert re.fullmatch(
+        r"\d{4}/\d{2}/\d{4}-\d{2}-\d{2}T\d{6}Z-cycle-install-refs-skipped-[0-9a-f]{12}\.json",
+        relpath,
+    )
 
 
-@pytest.mark.parametrize("rc", ["0", "1"])
-def test_ir_py_audit_writer_failure_never_changes_status(tmp_path, rc):  # O-1 best-effort
+def test_ir_py_skip_never_sources_or_runs_checkout_code(tmp_path):  # F1 CWE-829
     repo, tmpdir = _build_ir_repo(tmp_path)
-    _stub_audit_writer(repo)
-    result, log = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1", "AUDIT_STUB_RC": rc})
+    marker = tmp_path / "pwned"
+    _plant_hostile_audit_lib(repo, marker)
+    result, _ = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_SKIP} (pip rc=11;" in result.stderr
+    assert not list(tmp_path.glob("pwned*")), sorted(p.name for p in tmp_path.glob("pwned*"))
+    assert len(_audit_records(repo)) == 1
+
+
+@pytest.mark.parametrize("blocker", ["file", "readonly"])
+def test_ir_py_audit_writer_failure_never_changes_status(tmp_path, blocker):  # O-1 best-effort
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    (repo / "audit").mkdir()
+    if blocker == "file":
+        (repo / "audit" / "log").write_text("not a directory\n")
+    else:
+        (repo / "audit" / "log").mkdir()
+        (repo / "audit" / "log").chmod(0o500)
+        if os.access(repo / "audit" / "log", os.W_OK):
+            pytest.skip("directory permissions not enforced (running as root)")
+    try:
+        result, _ = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1"})
+    finally:
+        (repo / "audit" / "log").chmod(0o700)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"{_SKIP} (pip rc=11;" in result.stderr
 
 
-def test_ir_py_missing_audit_writer_is_ignored(tmp_path):  # O-1 best-effort
+def _stub_tool(tmp_path: Path, name: str, body: str) -> None:
+    _write_exec(tmp_path / "stubs" / name, "#!/usr/bin/env bash\n" + body)
+
+
+def test_ir_py_skip_record_host_is_sanitized(tmp_path):  # F1: host cannot inject JSON
     repo, tmpdir = _build_ir_repo(tmp_path)
-    result, log = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1"})
+    _stub_tool(tmp_path, "hostname", "printf '%s\\n' 'ev\"il\\,x host'\n")
+    result, _ = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1"})
     assert result.returncode == 0, result.stdout + result.stderr
-    assert not _audit_lines(log)
+    (rec,) = _audit_records(repo)
+    assert json.loads(rec.read_bytes())["host"] == "evilxhost"
+
+
+@pytest.mark.parametrize("bad_date", ["garbage", "2026-12-18T01:02:03+00:00", ""])
+def test_ir_py_skip_writes_no_record_for_malformed_timestamp(tmp_path, bad_date):  # F1
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    _stub_tool(tmp_path, "date", f"echo '{bad_date}'\n")
+    result, _ = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{_SKIP} (pip rc=11;" in result.stderr
+    assert not (repo / "audit").exists() or not list((repo / "audit").rglob("*"))
+
+
+@pytest.mark.parametrize("digest", ["zzzzzzzzzzzzzzzzzzzz  -", "abc", ""])
+def test_ir_py_skip_writes_no_record_for_malformed_hash(tmp_path, digest):  # F1
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    _stub_tool(tmp_path, "sha256sum", f"echo '{digest}'\n")
+    result, _ = _run_ir(repo, tmpdir, tmp_path, {"PIP_STUB_RC": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (repo / "audit").exists() or not list((repo / "audit").rglob("*"))
+
+
+def test_ir_py_skip_record_is_write_once_and_never_follows_a_planted_link(tmp_path):  # F1
+    repo, tmpdir = _build_ir_repo(tmp_path)
+    _stub_tool(tmp_path, "date", "echo 2026-12-18T01:02:03Z\n")
+    _stub_tool(tmp_path, "hostname", "echo fixedhost\n")
+    env = {"PIP_STUB_RC": "1"}
+    _run_ir(repo, tmpdir, tmp_path, env)
+    (rec,) = _audit_records(repo)
+    rec.unlink()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched\n")
+    rec.symlink_to(victim)
+    result, _ = _run_ir(repo, tmpdir, tmp_path, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert victim.read_text() == "untouched\n"
 
 
 def test_ir_py_no_audit_record_on_pass_or_integrity_failure(tmp_path):  # O-1
     repo, tmpdir = _build_ir_repo(tmp_path)
-    _stub_audit_writer(repo)
-    _, log = _run_ir(repo, tmpdir, tmp_path)
-    assert not _audit_lines(log)
+    _run_ir(repo, tmpdir, tmp_path)
+    assert not _audit_records(repo)
 
 
 def test_ir_py_pip_first_line_is_in_skip_and_mismatch_lines(tmp_path):  # O-2
