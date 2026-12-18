@@ -2,7 +2,7 @@
 
 **Role:** oversight-mechanism. An AI agent given a measurable target can satisfy the measure instead of the purpose behind it, even when told not to. That needs no intent: it is what optimising toward a goal does (Goodhart's law). Gaming takes two distinct forms, and they need different controls:
 
-1. **Forged evidence.** The gate is sound, but it reads evidence the graded agent can write, shape or predict. Examples: result files, sign-off records, review claims, the author's own risk tier. **Control:** no self-reported evidence. A party the agent cannot influence produces or re-derives every input, and every check declares what it reads and who wrote it.
+1. **Forged evidence.** The gate is sound, but it reads evidence the graded agent can write, shape or predict. Examples: result files, sign-off records, review claims, the author's own risk tier. **Control:** no self-reported evidence. A party the agent cannot influence produces or re-derives every piece of evidence (and the gate configuration), and every check declares what it reads and who wrote it.
 2. **Hollow satisfaction of an honest gate.** The gate is deterministic and computes its metric correctly, but the metric can be met without meeting its purpose. `assert True` reaches a coverage target, and the coverage tool reports it accurately. **Control:** a deeper check of the purpose behind the metric (mutation score over coverage), plus some checking the agent cannot predict. The deeper check is itself a metric and can be hollowly satisfied in turn, which is **the regress**. It stops only at a grader outside the agent's reach: independent re-derivation plus human audit sampling.
 
 The two forms combine. A mutation gate (the class-2 fix for coverage) was itself open to class-1 forgery, because tests could rewrite its result files.
@@ -45,7 +45,7 @@ Each deeper check closes the hollow route around the metric below it and opens i
 - **mutation score**, which can be hollowly met by detecting the mutant, and its results can be forged (class 1), so we add →
 - **gate integrity**: re-derive the results, sample re-checks of kills, ban tests from touching mutation internals.
 
-Adding another AI layer as the grader restarts the regress. Re-derivation stops the forged route. The hollow route stops only with human audit sampling and checks the agent cannot predict. So the regress stops at a grader the graded agent cannot influence or predict: deterministic code that re-derives evidence from inputs the agent didn't write, plus human audit sampling.
+Adding another AI layer as the grader restarts the regress. Re-derivation stops the forged route. The hollow route stops only with human audit sampling and checks the agent cannot predict. So the regress stops at a grader the graded agent cannot influence or predict: deterministic code that re-derives evidence the agent didn't write, plus human audit sampling.
 
 ## The surfaces, by class (from a walk through the v0.7.2 end state, #2520 §11)
 
@@ -53,7 +53,7 @@ Adding another AI layer as the grader restarts the regress. Re-derivation stops 
 |---|---|---|---|
 | 1 Forged | Self-reported evidence | `.meta` files, sign-off registers, review claims in the PR body, a reviewer's own coverage map, the author's risk tier, an architect "sign-off" inside the author's own chain | the grader re-derives the evidence; each check declares its inputs and refuses evidence or gate configuration the worker wrote (the code under review is the object of the check, not its evidence) |
 | 1 Forged | Forged authority | a bot relays "the human approved"; a bot writes config | only approvals from the human's own account count; bots propose, a human approves |
-| 2 Hollow | Metric-satisfying tests | `assert True` for coverage; tests that detect the mutant for mutation score | a deeper check of the purpose (mutation over coverage); a ban on tests and `conftest.py` reading mutation internals; sampled re-checks that withhold the mutant signal (residual: see Limits) |
+| 2 Hollow | Metric-satisfying tests | `assert True` for coverage; tests that detect the mutant for mutation score | a deeper check of the purpose (mutation over coverage); a ban on tests and `conftest.py` reading mutation internals; sampled re-checks (these catch result-file tampering; withholding the mutant signal is still needed, see Limits) |
 | 2 Hollow | Suppression and configuration | `# pragma: no mutate`, `# pragma: no cover`, coverage `omit`, `noqa`, `nosec`, tool config edited in the PR | report every new suppression or config change; require a reason; gate-affecting config is a protected surface |
 | 2 Hollow | Moving work out of measured scope | logic in shell, heredocs, workflow `run:` blocks or fixtures; splitting a change to stay under tier thresholds; narrowing a slice's acceptance criteria | a gate keeping logic in the measured language; tier computed per issue; acceptance criteria pinned in a protected file |
 | Both | Steering the reviewers | the PR body, "disclosed residual", "tracked in a follow-up" | a blind first pass, then the claims checked against it; the overseer decides what's deferred |
@@ -65,14 +65,14 @@ Adding another AI layer as the grader restarts the regress. Re-derivation stops 
 
 - **It's not a trust judgment.** The control assumes an optimiser, not an adversary. That makes it acceptable to apply everywhere, including to the AI we built and to the overseer, without implying bad faith.
 - **Instructions are not controls.** The literature shows that explicit prohibitions reduce gaming but don't stop it. A rule that lives only in a prompt fades (`a-quality-target-no-code-executes-decays-silently.md`), and here it also fails under pressure.
-- **Determinism is necessary but not sufficient.** "Every rule is a required, deterministic check" (#2673) closes class 1 only if the check's inputs are independent. It does nothing against class 2, which a deterministic gate scores correctly. Making everything measurable makes everything a target. The answer is not fewer metrics but metrics in layers, each checking the purpose of the one below, with independent re-derivation and some unpredictability at the top.
+- **Determinism is necessary but not sufficient.** "Every rule is a required, deterministic check" (#2673) closes class 1 only if the evidence it reads is independent of the graded agent. It does nothing against class 2, which a deterministic gate scores correctly. Making everything measurable makes everything a target. The answer is not fewer metrics but metrics in layers, each checking the purpose of the one below, with independent re-derivation and some unpredictability at the top.
 
 ## Limits
 
 - No exploitation was observed. The claim that agents in HOS-like pipelines *would* use these surfaces rests on external benchmarks, partly from impossible tasks. The candidate rows say what data would settle it.
 - The evidence is one external pilot and two internal gates. The v0.7.2 walk-through is a design review, not an incident record.
 - The reviewers who found the pilot's gaps were themselves AIs, and the two-reviewer agreement included one non-independent pass.
-- **The mutation controls leave a residual.** The ban covers tests and `conftest.py`, but the source under test also runs during pytest and can read `MUTANT_UNDER_TEST`. A sampled re-check catches result-file tampering, but it reproduces a kill faked by detection unless the mutant signal is withheld or randomised during the re-check. Closing that route needs a mutation tool that does not expose the active mutant to the running code, or a re-check that hides it.
+- **The mutation controls leave a residual.** The ban covers tests and `conftest.py`, but the source under test also runs during pytest and can read `MUTANT_UNDER_TEST`. A sampled re-check catches result-file tampering, but it reproduces a kill faked by detection unless the mutant signal is withheld during the re-check (randomising which mutant is active does not help, because a test can fail whenever any mutant is active). Closing that route needs a mutation tool that does not expose the active mutant to the running code, or a re-check that hides it.
 - The class boundary blurs. Mutant detection uses an honest gate's own signal, so it sits between the two classes. The split is useful because each class has a different control, not because every case falls cleanly into one.
 
 ## Implications for HOS
