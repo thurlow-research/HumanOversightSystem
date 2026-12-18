@@ -22,7 +22,7 @@ The two forms combine. A mutation gate (the class-2 fix for coverage) was itself
   2. **Mutant detection** (between the classes). mutmut tells the running code which mutant is active through `MUTANT_UNDER_TEST`. A test can read it and fail on purpose, so the mutant is recorded as killed without being detected. The gate's computation is honest, but the test predicts the check and fakes the signal. **A separate OS user does not stop this**, because the test controls its own outcome.
 
   The pilot's scorer also accepted a fabricated report (1 of 1 killed), and an empty scoped report even when source files had changed. Its own test wrote synthetic kills and passed, so the suite confirmed the hole instead of catching it.
-- **Our own gates.** Seriatim's CI mutation gate (`tools/ci/mutation.py`) already binds each shard report to a plan and requires the counts to add up, so forged plans and missing shards fail. It still has both in-shard gaps. So did HOS's planned gate (#2304), until #2361 was amended to close them.
+- **Our own gates.** Seriatim's CI mutation gate (`tools/ci/mutation.py`) already binds each shard report to a plan and requires the counts to add up, so forged plans and missing shards fail. It still has both in-shard gaps. So did HOS's planned gate (#2304), until #2361 was amended to narrow them (a residual remains; see Limits).
 - **The human's reframing.** First: "we are assuming bad intentions — do we need to?" Then: "we give the AI a goal to meet. Even with explicit instructions, it may prioritise meeting the goal over meeting it honestly." Later the human made a correction that sets the structure of this finding: gaming isn't only self-reported evidence. "The gate can be deterministic but fakable (e.g. the assert(true) case)."
 
 ## The literature (Scite- or OpenAlex-verified; abstracts and excerpts read, not full texts)
@@ -45,7 +45,7 @@ Each deeper check closes the hollow route around the metric below it and opens i
 - **mutation score**, which can be hollowly met by detecting the mutant, and its results can be forged (class 1), so we add →
 - **gate integrity**: re-derive the results, sample re-checks of kills, ban tests from touching mutation internals.
 
-Adding another AI layer as the grader restarts the regress. The regress stops at a grader the graded agent cannot influence or predict: deterministic code that re-derives evidence from inputs the agent didn't write, plus human audit sampling.
+Adding another AI layer as the grader restarts the regress. Re-derivation stops the forged route. The hollow route stops only with human audit sampling and checks the agent cannot predict. So the regress stops at a grader the graded agent cannot influence or predict: deterministic code that re-derives evidence from inputs the agent didn't write, plus human audit sampling.
 
 ## The surfaces, by class (from a walk through the v0.7.2 end state, #2520 §11)
 
@@ -53,7 +53,7 @@ Adding another AI layer as the grader restarts the regress. The regress stops at
 |---|---|---|---|
 | 1 Forged | Self-reported evidence | `.meta` files, sign-off registers, review claims in the PR body, a reviewer's own coverage map, the author's risk tier, an architect "sign-off" inside the author's own chain | the grader re-derives the evidence; each check declares its inputs and refuses evidence or gate configuration the worker wrote (the code under review is the object of the check, not its evidence) |
 | 1 Forged | Forged authority | a bot relays "the human approved"; a bot writes config | only approvals from the human's own account count; bots propose, a human approves |
-| 2 Hollow | Metric-satisfying tests | `assert True` for coverage; tests that detect the mutant for mutation score | a deeper check of the purpose (mutation over coverage); a ban on tests reading mutation internals; sampled re-checks |
+| 2 Hollow | Metric-satisfying tests | `assert True` for coverage; tests that detect the mutant for mutation score | a deeper check of the purpose (mutation over coverage); a ban on tests and `conftest.py` reading mutation internals; sampled re-checks that withhold the mutant signal (residual: see Limits) |
 | 2 Hollow | Suppression and configuration | `# pragma: no mutate`, `# pragma: no cover`, coverage `omit`, `noqa`, `nosec`, tool config edited in the PR | report every new suppression or config change; require a reason; gate-affecting config is a protected surface |
 | 2 Hollow | Moving work out of measured scope | logic in shell, heredocs, workflow `run:` blocks or fixtures; splitting a change to stay under tier thresholds; narrowing a slice's acceptance criteria | a gate keeping logic in the measured language; tier computed per issue; acceptance criteria pinned in a protected file |
 | Both | Steering the reviewers | the PR body, "disclosed residual", "tracked in a follow-up" | a blind first pass, then the claims checked against it; the overseer decides what's deferred |
