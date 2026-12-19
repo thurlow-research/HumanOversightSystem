@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","disposition":"HUMAN_REQUIRED","event":"overseer-interim-signoff","event_requested":"comment","expected_action":"APPROVE","head_sha":"e4a2017f561178b24b182db52f0beece830d7460","marker_appended":true,"pr":2709,"repo":"thurlow-research/HumanOversightSystem","review_id":6426125228,"review_state":"COMMENTED","timestamp":"2026-12-19T20:13:57Z"}
