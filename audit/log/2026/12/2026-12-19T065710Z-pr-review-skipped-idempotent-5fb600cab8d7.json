@@ -1,0 +1,1 @@
+{"agent":"hos-overseer-hos[bot]","event":"pr-review-skipped-idempotent","head_sha":"1262fd362ec636911fd1161feeef8fb008bc1174","pr":2706,"reason":"1215: HUMAN_REQUIRED verdict 6421804633 already on this head; human-proxy send-back 6422132301 (needs-ai, ruling 2631 B) acts on it; OSR reused=true same findings; awaiting worker new head"}
