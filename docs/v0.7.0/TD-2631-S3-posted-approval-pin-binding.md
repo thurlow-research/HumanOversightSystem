@@ -5,7 +5,7 @@
 | Issue | #2631 item 33 (Codex HIGH, CWE-863), plus items 34-39. Slices S3a, S3b, S3c. S1 (`6c95caabe`) and S2 (`8deae58db`) are merged. |
 | ADR | `docs/v0.7.0/ADR-2357-overseer-second-review.md`, amendment "#2631 S3" (S3-1 to S3-9, `aee4108d4`). |
 | Predecessor TDs | `TD-2631-S2-approval-model-binding.md` (D1, D2, D2a, D2b, D6, D9), `TECHNICAL-DESIGN-2174-overseer-interim-signoff.md`, TD-2213 (R7), `TD-2357-S1b` / `TD-2357-S1c` (G1c, AD-4 marker). |
-| Status | **Iteration 5b (final).** Architect iteration 5 (`a1b6f0319`) **APPROVED**, AC29-AC30 folded verbatim. Review rounds 2-4 folded; every ID is tagged inline and indexed in §11. No design re-opened. It binds `coder` only after the architect approves it *(CR-N16)* and the ADR's S3-8 items 1-4 are cleared at the design PR's CODEOWNER gate. If S3-8 is rejected, this TD is void and item 33 stays an accepted residual. |
+| Status | **Iteration 5b (final).** Architect iteration 5 (`a1b6f0319`) **APPROVED**, AC29-AC30 folded verbatim. Review rounds 2-4 folded; every ID is tagged inline and indexed in §11. No design re-opened. Ruling 2631 A (2026-12-19): agy H1, H2 fixed, no design change. It binds `coder` only after the architect approves it *(CR-N16)* and the ADR's S3-8 items 1-4 are cleared at the design PR's CODEOWNER gate. If S3-8 is rejected, this TD is void and item 33 stays an accepted residual. |
 | Change classification | **additive**, relative to ADR-2357's S3 amendment. The one structural decision (a protected pin file, and a stamp-and-verify predicate on the required check) is the ADR's own, and the human decides it at S3-8. This TD adds no new product decision. Q1-Q6 (§8) are ruled. The product consequences became ADR S3-8 items 3 and 4 (AC3, AC9). |
 | Line numbers | Against `aee4108d4`, whose code lines equal `067392179`. The design commits after it change only docs. |
 
@@ -307,7 +307,7 @@ Use `fullmatch` with no `^`/`$` (S2 D9.2), and ASCII classes only.
 | 4 | `bootstrap/pr_review.sh` | M. D11: `stamp-status` in the token-minting subcommand enum and the header usage. |
 | 5 | `.claude/agents/overseer.md` | M. D11: one reuse condition. Optionally one sentence on re-posting. |
 | 6 | `tests/framework/test_require_overseer_approval.py` | M. B1-B22. |
-| 7 | `tests/automation/test_pr_review_wrapper.py` | M. B23-B33 (wrapper, end to end). |
+| 7 | `tests/automation/test_pr_review_wrapper.py` | M. B23-B33, B51 (wrapper, end to end). |
 | 8 | `tests/automation/test_pr_review_resolution.py` | M. Only if an existing G1c/G6 test anchors the body layout. Otherwise drop it. |
 | 9 | `tests/automation/test_approval_merge.py` | M. B34-B39, B42, B48 (R7 half), B49, B50. |
 | 10 | *(moved to S3a, row 12, AC4)* | none |
@@ -324,7 +324,7 @@ Use `fullmatch` with no `^`/`$` (S2 D9.2), and ASCII classes only.
   - D10's tip-read pin *(AC10)*, read at the resolved tip sha *(SEC-Sd)* with the capped Retry-After *(REL-S5)*;
   - D7's retry *(AC15)*;
   - D11's `stamp-status` wiring and `overseer.md` text *(AC16, AC23, AC24)*.
-- Tests B1-B50 pass. B29 is three cases *(AC2)*.
+- Tests B1-B51 pass. B29 is three cases *(AC2)*.
 - *(AC7)* The R2 follow-up issue (§9 R2) is filed and linked in the S3b PR body.
 - *(AC8)* The ADR-1935 classification follow-up is superseded by S3-8 item 4. *(AC9)*
 - The PR body carries the §7 step 0 operator obligation *(AC1)*.
@@ -409,11 +409,11 @@ def _pin_stamp_for(record: dict | None, head_sha: str, tier: str, *, interim: bo
 5. **D-4 extension.** `_body_has_marker` also returns True when `PIN_STAMP_NEEDLE in unicodedata.normalize("NFKC", body_text).casefold()`, anywhere in the body (the AR27 rule). The error string is unchanged.
 6. **Body order:** agent body; interim sentence and marker (when `marker_appended`); **the stamp line** (when `needs_stamp`); the AD-4 check marker, still the final line. Blocks are joined by `"\n\n"`. `_with_interim_signoff` is unchanged; the stamp follows its return value.
 7. **Refusal.** If `_pin_stamp_for` raises, nothing is posted. The outcome is exit **1**, `payload={}`, `error="pin_stamp_unavailable: could not build the Codex pin stamp; refusing to post an unstamped authorizing verdict"`. It mirrors `check_marker_unavailable` (`:1080-1091`) and takes `overseer.md`'s handling of it (escalate, `needs-human`; D11 item 3).
-8. **G3 (`:984-1010`).** Skip only when the existing APPROVED overseer review on the head satisfies `roa.parse_pin_stamp(review["body"]) == roa.parse_pin_stamp(stamp_line)`, (same head, same `codex`); otherwise post. Stricter than the ADR's "passes the stamp test against the current pin": an existing `codex=none` approval no longer suppresses a codex-bound one after a raise (§9 R2). A tightening, recorded here. The skip payload is unchanged.
-9. **G6 (`:1128-1151`).** When `action == "APPROVE"`, the skip additionally requires `roa.parse_pin_stamp(verdict["body"]) == roa.parse_pin_stamp(stamp_line)`. Other actions are unchanged.
+8. **G3 (`:984-1010`).** *(R-A H2)* The one review compared is `roa.latest_overseer_verdict_on_head(pre.reviews, ctx.config.overseer_handle, pre.head_sha)` (`require_overseer_approval.py:188-216`, max by `(submitted_at, id)`): the call R7 reads (`approval_merge.py:430`) and G6 already uses (`pr_review_cli.py:1133`). Skip only when that verdict exists, its state is `APPROVED`, and `roa.parse_pin_stamp(verdict["body"]) == roa.parse_pin_stamp(stamp_line)` (same head, same `codex`); otherwise post. An older matching APPROVED never suppresses a post when the latest verdict differs (an A→B→A rollover, or several same-head approvals after migration), so G3 cannot skip on a verdict R7 does not read. Stricter than the ADR's "passes the stamp test against the current pin": an existing `codex=none` approval no longer suppresses a codex-bound one after a raise (§9 R2). A tightening, recorded here. The skip payload is unchanged.
+9. **G6 (`:1128-1151`).** Already selects by `latest_overseer_verdict_on_head`, the same selection as item 8 *(R-A H2)*. When `action == "APPROVE"`, the skip additionally requires `roa.parse_pin_stamp(verdict["body"]) == roa.parse_pin_stamp(stamp_line)`. Other actions are unchanged.
 10. **Payload (additive).**
     - `pin_stamp`: the rendered `codex=` value (`"none"` or `"<model>/<effort>"`) on a posted or skipped stamped verdict, else `null`.
-    - `prior_stamp_status`: `null`, unless G3 or G6 found a same-head verdict it would have skipped before S3b. Then that verdict's `check_pin_stamp` status with `get_pin` returning the record pin (`unstamped`, `stale`, `duplicate`, `malformed`, `head_mismatch`), or `mismatch` when that status is `ok` but the parsed stamp differs from the new one (e.g. `codex=none` against a codex-bound record).
+    - `prior_stamp_status`: `null`, unless the verdict items 8 and 9 select (the latest, never an older one; *R-A H2*) is one G3 or G6 would have skipped before S3b. Then that verdict's `check_pin_stamp` status with `get_pin` returning the record pin (`unstamped`, `stale`, `duplicate`, `malformed`, `head_mismatch`), or `mismatch` when that status is `ok` but the parsed stamp differs from the new one (e.g. `codex=none` against a codex-bound record).
     - The `overseer-interim-signoff` audit event gains `pin_stamp`; tests pinning its key set are updated in the same PR.
 
 ### D9. The interim APPROVE stamp source until S1d (#2428)
@@ -550,6 +550,7 @@ Added by AC9-AC27 and round 2 (S3b):
 | B48 | `test_require_overseer_approval.py`, `test_approval_merge.py` | *(AC25)* An older stamp-`ok` overseer APPROVED, plus a newer unstamped APPROVED verdict on H: CI exits 0, and R7 gives `pin_stamp_unstamped`. |
 | B49 | `test_approval_merge.py` | *(SEC-Sd)* Default `resolve_pin`: `get_branch` gives `object.sha` T; `get_contents` gets `ref=T`, never the branch name. `get_branch` `None`, or `object.sha` `"main"`: `None` stored, no `get_contents`, R7 on a P stamp `UNDETERMINABLE` `missing:codex_pin`. |
 | B50 | `test_approval_merge.py` | *(REL-S5, AC29)* A `subprocess.run` stub answers every call with 429. (a) The default `resolve_pin` with `Retry-After: 3600`: the patched `time.sleep` gets exactly 60 each time, `RateLimitError`, the snapshot stores `None`, R7 gives `UNDETERMINABLE` `missing:codex_pin`. (b) *(AC29)* A default caller (`github.get_ref`, no kwarg) with `Retry-After: 3600`: the sleep is 3600, uncapped as before. (c) With `max_retry_after=60`, `nan` and `-5` sleep the backoff value. (d) *(REL-N7)* `Retry-After: 0` and no Retry-After header sleep the backoff value, with and without `max_retry_after`. |
+| B51 | `test_pr_review_wrapper.py` | *(R-A H2)* Overseer approve, record P, on H: an older APPROVED carrying `S(H,P)` plus a newer APPROVED carrying `S(H,P2)` (A→B→A): **posts**, `prior_stamp_status` `stale`. Newer APPROVED `S(H,P)` over an older `S(H,P2)`: skips. |
 
 ## 6. Slice S3c — re-evaluate on rollover
 
@@ -560,7 +561,7 @@ Added by AC9-AC27 and round 2 (S3b):
 | 1 | `.github/workflows/rerun-overseer-gate-on-pin-change.yml` | A. D12. |
 | 2 | `scripts/framework/rerun_gate_checks.py` | M. `--open-prs` mode and `--straggler-report` (D12, AC1, AC12, AC13, AC28, SEC-Sb, REL-N4). |
 | 3 | `scripts/framework/framework_consumer_files.txt` | M. Ships the workflow. |
-| 4 | `tests/framework/test_rerun_gate_checks.py` | M. C1-C12, C17-C28 (C25's fixture inline in the test). |
+| 4 | `tests/framework/test_rerun_gate_checks.py` | M. C1-C12, C17-C29 (C25's fixture inline in the test). |
 | 5 | `tests/framework/test_gate_checkout_pinned_base.py` | M. The `actions: write` containment set becomes exactly `{rerun-gate-checks.yml, rerun-overseer-gate-on-pin-change.yml}`, plus C13-C15. |
 | 6 | `tests/framework/test_branch_protection_contexts.py` | M. C16. |
 | 7 | `prompts/scripts/framework/rerun_gate_checks.v2631s3c.md` | A. Prompt artifact. |
@@ -614,7 +615,7 @@ jobs:
     >
     > If the field is absent, or equals the current tip rather than the checked-out commit, stop. Escalate to technical-design and the architect, with the captured object. The straggler report then has no designed base source. Do not substitute the run's top-level `head_sha`.
 - **Breaker.** *(REL-N4)* AC12(b) reused: same retryable classification, capped sleep and `BREAKER_LIMIT`. A trip prints `::error::`, stops, and counts every unchecked PR unverified (in the summary, not warned singly). The 15-min step timeout is its deadline.
-- **CLI.** `--straggler-report` requires `--gate`, is exclusive with `--open-prs` and the review-mode flags, and never POSTs. `GITHUB_SHA` must be 40-hex and pass item 5's check *(AC28)*. Exit 0 (both counts zero), 1 (any stale or unverified), 2 (usage, or AC28).
+- **CLI.** `--straggler-report` requires `--gate`, is exclusive with `--open-prs` and the review-mode flags, and never POSTs. `GITHUB_SHA` must be 40-hex and pass item 5's check *(AC28)*. Exit 0 only for a complete, untruncated listing with both counts zero; 1 (any stale or unverified, `list_open_prs` returned `truncated=True` (a failed or truncated listing, item 3), or the breaker tripped); 2 (usage, or AC28). A truncated listing prints `::error::` and the summary says so. Same rule as `--open-prs` item 5(c). *(R-A H1)*
 - **No required check (AC13).** One blocking the conf PR is rejected as disproportionate: the window is one-time and the conf PR is CODEOWNER-gated. §7 step 0 is the rule; a red straggler step on main is its signal.
 
 Each choice, with its reason:
@@ -641,7 +642,7 @@ def default_branch_contains(repo: str, sha: str) -> bool             # AC28: com
 def process_open_prs(repo: str, gates: frozenset[str], *, dry_run: bool = False,
                      deadline: float | None = None) -> SweepResult    # prs, attempted, succeeded, unprocessed, tripped, truncated
 def process_pull_request(repo, pr, head_sha, *, dry_run=False, gates: frozenset[str] = GATE_NAMES)
-def straggler_report(repo: str, gate: str, current_sha: str) -> StragglerResult   # stale, unverified, tripped (REL-N4)
+def straggler_report(repo: str, gate: str, current_sha: str) -> StragglerResult   # stale, unverified, tripped (REL-N4), truncated (R-A H1)
 ```
 
 1. **`process_pull_request`** gains `gates`, filtering `list_gate_check_runs` (`name in gates`) and `fallback_gate_runs_for_pr` (`path in {GATE_WORKFLOWS[g] for g in gates}`). The default is today's behaviour.
@@ -660,7 +661,7 @@ def straggler_report(repo: str, gate: str, current_sha: str) -> StragglerResult 
 ### 6.2 S3c telemetry
 
 - **Output.** Step summary (with stale/unverified counts); `::warning::` per failed rerun (existing) and per straggler; `::error::` on truncation, a failed listing, the deadline or the breaker.
-- **Status.** Sweep red on any partial result (AC12(c)); straggler step red on any stale or unverified PR (AC13, REL-N4); either exits 2 on a failed AC28 check. A red job on main is the signal (REL-N5). After an outage, `workflow_dispatch` (§7).
+- **Status.** Sweep red on any partial result (AC12(c)); straggler step red on any stale or unverified PR, a truncated or failed listing, or a breaker trip (AC13, REL-N4, R-A H1); either exits 2 on a failed AC28 check. A red job on main is the signal (REL-N5). After an outage, `workflow_dispatch` (§7).
 - **Audit.** None (CI cannot write the audit log).
 
 ### 6.3 S3c test catalogue (`_gh_api_full` monkeypatched; `_sleep` and the monotonic clock patched)
@@ -695,6 +696,7 @@ def straggler_report(repo: str, gate: str, current_sha: str) -> StragglerResult 
 | C26 | *(SEC-Sb)* `base_unverifiable`, one unverified warning each, no blob read at the PR head, exit 1: `pull_requests` empty; no entry for the number; two entries; `base.sha` not 40-hex; `base.sha` equal to the PR's `head.sha`. |
 | C27 | *(REL-N4)* Straggler step: three consecutive non-rate-limit 403s trip the breaker: `::error::`, the remaining PRs counted unverified in the summary, exit 1. A 429 with `Retry-After: 600` sleeps 60. |
 | C28 | *(AC28)* `--straggler-report` with a `diverged` `GITHUB_SHA` exits 2 before any PR or blob read. `behind` also exits 2 in both modes. |
+| C29 | *(R-A H1)* `--straggler-report`, every blob read equal: two full pages (`truncated=True`) exit 1 with `::error::`; a non-200 on page 1 (empty list, `truncated=True`) exits 1, not 0. |
 
 **S3c checklist.** Every item must hold before the S3c PR opens.
 - D12 is implemented, including:
@@ -703,7 +705,7 @@ def straggler_report(repo: str, gate: str, current_sha: str) -> StragglerResult 
   - the ancestry check *(AC28, replacing AC19)*;
   - the straggler base source and breaker *(SEC-Sb, REL-N4)*;
   - the exact base semantics *(AC26)*.
-- Tests C1-C28 pass. C25's fixture is a captured real run object (SEC-Sb).
+- Tests C1-C29 pass. C25's fixture is a captured real run object (SEC-Sb).
 - The PR body restates §7 step 0 for the operator *(AC1)*.
 
 ## 7. Migration and rollover (ADR S3-4), as built
