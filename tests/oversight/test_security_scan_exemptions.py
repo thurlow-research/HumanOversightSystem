@@ -17,10 +17,10 @@ The gate tests drive the real shell path through the `HOS_PIP_AUDIT_BIN` stub
 seam and skip when the oversight venv is absent.
 
 Two tests are deliberately environment- or date-sensitive: M5 (this repo is the
-HOS source repo) and X5 (a dated cliff — from 2027-01-01 the three mcp #2194
-records are expired, and from 2027-02-01 the rest, and the required `tests` check
-turns red until a human renews or removes them; that is the forcing function,
-#1776 H3).
+HOS source repo) and X5 (a dated cliff — from 2027-04-01 all 11 shipped
+records are expired (renewed from 2026-12-31 / 2027-01-31 by #2704), and the
+required `tests` check turns red until a human renews or removes them; that is
+the forcing function, #1776 H3).
 
 The gate half of this module moved from `security_scan.sh` to `dependency_audit.sh`
 in #1605 (AD-22); the logic module and the roster are untouched.
@@ -56,8 +56,8 @@ sl = load_module_from_path("security_scan_logic_1776", _LOGIC_PATH)
 _ACTIVE = sl.RosterMode(True, "HOS source repository: test")
 _INACTIVE = sl.RosterMode(False, "installed tree: .hos-release present")
 _TODAY = datetime.date(2026, 10, 6)
-_EXPIRES = datetime.date(2027, 1, 31)
-_EXPIRES_MCP_2194 = datetime.date(2026, 12, 31)
+_EXPIRES = datetime.date(2027, 3, 31)
+_EXPIRES_MCP_2194 = datetime.date(2027, 3, 31)
 
 _needs_gate = pytest.mark.skipif(
     shutil.which("bash") is None or not (_VENV_BIN / "python3").exists(),
@@ -199,7 +199,7 @@ def test_s2c_mcp_59951_is_suppressed_at_1_29_0_and_kept_once_fixed():
     out, _, status = _run(_audit(_dep("mcp", "1.29.0", _MCP_59951)))
     assert status == 0, out
     assert "mcp 1.29.0 [CVE-2026-59951]" in out
-    assert "exempt until 2027-01-31 (#2120)" in out
+    assert "exempt until 2027-03-31 (#2120)" in out
     out, _, status = _run(_audit(_dep("mcp", "1.30.0", _MCP_59951)))
     assert status == 1
     assert "PREMISE BROKEN" in out
@@ -210,7 +210,7 @@ def test_s2f_mcp_2194_is_suppressed_at_1_29_0_and_kept_once_fixed(vuln):
     out, _, status = _run(_audit(_dep("mcp", "1.29.0", vuln)))
     assert status == 0
     line = next(ln for ln in out.splitlines() if f"mcp 1.29.0 [{vuln['id']}]" in ln)
-    assert "exempt until 2026-12-31 (#2120)" in line
+    assert "exempt until 2027-03-31 (#2120)" in line
     out, _, status = _run(_audit(_dep("mcp", "1.30.0", vuln)))
     assert status == 1
     assert f"mcp 1.30.0 [{vuln['id']}]" in out
@@ -220,7 +220,7 @@ def test_s2h_mcp_115563_is_suppressed_at_1_29_0_and_kept_once_fixed():
     out, _, status = _run(_audit(_dep("mcp", "1.29.0", _MCP_115563)))
     assert status == 0, out
     line = next(ln for ln in out.splitlines() if "mcp 1.29.0 [CVE-2026-115563]" in ln)
-    assert "exempt until 2026-12-31 (#2120)" in line
+    assert "exempt until 2027-03-31 (#2120)" in line
     out, _, status = _run(_audit(_dep("mcp", "1.30.0", _MCP_115563)))
     assert status == 1
     assert "mcp 1.30.0 [CVE-2026-115563]" in out
@@ -230,7 +230,7 @@ def test_s2i_wcmatch_132276_is_suppressed_at_8_5_2_and_kept_once_fixed():
     out, _, status = _run(_audit(_dep("wcmatch", "8.5.2", _WCMATCH_132276)))
     assert status == 0, out
     line = next(ln for ln in out.splitlines() if "wcmatch 8.5.2 [CVE-2026-132276]" in ln)
-    assert "exempt until 2026-12-31 (#2120)" in line
+    assert "exempt until 2027-03-31 (#2120)" in line
     out, _, status = _run(_audit(_dep("wcmatch", "11.2", _WCMATCH_132276)))
     assert status == 1
     assert "wcmatch 11.2 [CVE-2026-132276]" in out
@@ -240,7 +240,7 @@ def test_s2e_otel_114603_is_suppressed_at_1_37_0_and_kept_once_fixed():
     out, _, status = _run(_audit(_dep("opentelemetry-api", "1.37.0", _OTEL_114603)))
     assert status == 0, out
     assert "opentelemetry-api 1.37.0 [CVE-2026-114603]" in out
-    assert "exempt until 2027-01-31 (#2179)" in out
+    assert "exempt until 2027-03-31 (#2179)" in out
     out, _, status = _run(_audit(_dep("opentelemetry-api", "1.45.1", _OTEL_114603)))
     assert status == 1
     assert "PREMISE BROKEN" in out
@@ -250,7 +250,7 @@ def test_s2g_otel_126360_is_suppressed_at_1_37_0_and_kept_once_fixed():
     out, _, status = _run(_audit(_dep("opentelemetry-api", "1.37.0", _OTEL_126360)))
     assert status == 0, out
     assert "opentelemetry-api 1.37.0 [CVE-2026-126360]" in out
-    assert "exempt until 2027-01-31 (#2179)" in out
+    assert "exempt until 2027-03-31 (#2179)" in out
     out, _, status = _run(_audit(_dep("opentelemetry-api", "1.45.2", _OTEL_126360)))
     assert status == 1
     assert "PREMISE BROKEN" in out
@@ -341,7 +341,7 @@ def test_x2_kept_the_day_after_expiry():
     out, _, status = _run(_BLACK_ONLY, today=_EXPIRES + datetime.timedelta(days=1))
     assert status == 1
     assert "EXEMPTION EXPIRED" in out
-    assert "2027-01-31" in out
+    assert "2027-03-31" in out
     assert "#1961" in out
 
 
@@ -590,7 +590,7 @@ def test_p5_suppression_line_carries_id_reason_expiry_and_issue():
         ln for ln in out.splitlines() if ln.startswith("    black 24.10.0 [PYSEC-2026-2120]")
     )
     assert "fix: 26.3.0" in line
-    assert "exempt until 2027-01-31 (#1961)" in line
+    assert "exempt until 2027-03-31 (#1961)" in line
     assert "GitHub Action" in line
 
 
@@ -598,9 +598,9 @@ def test_p6_passing_run_prints_mode_roster_and_suppressions():
     out, _, status = _run(_audit(_dep("black", "24.10.0", _BLACK_2120)))
     assert status == 0
     assert "Exemption roster: ACTIVE" in out
-    assert "black [PYSEC-2026-2120] fixed_in 26.3.0 — expires 2027-01-31 — APPLIED — #1961" in out
+    assert "black [PYSEC-2026-2120] fixed_in 26.3.0 — expires 2027-03-31 — APPLIED — #1961" in out
     assert (
-        "black [PYSEC-2026-2121] fixed_in 26.3.1 — expires 2027-01-31 — "
+        "black [PYSEC-2026-2121] fixed_in 26.3.1 — expires 2027-03-31 — "
         "NOT NEEDED (not reported in this environment) — #1961"
     ) in out
     assert "NOT NEEDED (not reported in this environment)" in out
@@ -2665,8 +2665,8 @@ def test_u_render_active_lists_every_roster_record_with_status():
     assert rc == 0
     assert lines == [
         "  Exemption roster: ACTIVE (HOS source repository: test) — 2 record(s), #1776",
-        "    black [X-1] fixed_in 2.0 — expires 2027-01-31 — APPLIED — #7",
-        "    black [X-2] fixed_in none published — expires 2027-01-31 — NOT NEEDED — #8",
+        "    black [X-1] fixed_in 2.0 — expires 2027-03-31 — APPLIED — #7",
+        "    black [X-2] fixed_in none published — expires 2027-03-31 — NOT NEEDED — #8",
         "OK: no dependency advisories outside the exemption roster (0 suppressed; "
         "0 distinct advisory(ies) from 0 raw record(s); 3 dependencies read)",
     ]
@@ -2736,8 +2736,8 @@ def test_u_render_ok_line_counts_suppressed_and_lists_each_with_reason():
     assert rc == 0
     assert lines[1:] == [
         "  2 advisory(ies) suppressed by a time-boxed exemption:",
-        "    black 1.0 [X-1] fix: 2.0, 2.1 — exempt until 2027-01-31 (#7): why one " + "r" * 40,
-        "    black 1.0 [X-3] fix: none — exempt until 2027-01-31 (#9): " + "r" * 50,
+        "    black 1.0 [X-1] fix: 2.0, 2.1 — exempt until 2027-03-31 (#7): why one " + "r" * 40,
+        "    black 1.0 [X-3] fix: none — exempt until 2027-03-31 (#9): " + "r" * 50,
         "OK: no dependency advisories outside the exemption roster (2 suppressed; "
         "2 distinct advisory(ies) from 2 raw record(s); 2 dependencies read)",
     ]
@@ -2822,7 +2822,7 @@ def test_u_run_filter_active_mode_applies_the_roster_and_uses_today():
         "OK: no dependency advisories outside the exemption roster (1 suppressed; "
         "1 distinct advisory(ies) from 1 raw record(s); 2 dependencies read)"
     )
-    out, err, rc = sl.run_filter(text, (_rule(),), _ACTIVE, datetime.date(2027, 2, 1))
+    out, err, rc = sl.run_filter(text, (_rule(),), _ACTIVE, datetime.date(2027, 4, 1))
     assert (err, rc) == ([], 1)
     assert any(ln.startswith("GATE FAIL: 1 dependency") for ln in out)
 

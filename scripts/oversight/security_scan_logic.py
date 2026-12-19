@@ -18,33 +18,44 @@ THE RULINGS
     PYSEC-2026-4146 affects 2.11.0-2.13.0 only (OSV last_affected 2.13.0), so no
     PyJWT exemption is shipped (architect ruling, design doc section 15 B1).
   * 2026-10-20 (#1776, Option M): mcp 1.29.0 CVE-2026-59951 is exempted on the
-    same 2027-01-31 timebox as black. mcp is reachable only as a dependency of
+    same timebox as black (originally 2027-01-31; renewed to 2027-03-31 by #2704).
+    mcp is reachable only as a dependency of
     semgrep, which hard-pins mcp==1.29.0 (so no fixed combination is
     installable); the upgrade is tracked in #2120.
   * 2026-10-23 (#2147): black CVE-2026-114134 (GitHub Action required-version,
-    same class as PYSEC-2026-2120) is exempted on the same 2027-01-31 timebox;
+    same class as PYSEC-2026-2120) is exempted on the same timebox (originally
+    2027-01-31; renewed to 2027-03-31 by #2704);
     certifi is cleared by a requirements floor, not an exemption.
   * 2026-10-25 (#2147): opentelemetry-api CVE-2026-114603 (O(N^2) tracestate
-    parsing) is exempted on the same 2027-01-31 timebox. opentelemetry-api is
+    parsing) is exempted on the same timebox (originally 2027-01-31; renewed to
+    2027-03-31 by #2704). opentelemetry-api is
     reachable only as a dependency of semgrep, which pins
     opentelemetry-api~=1.37.0 (so no fixed combination is installable); the
     upgrade is tracked in #2179.
   * 2026-10-28 (#2194): mcp CVE-2026-116684/116685/116686 (server bearer-auth
     audience, client cross-origin redirects, client outputSchema $ref fetch) are
-    exempted on a SHORTER box, 2026-12-31 (not 2027-01-31), tracked in #2120, on
+    exempted on a SHORTER box, originally 2026-12-31 (not 2027-01-31; renewed to
+    2027-03-31 by #2704), tracked in #2120, on
     the premise that HOS never imports mcp or runs an MCP client or server. Each
     record goes inert as soon as mcp>=1.30.0 is installed (semgrep unpinning).
   * 2026-11-15 (#2352): opentelemetry-api CVE-2026-126360 (regex DoS in
-    TraceContextTextMapPropagator.extract) is exempted on the 2027-01-31 timebox,
+    TraceContextTextMapPropagator.extract) is exempted on the timebox (originally
+    2027-01-31; renewed to 2027-03-31 by #2704),
     same premise and same semgrep pin as CVE-2026-114603; upgrade tracked in #2179.
   * 2026-11-20 (#2409): mcp CVE-2026-115563 (OAuth client does not validate the
     authorization-server issuer or bind stored credentials to it) is exempted on
-    the same shorter 2026-12-31 box as the #2194 mcp records, tracked in #2120, on
+    the same shorter box as the #2194 mcp records (originally 2026-12-31; renewed
+    to 2027-03-31 by #2704), tracked in #2120, on
     the premise that HOS never runs an MCP client or any MCP OAuth client provider.
   * 2026-11-21 (#2425): wcmatch CVE-2026-132276 (multi-star glob pattern ReDoS) is
-    exempted on the 2026-12-31 box, tracked in #2120, on the premise that wcmatch is
+    exempted on the box originally 2026-12-31 (renewed to 2027-03-31 by #2704),
+    tracked in #2120, on the premise that wcmatch is
     only semgrep's path include/exclude matcher and HOS's rulesets carry no
     multi-star path pattern; semgrep pins wcmatch~=8.3.
+  * 2026-12-19 (#2704): ScottThurlow on #2120, 2026-12-19T01:40Z, "1: extend to
+    03-31" (https://github.com/thurlow-research/HumanOversightSystem/issues/2120#issuecomment-7858599679)
+    renews all 11 records to 2027-03-31. For this renewal only it supersedes the
+    2026-11-20 direction to stop extending exemptions.
 
 WHY ADVISORY-LEVEL, NOT A pip-audit SKIP
 ----------------------------------------
@@ -207,7 +218,7 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
         package="black",
         advisory_id="PYSEC-2026-2120",
         fixed_in="26.3.0",
-        expires=datetime.date(2027, 1, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=1961,
         # What: Black's GitHub Action with `use_pyproject: true` reads the Black
         # version from pyproject.toml, so a malicious PR could point it at a
@@ -222,13 +233,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "(#103); the upgrade plus the 117-file reformat is #1961. "
             "The no-Action premise is enforced by tests PR3 (and PR1/PR2). "
             "Human ruling #1776, 2026-10-03."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="black",
         advisory_id="PYSEC-2026-2121",
         fixed_in="26.3.1",
-        expires=datetime.date(2027, 1, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=1961,
         # What: the cache-file name is built from formatting options and embeds
         # the --python-cell-magics value unsanitised (arbitrary-path cache write).
@@ -242,13 +255,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "target-version. The fix (26.3.1) is blocked by the #103 pin; tracked in "
             "#1961. The never-set premise is enforced by tests PR1 and PR2. "
             "Human ruling #1776, 2026-10-03."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="black",
         advisory_id="CVE-2026-114134",
         fixed_in="26.10.1",
-        expires=datetime.date(2027, 1, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=1961,
         # What: Black's GitHub Action with `use_pyproject: true` reads
         # `tool.black.required-version` from pyproject.toml without validating it,
@@ -264,13 +279,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "deliberate black>=24.0,<25.0 pin (#103); the upgrade is tracked in "
             "#1961. The no-Action premise is enforced by test PR3. "
             "Authorized in #2147, 2026-10-23."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="mcp",
         advisory_id="CVE-2026-59951",
         fixed_in="1.30.0",
-        expires=datetime.date(2027, 1, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=2120,
         # What: a Streamable HTTP MCP *server* in stateful mode (FastMCP 1.x default,
         # StreamableHTTPSessionManager) never reclaims session state, so any client
@@ -289,13 +306,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "so no fixed combination is installable; upgrade mcp once semgrep unpins "
             "it, tracked in #2120. The no-server premise is enforced by tests PR4 "
             "and PR5. Human ruling #1776, 2026-10-20."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="mcp",
         advisory_id="CVE-2026-116684",
         fixed_in="1.30.0",
-        expires=datetime.date(2026, 12, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=2120,
         # What: an MCP *server* using bearer auth (AuthSettings(token_verifier=...))
         # cannot check the token audience; the fix is an opt-in
@@ -312,13 +331,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "fixed combination is installable; upgrade mcp once semgrep unpins it, "
             "tracked in #2120. The no-server premise is enforced by tests PR4 and PR5. "
             "Human ruling #2194, 2026-10-28."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="mcp",
         advisory_id="CVE-2026-116685",
         fixed_in="1.30.0",
-        expires=datetime.date(2026, 12, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=2120,
         # What: the MCP *client* Streamable HTTP/SSE transports and OAuth client
         # providers follow cross-origin redirects, re-sending custom headers (and
@@ -334,13 +355,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "installable; upgrade mcp once semgrep unpins it, tracked in #2120. The "
             "no-client premise is enforced by tests PR5 and PR5b. "
             "Human ruling #2194, 2026-10-28."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="mcp",
         advisory_id="CVE-2026-116686",
         fixed_in="1.30.0",
-        expires=datetime.date(2026, 12, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=2120,
         # What: MCP *client* call_tool validates results against a server-declared
         # outputSchema with jsonschema's default resolver, which fetches remote and
@@ -356,13 +379,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "so no fixed combination is installable; upgrade mcp once semgrep unpins "
             "it, tracked in #2120. The no-client premise is enforced by tests PR5 "
             "and PR5b. Human ruling #2194, 2026-10-28."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="mcp",
         advisory_id="CVE-2026-115563",
         fixed_in="1.30.0",
-        expires=datetime.date(2026, 12, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=2120,
         # What: the MCP SDK's OAuth *client* support (mcp.client.auth) does not
         # validate the authorization-server issuer nor bind stored client credentials
@@ -381,13 +406,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "pins mcp==1.29.0, so no fixed combination is installable; upgrade mcp "
             "once semgrep unpins it, tracked in #2120. The no-client premise is "
             "enforced by tests PR5 and PR5b. Human ruling #2409, 2026-11-20."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="opentelemetry-api",
         advisory_id="CVE-2026-114603",
         fixed_in="1.45.1",
-        expires=datetime.date(2027, 1, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=2179,
         # What: TraceState.from_header does O(N^2) regex work, so a server that
         # parses an attacker-controlled inbound W3C `tracestate` header (for
@@ -409,13 +436,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "opentelemetry-api once semgrep unpins it, tracked in #2179. The "
             "no-import and no-extract premises are enforced by tests PR6, PR6b and "
             "PR7. Human ruling #2147, 2026-10-25."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="opentelemetry-api",
         advisory_id="CVE-2026-126360",
         fixed_in="1.45.2",
-        expires=datetime.date(2027, 1, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=2179,
         # What: TraceContextTextMapPropagator.extract() is open to regex DoS (a
         # crafted `traceparent` with a long whitespace run and an embedded newline
@@ -434,13 +463,15 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "is installable; upgrade opentelemetry-api once semgrep unpins it, "
             "tracked in #2179. The no-import and no-extract premises are enforced by "
             "tests PR6, PR6b, PR7 and PR8. Human ruling #2352, 2026-11-15."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
     Exemption(
         package="wcmatch",
         advisory_id="CVE-2026-132276",
         fixed_in="11.2",
-        expires=datetime.date(2026, 12, 31),
+        expires=datetime.date(2027, 3, 31),
         tracking_issue=2120,
         # What: with default flags, a wcmatch.fnmatch/glob pattern with several `*`
         # wildcards (e.g. `*_*_*_*_*.csv`) takes O(n^k) time to reject a crafted
@@ -463,6 +494,8 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "fixed combination is installable; upgrade wcmatch once semgrep unpins "
             "it, tracked in #2120. The premise is enforced by tests PR9, PR9b and "
             "PR9c. Human ruling #2425, 2026-11-21."
+            " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
+            "#2120 (2026-12-19, option 1)."
         ),
     ),
 )
