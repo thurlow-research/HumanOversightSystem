@@ -360,6 +360,352 @@ This amends AD-2 (record schema, reuse and record writes), AD-7 (the phase's tie
 - **Deploy cost.** After deploy, every stored codex-bound `final` record misses once. Each open HIGH/CRITICAL PR that the overseer phase re-evaluates gets one fresh agy+codex review on its next overseer cycle. A PR whose overseer approval is already posted keeps that approval until S3.
 - **Startup-gap recovery.** Should this have been settled in the initial review? Partly. The pin itself (#2616) post-dates this ADR, so binding to it could not have been specified at the time. The gap is a consequence of #2616 landing without a cache-binding clause, not an initial-review omission. Affected sign-offs: S1a, S1b and S1c built the record and G1c without the binding. Their sign-offs stand for what they reviewed. This amendment adds a check and changes no behaviour they approved, and S2's own HIGH review chain covers the new code. No S1a-S1c sign-off is invalidated. *(Iteration 3.)* The first version of this amendment ("treated as absent" without separating the floor from the verdict) was an S2 design gap, caught by S2's full-range second review. The S2 inner-loop sign-offs on `e86e3dd03` are orphaned for `approval_gate`, `load_record`, `_write_record` and the phase lift sites, and must re-review the TD-2631-S2 D7 delta. Their sign-offs on the `vendor_invoke.sh`, `run_second_review.sh` and resolver changes stand. *(Iteration 4.)* The floor-preserving-writes rule should have been stated with the floor rule in D7. Its absence orphans the S2 inner-loop sign-offs on `9b21afe44` for `_count_pending_locked`, `_count_pending` and `_run` (TD-2631-S2 D8.6). The TD-2357-S1b sign-offs stand for the `main` behaviour they reviewed.
 
+## Amendment (#2631 S3, architect 2026-12-18): posted overseer approvals are bound to the Codex pin
+
+**Status:** PROPOSED. This direction binds `technical-design` now. It binds `coder` only after the product/policy point in S3-8 is cleared at this design PR's CODEOWNER gate. This amendment closes #2631 item 33 (Codex HIGH, CWE-863), which ruling A (ScottThurlow, 2026-12-14) assigned to slice S3. It also takes items 34-39 (S3-6). It amends AD-4 (a second code-written line), AD-8 (it supersedes S2's "AD-8 (narrowed)"), AD-9 ("What it secures") and the S2 amendment's residuals (i) and (ii). It tightens only. The design is TD-2631-S3 (to be written).
+
+**Verified premises (`067392179`).**
+- `require_overseer_approval.overseer_has_approved` (`:135`) accepts any APPROVED review by the overseer login. It checks no head, record or pin, and relies on `dismiss_stale_reviews`, which fires only on a push.
+- `approval_merge` R7 (`:429-440`) accepts the latest overseer verdict on the head if it is APPROVED or carries an interim `action=APPROVE` marker. It also checks no pin.
+- The required check runs in `.github/workflows/require-overseer-approval.yml` under `pull_request_target`, with a checkout at the event's `base.sha`. A rerun (`rerun_gate_checks.py`) replays the **original** event and therefore its original `base.sha`. That checkout cannot see a pin rolled after the event.
+- The pin defaults live in `scripts/oversight/lib/vendor_invoke.sh:204-205`. That file is **not** in `protected_surfaces.txt`, so today a pin change needs no human approval.
+- Interim sign-offs are COMMENTED reviews, and GitHub cannot dismiss those.
+
+### S3-1. Mechanism: stamp and verify, not dismissal
+
+Every overseer verdict that can authorize a merge carries a **pin stamp**. That means an `approve` event, and a `comment` event with Expected action APPROVE. Each reader that treats such a verdict as authority checks the stamp against the trusted current pin (S3-2).
+- **Why not dismissal.** It cannot reach interim sign-offs. It depends on the overseer running a sweep after every rollover, and a missed sweep fails open. It is also an irreversible write.
+- **Why not both.** Stamp-and-verify is self-sufficient once S3-5 re-evaluates stale check runs.
+
+**Stamp grammar (costly to reverse).** One hidden line, `<!-- hos:overseer-pin v=1 head=<40-hex> codex=<model>/<effort> -->`, or `codex=none` when the authorizing record has no codex-bound result (AD-B of S2: `not-required`, agy-only).
+- `/` is outside both pin charsets.
+- Exactly one stamp line per body is valid. Zero or several fail closed.
+- The **grammar, renderer and parser live in `scripts/framework/require_overseer_approval.py`** (protected). This follows the `render_interim_marker` precedent: the predicate that authorizes a merge is owned by a protected file. The stamp is not a new field in the AD-4 check marker. That marker's grammar lives in unprotected `merge_authority.py`, and #2358 counts it. Its grammar and version stay unchanged.
+
+**Writer.** `pr_review_cli.py submit-verdict` is the only writer.
+- It places the stamp before the AD-4 check marker, which stays the final line.
+- It takes the value from the record G1c (or S1d's record test for interim APPROVE) accepted: `codex_model/codex_effort` when `"codex" in vendors_run`, else `none`. It never takes the value from the environment.
+- If the stamp cannot be built, it posts nothing. A new deterministic refusal says so, and it never posts an unstamped authorizing verdict.
+- D-4's forgery refusal extends to the stamp prefix after NFKC normalization and case-folding, the same rule as AR27.
+
+### S3-2. Trusted current pin: one protected file, read at the default-branch tip
+
+**Source.** The authority pin moves into one data file: `scripts/framework/codex-pin.conf` (protected via `scripts/framework/**`). It holds two `KEY=value` lines and is parsed strictly, never sourced. It starts with **the current defaults byte-for-byte**, so S3a's deploy is not a rollover. `vendor_invoke.sh`'s defaults are read from this file, and the hard-coded `_VENDOR_INVOKE_DEFAULT_CODEX_*` values are removed. Validation, including the credential-shape check, stays bash-only, as S2 D1 decided.
+
+**Per context:**
+- **CI (the required check).** It reads the file at the **live tip of the repository's default branch** through the contents API, as data, with `contents: read`, which the workflow already has. It never uses the event checkout, which goes stale on reruns. It never uses the PR head. A read or parse failure exits 2 (fail closed) for a `codex=` stamp that names a model. The default branch is the right source because it is the overseer's trusted checkout (AD-1). For a PR targeting `release/v*`, the pin is still main's.
+- **Overseer (runner, G1c, writer, R7).** The trusted main checkout's copy of the same file, resolved through the bash resolver with a scrubbed environment (S3-6).
+- **Consequence of lag.** When the overseer's checkout lags main's tip, its stamps name the old pin. CI then stays red until the next synced cycle re-reviews and re-stamps. That is a stall, never an authorization.
+
+**Never a source.** Any caller-controlled environment, including `HOS_CODEX_*`, in any authority context. A design that reads one re-creates item 34.
+
+### S3-3. Readers (exhaustive at `067392179`)
+
+| Reader | Change |
+|---|---|
+| `require_overseer_approval.py` overseer path | An overseer (Bot) APPROVED review counts only if its `commit_id` is the current head (`resolve_head` moves before the test), it carries one valid stamp naming that head, and its `codex=` is `none` or equals the S3-2 pin. Today's "any APPROVED" set semantics are otherwise kept. |
+| `require_overseer_approval.py` interim path | For `action=APPROVE`, the same stamp test applies. Other actions are unchanged: the human approval there is a human decision (AD-9 "Not covered"). |
+| `approval_merge.py` R7 | The same stamp test, through the shared roa predicate, on the latest verdict. The local pin enters the snapshot, and a missing pin gives `_und(7, ...)`. |
+| `pr_review_cli.py` G3 (`already_approved_on_head`) and G6 (`interim_signoff_on_head`) | A skip happens only when the existing verdict passes the stamp test against the current pin. Otherwise the verdict is posted again, so an unstamped or stale approval can always be superseded. |
+| `require_tier_ceiling.py` `overseer_has_approved` | **Unchanged, deliberately.** It decides whether the ceiling check applies. Narrowing it would make the ceiling check pass trivially, which weakens it. The stamp test belongs to the approval gate only. |
+| `rerun_gate_checks.py` review-event dispatch | Unchanged. It already reruns on overseer reviews. |
+
+Other `"APPROVED"` reads in `merge_authority*.py` concern human approvals, and the `signoff_gate`, `pr_readiness` and `release_artifact` reads concern register statuses. None is in scope.
+
+### S3-4. Migration (fail closed)
+
+At S3b's deploy, every posted overseer approval and every interim APPROVE sign-off is unstamped, so it stops counting.
+- **Cost for each open PR that relies on one:** one overseer cycle in which G3/G6 re-post a stamped verdict. No vendor run is needed while the PR's record is pin-current, and S3a keeps the pin unchanged. No human re-approval is needed, because human approvals bind to the head, not the pin.
+- **Until that cycle:** the PR's check goes red once re-evaluated (S3-5), and R7 refuses with `NOT_ELIGIBLE` and continues to the normal chain.
+- **Each later rollover:** each open PR whose merge relies on a codex-bound approval costs one fresh agy+codex review (S2's cost) plus one re-post.
+
+### S3-5. Re-evaluation on rollover
+
+A check run evaluated before a rollover stays green until something reruns it. A human merging in the UI would rely on that stale green. A new workflow (protected `.github/workflows/**`) closes this. It triggers on push to the default branch that touches `scripts/framework/codex-pin.conf` or `require_overseer_approval.py`. It reruns `require-overseer-approval` for every open PR into a protected base, through `rerun_gate_checks.py`. The rerun replays the old event, but the S3-2 pin comes from the live tip, so the result is current. The overseer AUTO_MERGE path is already covered: G1c runs before G3 on every attempt.
+
+### S3-6. Items 34-39: all in S3a
+
+- **Item 34 is in S3.** A coherent S3 cannot exist without it: if G1c and R7 compare against an environment pin while CI compares against the file, any override stalls every codex-bound PR forever. Under `--authority`, `run_second_review.sh` **unsets** `HOS_CODEX_MODEL`/`HOS_CODEX_EFFORT` after sourcing `config.sh`, failing closed on readonly or other attributes as S2 D2a step 2 does. This supersedes S2's "AD-8 (narrowed)" restore-caller-environment rule. Worker (non-authority) mode still honours the environment.
+- **Item 37.** `resolve_codex_pin` runs bash with an explicit minimal environment and `--noprofile --norc`, with no `BASH_ENV` and no `HOS_CODEX_*`.
+- **Items 36 and 38.** Pipes are closed on every path, and `killpg` suppresses `PermissionError` (fail closed).
+- **Item 35.** G1c resolves the pin under `head_lock`.
+- **Item 39.** The pin is resolved and checked before vendors launch when the set includes codex.
+
+All of these are in the files S3a already touches.
+
+### S3-7. Slices, protected surfaces, tier
+
+All three slices are expected at **HIGH** (authorization predicate, CWE-863). All touch protected surfaces, so each needs CODEOWNER approval and none auto-merges.
+
+| Slice | Content | Files (estimate) | Protected |
+|---|---|---|---|
+| **S3a** | S3-2 source plus S3-6 | `codex-pin.conf` (new), `vendor_invoke.sh`, `run_second_review.sh`, `overseer_second_review.py`, `framework_consumer_files.txt`, 3-4 tests, prompt artifact: about 10 | `scripts/framework/**` |
+| **S3b** | S3-1 and S3-3 | `require_overseer_approval.py`, `pr_review_cli.py`, `approval_merge.py`, `overseer.md` (G3/G6 re-post prose, if needed), 3-4 tests including a bash/Python parity test for the conf parser, prompt artifact: about 10 | `scripts/framework/**`, `.claude/agents/**` |
+| **S3c** | S3-5 | the new workflow, `rerun_gate_checks.py`, 2 tests, prompt artifact: about 5 | `.github/workflows/**`, `scripts/framework/**` |
+
+- **Order.** S3a, then S3b (a stamp is only as trustworthy as its pin source), then S3c. S3b and S3c may merge into one PR if the result is 15 files or fewer.
+- **Until S3c lands,** stale greens on open PRs persist, which is today's behaviour.
+- **Design documents.** One TD-2631-S3 covers all three slices at no more than about 60 KB, so a design PR with this amendment stays well under 150 KB and agy reviews it unchunked. The 115 KB S2 TD is not the model.
+
+### S3-8. Product/policy boundary (cleared at this PR's CODEOWNER gate)
+
+Two consequences are called out for the human:
+1. **Rolling the authority Codex pin becomes a CODEOWNER-approved PR** to `scripts/framework/codex-pin.conf`. `HOS_CODEX_*` no longer steers authority runs. Today an unprotected file or an environment variable can change it. This is a new operational obligation.
+2. **The S3-4 migration and rollover holds.** Open PRs briefly go red, and each rollover costs one re-review and one re-post.
+
+Both tighten. If either is rejected, S3 has no coherent fail-closed design, and item 33 stays an accepted residual.
+
+### S3-9. Startup-gap recovery
+
+Should this have been settled in the initial review? No. The pin (#2616) post-dates AD-9, and S2 deferred item 33 on record under ruling A. Affected sign-offs:
+- S1a-S1c, TD-2174 (interim sign-off) and S2 sign-offs stand for the behaviour they reviewed.
+- S2's sign-offs on the D2a restore in `run_second_review.sh`, and on `resolve_codex_pin`'s environment handling, are **superseded**, not invalidated. S3a replaces that code under its own HIGH review chain.
+- No merged code is left unaudited against this amendment.
+
+### S3 architect review iteration 1 (architect, 2026-12-18): TD-2631-S3 at `fae82d737`
+
+**Verdict: CONDITIONAL.** The TD may bind `coder` once C1-C8 are applied as written below and S3-8 is cleared. The architect re-checks the C-list in iteration 2. No other section needs to change.
+
+**What is sound, and why.**
+- **D6's needle count.** Counting needle lines, rather than counting well-formed stamps, is the correct reading of "zero or several fail closed". Counting only well-formed stamps would let a valid stamp pass beside a forged or garbled one.
+- **D7's order.** `codex=none` passes without an API read, and a pin-read failure exits 2 only when no stamp could pass without the pin. Both match S3-2.
+- **D7's contents read.** Omitting `ref` resolves to the live default-branch tip. Refusing `type: symlink` and checking `size` against the decoded length are both correct.
+- **D10's two R7 outcomes.** A pin that cannot be resolved gives `_und`. A stamp mismatch gives `_ne`. That split is right: an unresolved pin is an infrastructure fault, while a stale stamp is a fact about the PR.
+- **D12's event model.** Same-repo filtering is right, `cancel-in-progress: false` is right, and no workflow input reaches the script.
+
+**What can still go wrong.**
+- The PATH-shim forgery in C4.
+- The not-installed regression in C2.
+- Q1's stale-script window, which C1 bounds.
+
+**Rulings on Q1-Q6.**
+- **Q1: TD options (B) and (C), with (C) bound to the first rollover rather than to deploy.** The exposure in Q1(b) becomes real only when the pin changes while a PR whose last gate event predates S3b is still open. Before that, its old "any APPROVED" predicate and the new stamp test agree, because S3a keeps the pin value. The trigger on `require_overseer_approval.py` stays, because it is the event on which (B)'s warning step names the stragglers. See C1.
+- **Q2: (i) partly yes, (ii) yes.** Refusing when the record is `None` regresses step 4a's `reason=not-installed` LOW path (`overseer.md:417`, `:432`). That path posts an interim APPROVE with no record by design, and after S3b it would fall through to `needs-human` with Expected action OTHER, so R7 could never merge it. A hold record must never back an APPROVE (`overseer.md:431`), so refusing on a hold is a pure mechanization. `codex=none` is correct for a final record that is not codex-bound. Tier coverage stays S1d's question (#2428). See C2.
+- **Q3: HOS-owned, for S3.** A consumer's authority pin is HOS's pin, which equals today's *default*. The consumer loses the environment override for authority runs only. That is a product consequence that S3-8 did not state, so it is added below as **S3-8 item 3**. A consumer-owned override location is out of S3 scope. If the human rejects item 3, it goes to `pm-agent` as a separate requirement, and S3a still ships HOS-owned.
+- **Q4: a new workflow file. Accepted.** One event model per file outweighs one more named entry in the `actions: write` containment set. The containment test enumerates the set exactly, so the widening is visible and pinned.
+- **Q5: `stamp-status` is accepted. S3-3's reader table gains one row:** "`pr_review_cli.py stamp-status` (read-only) — the overseer's reuse path ends unless the latest authorizing verdict on the head passes the stamp test against the local pin (TD D11)." Without it, the reuse path would freeze a stale interim APPROVE forever.
+- **Q6: confirmed, and `vendor_invoke.sh` stays unprotected in S3.**
+  - G1c resolves under `head_lock`, which supersedes S2 AR3/D8.2 for G1c only. The phase keeps priming before the lock. The extra 30 s of lock hold is inside the phase's 60 s `lock_timeout`.
+  - Protecting `vendor_invoke.sh` alone would be inconsistent. `run_second_review.sh`, `overseer_second_review.py` (G1c itself) and `pr_review_cli.py` (the stamp writer) are equally unprotected, and so is the whole second-review chain. That is an ADR-1935 classification question across the chain, not a slice decision. See C8.
+
+**Rulings on the TD's tightenings and on R2.**
+- **G3 exact-equal stamp (D8 item 8): accepted.** It only adds posts, never skips. It also stops an existing `codex=none` approval from suppressing a codex-bound one after a tier raise.
+- **CI requires `user.type == "Bot"` (D7): accepted.** It matches `latest_overseer_verdict_on_head`, which the interim path already uses. The overseer is an App, so every legitimate review carries `type: Bot`.
+- **R2 (`codex=none` survives a same-head tier raise): a follow-up, not S3.** It predates S3, it does not depend on the pin, and closing it needs the overseer to retract approvals on a raise. That is a new write path. See C7.
+
+**S3-8 item 3 (added; cleared at the same CODEOWNER gate as items 1 and 2).** In a consumer project, the authority Codex pin is the HOS-shipped `codex-pin.conf`, and an HOS upgrade replaces it. A consumer can no longer keep a different authority pin through `HOS_CODEX_*`, although worker-mode runs still honour it.
+
+**Required corrections (exact text for TD-2631-S3).**
+
+- **C1 (§8 Q1, §6, §7, §9 R5).**
+  - Replace "This TD currently specifies (A)" with "Ruled (B)+(C), ADR S3 review iteration 1."
+  - Add to D12, as a second step of the new workflow job: "**Straggler report (report-only).** For each listed PR, compare the `head_sha` of its latest `require-overseer-approval` run (the base commit that run checked out) with `github.sha` through `GET /repos/{repo}/compare/{a}...{b}`. When the comparison lists `scripts/framework/require_overseer_approval.py`, emit `::warning::PR #<N>'s overseer gate runs a pre-<sha12> gate script; push or close and reopen it to evaluate it under the current gate`. A failed compare emits the same warning (fail toward reporting). The step never fails the job." Add tests C17-C19: changed script warns, unchanged script is silent, compare error warns.
+  - Add to §7's operator procedure, as step 0: "**Before merging the first `codex-pin.conf` change after S3b,** run the workflow by `workflow_dispatch`. Close and reopen every PR it names. Do not merge the conf change while any named PR remains open."
+  - Replace R5 with: "R5 (bounded by C1). A PR whose last gate event predates S3b keeps the old predicate until it gets a fresh event. It is harmless until the first rollover, and §7 step 0 removes it before then."
+- **C2 (D9, D8 items 1 and 3, B29).** Replace D9's "No record" bullet with:
+  > **Record and tier rules for an interim APPROVE stamp.**
+  > - If `_marker_record` returns a hold, refuse with `pin_stamp_unavailable` (a hold never backs an APPROVE).
+  > - If it returns `None`: when `--tier` is MEDIUM or above, refuse with `pin_stamp_unavailable`. When `--tier` is below MEDIUM, stamp `codex=none`. This keeps step 4a's `reason=not-installed` LOW path working.
+  > - A final record that is not codex-bound is stamped `codex=none`.
+  > - Tier coverage is S1d's job (#2428).
+
+  Change `_pin_stamp_for` (D8 item 1) to take `tier` and follow these rules. Its `record is None` branch raises only as stated above. Replace B29 with three cases: `None` at MEDIUM is refused with no POST; `None` at LOW is stamped `codex=none` and posted; a hold at LOW is refused.
+- **C3 (Human Review Required, Q3).** Replace the "Consumer projects (Q3)" bullet with: "**Consumer projects.** Ruled HOS-owned. This is ADR S3-8 item 3, cleared at this design PR's CODEOWNER gate with items 1 and 2."
+- **C4 (D3, §3.1, §5.1, B40-B41). Close the PATH-shim forgery.**
+  - D3's `PATH` passthrough leaves the `bash` that `Popen` executes chosen by the caller's `PATH`. A shimmed `bash` could print any well-formed pin, and G1c and R7 would accept it. Only CI's independent read would still catch it.
+  - Add D3 item 5: "**Cross-check.** `resolve_codex_pin` also reads `<tools_root>/scripts/framework/codex-pin.conf` itself (`os.open` with `O_NOFOLLOW`, at most 4096 bytes, strict ASCII) and parses it with `require_overseer_approval.parse_codex_pin_conf`. It returns a pin only when the bash reply equals that parse exactly. A mismatch, a read failure or a `None` parse returns `None` with token `malformed`. The bash call stays the validator (S2 D1), and Python never re-implements the credential check."
+  - Move `parse_codex_pin_conf` (D6) and the parity test (row 10, B40-B41) from S3b into S3a. S3a gains `scripts/framework/require_overseer_approval.py` (parser only) and `tests/framework/test_codex_pin_conf_parity.py`, for 12 files. S3b drops row 10.
+  - Add test A34: a fake `bash` on `PATH` that prints `evil-model high` gives `None`.
+- **C5 (D2 item 1).** Replace the `_VENDOR_INVOKE_CODEX_PIN_CONF` definition with: "set at source time as `"$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/framework/codex-pin.conf"`, the idiom `vendor_invoke.sh:188` already uses. A failed `cd` leaves the path empty, so the status is `missing`." Add test A35: sourcing through a relative path from another cwd resolves the conf.
+- **C6 (§5.1 D11, Q5).** Add: "Ruled accepted. ADR S3-3 gains the `stamp-status` row (S3 review iteration 1)."
+- **C7 (§9 R2).** Append: "Ruled a follow-up. Before the S3b PR opens, the worker files an issue, 'Overseer retracts its approval when a same-head tier raise outgrows the approval's stamp'. It links that issue in the S3b PR body."
+- **C8 (§8 Q6).** Append: "Ruled. The narrowing is confirmed for G1c only. `vendor_invoke.sh` is not added to `protected_surfaces.txt` in S3. The worker files a follow-up for an ADR-1935 classification of the second-review authority chain (`vendor_invoke.sh`, `run_second_review.sh`, `overseer_second_review.py`, `pr_review_cli.py`). That is a protected-surface policy change, so it is human-gated."
+
+**Affected sign-offs.** None. No code has been built against TD-2631-S3.
+
+### S3 architect verification (iteration 2, architect, 2026-12-19): TD-2631-S3 at `63b39df1a`
+
+**Verdict: APPROVED.** TD-2631-S3 binds `coder` once S3-8 items 1-3 are cleared at this design PR's CODEOWNER gate. No C-list remains.
+
+**Method.** `git diff 33df16364 63b39df1a` touches only the TD. Every hunk traces to one of C1-C8 or to its status and §11 bookkeeping. No D-section, test or file row changed beyond the C-list.
+
+| C | Verified |
+|---|---|
+| C1 | The D12 straggler text is verbatim. Tests C17-C19 are present. §7 step 0 and the R5 text are verbatim. Q1 reads "Ruled (B)+(C)". The `continue-on-error` step, the 300-file compare cap, and an unresolvable run all fail toward reporting, which is within C1. |
+| C2 | The D9 rules block is verbatim. `_pin_stamp_for` takes `tier` and `interim`. A hold always raises. `None` is stamped `codex=none` only for an interim APPROVE below MEDIUM, where "below MEDIUM" means SAFE or LOW, consistent with AD-9. B29 has three cases. |
+| C3 | The consumer bullet is verbatim. S3-8 is now stated as items 1-3. |
+| C4 | D3 item 5 is verbatim. Reading 4097 bytes to detect "more than 4096" is consistent with the cap. The parser and the parity test have moved to S3a, which is now 12 files. A34 covers the shim, the symlink and the 4097-byte conf. The `roa` import in `overseer_second_review.py` creates no cycle, because `require_overseer_approval.py` imports nothing from `scripts/automation`. |
+| C5 | The path idiom is verbatim (`/../..` from `scripts/oversight/lib` resolves to `scripts/framework/codex-pin.conf`). A35 is present. |
+| C6, C7, C8 | Each is verbatim. C7 and C8 are also on the S3b pre-PR checklist. |
+
+**Size.** The TD is 69,907 bytes. With this amendment, the design PR stays well under 150 KB, so agy reviews it unchunked (S3-7).
+
+**Loop.** Closed at iteration 2 of 5. *(Reopened at iteration 3. The round-1 design reviewers at `63b39df1a` returned CHANGES_REQUIRED.)*
+
+### S3 architect review iteration 3 (architect, 2026-12-19): design-review round 1 at `63b39df1a`
+
+**Verdict: CHANGES_REQUIRED.** TD-2631-S3 must apply AC9-AC27 below and return for iteration 4. The iteration-2 approval is withdrawn: it checked AC1-AC8 only, and the reviewers found correctness gaps it did not cover.
+
+**Namespace (code-review 4).** From now on, the architect's conditions are `AC<n>`. The earlier C1-C8 are renamed AC1-AC8, so the TD's `*(C n)*` tags become `*(AC n)*`. S3c test IDs keep `C<n>`.
+
+**Two earlier rulings revised.**
+- **S3-8 item 1 overclaimed (security M1).** The conf protects only the *declared* pin. The code that launches under that pin, resolves it and stamps it is unprotected today:
+  - `vendor_invoke.sh` (launch, conf reader);
+  - `run_second_review.sh` (authority run);
+  - `overseer_second_review.py` (G1c, resolver);
+  - `pr_review_cli.py` (stamp writer).
+
+  A below-CRITICAL worker PR could therefore make the writer stamp the current pin unconditionally, and the overseer reviews and approves changes to its own gate. That is a self-review hole. It predates S3, but S3-8 must not hide it. S3-8 item 1 is therefore reworded (below), AD-9 gains a residual, and the protection decision becomes **S3-8 item 4**, a human question. Iteration 1's Q6/AC8 deferral is superseded.
+- **Q6 "G1c resolves under `head_lock`" is revised (reliability S2).** The approval_gate lock timeout is 10 s by default (`approval_gate` `lock_timeout=10.0`, called at `pr_review_cli.py:960` without an override). So a 30 s resolver subprocess under the lock makes concurrent G1c calls and the pending counter fail. Item 35 is closed instead by AC14: the subprocess stays before the lock, as S2 AR3/D8.2 decided, and the lock holds an in-process re-parse only.
+
+**AD-9 "What it secures", residual (added).** The stamp binds a posted approval to the pin that the overseer's code says it reviewed under. That code is not protected unless S3-8 item 4 (A) is chosen. Under (B), a merged change to the second-review chain can forge a stamp, as it can already forge G1c's verdict today. The control is then the overseer's review plus the HIGH-tier second review of that PR, not the protected-surface gate.
+
+**S3-8, revised text (it supersedes items 1 and 3 above).** These are cleared at the design PR's CODEOWNER gate.
+1. Rolling the authority Codex pin becomes a CODEOWNER-approved PR to `scripts/framework/codex-pin.conf`, and `HOS_CODEX_*` no longer steers authority runs. **The file protects the declared pin only.** The code that launches, resolves and stamps under that pin is protected only as item 4 decides.
+2. *(unchanged)*
+3. In a consumer project, the authority pin is the HOS-shipped conf, and an HOS upgrade replaces it. The conf is only as protected as the consumer's own protected-surface set makes `scripts/framework/**` (security N4).
+4. **Human question.** Should S3a add `scripts/oversight/lib/vendor_invoke.sh`, `scripts/run_second_review.sh`, `scripts/automation/lib/overseer_second_review.py` and `scripts/automation/pr_review_cli.py` to `protected_surfaces.txt`?
+   - **(A) Yes.** S3a gains `protected_surfaces.txt` and the regenerated `.github/CODEOWNERS`, for 14 files. Cost: those four files had 20 commits from 2026-10-19 to 2026-12-18, and each future PR touching them needs a human CODEOWNER approval.
+   - **(B) No.** The AD-9 residual above is accepted as stated, and the AC8 follow-up (ADR-1935 classification) stays open.
+
+   **The architect recommends (A).** The overseer should not approve changes to its own approval gate.
+
+**Required corrections.** Each item gives exact TD text, or an exact instruction where the change is mechanical.
+
+- **AC9 (security M1 → S3-8 item 4).** Add to Human Review Required: "**S3-8 item 4 (human question).** Should S3a protect the second-review authority chain (`vendor_invoke.sh`, `run_second_review.sh`, `overseer_second_review.py`, `pr_review_cli.py`)? (A): S3a adds `scripts/framework/protected_surfaces.txt` and the regenerated `.github/CODEOWNERS` (regen via `scripts/framework/regen_all.sh`), for 14 files. (B): the ADR AD-9 residual is accepted." Add both files as rows 13-14 of §3.1, marked "only under S3-8 item 4 (A)". Remove AC8's "follow-up" wording from §8 Q6 and the S3b checklist. Replace it with "superseded by S3-8 item 4 (ADR S3 review iteration 3)".
+- **AC10 (security S2): R7 reads the pin CI reads.** Replace D10 item 2 with:
+  > **`fetch_snapshot`** gains the keyword-only argument `resolve_pin`. Its default reads `scripts/framework/codex-pin.conf` at the **default-branch tip through the GitHub contents API**, as CI does: same path constant, same `type`/`path`/`encoding`/`size`/base64 checks, same `roa.parse_codex_pin_conf`. It goes through `scripts/automation/lib/github.py`'s existing retry/backoff read, never the local working tree.
+  >
+  > A failed read stores `None`, and R7 gives `_und(7, "missing:codex_pin")`. The validation steps are one function in `require_overseer_approval.py`, `trusted_pin_from_contents(reply: object) -> tuple[str, str] | None`, shared by `read_trusted_pin` and R7, so the two readers cannot drift.
+
+  Add to S3-2's overseer bullet (TD §7, R4): "G1c, the writer and `stamp-status` keep the local checkout. A lagging or dirty tree can only produce a stamp the tip-reading readers (CI, R7) refuse. That is a stall." Add B42: R7 with a local conf P and a tip conf P2 gives `pin_stamp_stale` for a P stamp.
+- **AC11 (security S3): the stamp tier is G1c's tier.** In D8 item 1, replace "`tier` is `args.tier`" with:
+  > `tier` is `osr.stamp_tier(...)`, a new public function in `overseer_second_review.py`. It returns exactly the tier G1c's verdict test uses: `max(argv --tier, current raise via read_raise, _record_floor_tiers)`, with an invalid raise counting as HIGH. It is factored out of `approval_gate` so that one computation serves both. It reads under `head_lock` with G1c's 10 s timeout. A lock or IO failure raises, which gives `pin_stamp_unavailable`.
+
+  S3b gains `scripts/automation/lib/overseer_second_review.py` and `tests/automation/test_overseer_second_review.py` (§5.1, up to 13 files). Add B43: `--tier LOW` with a HIGH raise file present, `None` record → refused.
+- **AC12 (reliability M1, security S1): the sweep is bounded and loud.** Add to D12 `rerun_gate_checks.py` changes:
+  > **(a) Deadline.** `process_open_prs` takes a monotonic deadline of 30 min. On expiry it stops and prints the unprocessed PR numbers.
+  >
+  > **(b) Circuit breaker.** After 3 consecutive 403, 429 or status-0 results, stop. A 429, or a 403 whose body names a rate limit, is retryable. Sleep for `Retry-After`, or until `x-ratelimit-reset`, capped at 60 s. Any other 403 is not retried. `_gh_api` therefore returns the response headers it needs. The review-event dispatcher's retry behaviour is otherwise unchanged.
+  >
+  > **(c) Exit status.** In `--open-prs` mode, exit 1 when attempted ≠ succeeded, when the listing failed or was truncated, when the deadline was hit, or when the breaker tripped. Review mode keeps exit 0.
+  >
+  > **(d) Limits and timeouts.** `OPEN_PR_PAGE_LIMIT = 2` (200 PRs, within one token-hour's budget; more is truncation, so exit 1). The workflow sets step `timeout-minutes: 35` on the sweep and `15` on the straggler step, and `if: always()` on the straggler step.
+
+  Add tests C20-C23: deadline stop, breaker trip, 429 retried and then succeeding, exit 1 on partial.
+- **AC13 (security S4, reliability N1, N3): the straggler report is exact and fails red.** Replace AC1's compare-API text in D12 with:
+  > For each listed PR, read the blob SHA of `scripts/framework/require_overseer_approval.py` at its latest gate run's `head_sha` and at `github.sha` (contents API, two calls, no cap). Differing SHAs, or any failed read, give the `::warning::` and count as a straggler. The step exits **1** when the count is non-zero. Its single-shot reads mean a warning says "not verified current", not "verified stale".
+
+  Add `.github/workflows/rerun-overseer-gate-on-pin-change.yml` to the workflow's `push.paths`, so S3c's own merge runs the first sweep and report. §7 step 0 stays as the operator rule, and a red straggler step on main is its signal. A new required check that blocks the conf PR is **rejected as disproportionate**. The window is one-time (PRs open at S3b's deploy), and the conf PR is already CODEOWNER-gated. C17-C19 change to blob comparison accordingly.
+- **AC14 (reliability S2, N2; replaces D5 item 1 and the iteration-1 Q6 ruling).** Use this text:
+  > **Item 35 (G1c).** The resolver subprocess stays **before** `head_lock` (S2 AR3/D8.2 unchanged). Inside the lock, before `read_raise`, G1c re-reads and re-parses the conf in-process with D3 item 5's read and `parse_codex_pin_conf`, and requires the result to equal the primed pin. Otherwise it refuses with `second_review_record_unverifiable`.
+  >
+  > The conf is opened with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, then `fstat` must give `S_ISREG`, else the read fails. This applies to D3 item 5 as well.
+
+  A29 then asserts that the in-lock re-parse falls between lock-enter and `read_raise`, and that no subprocess runs inside the lock. Add A36: the conf changes between the prime and the lock → refusal. Add A37: a FIFO at the conf path fails without blocking.
+- **AC15 (reliability S1): retry the CI contents read.** Add to D7 `read_trusted_pin`: "Up to 3 attempts, sleeping 2 s and then 4 s, only on a `gh` timeout, a 5xx, a 429 or a rate-limit 403. A 404 or any parse fault is not retried. The stderr line says `transient (retries exhausted)` or `permanent`. `exit_on_error=False` also catches `subprocess.TimeoutExpired` and `FileNotFoundError`, returning `None`." Add to §7: "After a GitHub outage, run the sweep by `workflow_dispatch`." Add B12 cases for both exceptions, and B44: two 5xx then success returns P.
+- **AC16 (reliability S3).** In D11 item 3, replace the condition sentence with: "The condition holds when it exits 0 with `stamp_status` `ok`. On `pin_unavailable`, or a failed call, skip the PR this cycle and post nothing (retry next cycle). On any other status, end the reuse."
+- **AC17 (security S5).** Add to S3-3's table, via TD §1: "`bin/hos-cron` (~`:1559`) counts any APPROVED review to route a PR to `awaiting-merge`. It is a routing hint, not an authority reader: it authorizes nothing, and a stale approval there causes at most a stall. It is out of S3. It is listed in the R2 follow-up issue (AC7) for a stamp-aware count." The "exhaustive" claim is amended to "exhaustive for authority readers".
+- **AC18 (security S6, code-review 10; supersedes AC5's idiom).** Replace D2 item 1's path text with:
+  > `_VENDOR_INVOKE_CODEX_PIN_CONF` is set at source time with builtins only:
+  > ```
+  > _vi_d="${BASH_SOURCE[0]}"
+  > [[ "$_vi_d" == */* ]] && _vi_d="${_vi_d%/*}" || _vi_d=.
+  > ```
+  > then `"$(cd "$_vi_d/../.." && pwd -P)/framework/codex-pin.conf"`. `cd` and `pwd` are builtins, so no `PATH` lookup takes place. A failed `cd` leaves the path empty, so the status is `missing`. `_vi_d` is unset afterwards.
+
+  A35 is kept. Add A38: a `dirname` shim on `PATH` does not change the resolved path.
+- **AC19 (security S7).** Reword D12's checkout bullet to: "The `if:` guard is not a security control against a branch writer, whose own copy of the workflow carries its own `if:`. That capability already exists for any writer." Add: "`rerun_gate_checks.py --open-prs` exits 2 unless `GITHUB_SHA` equals the default branch's tip, read through the API." Add test C24.
+- **AC20 (code-review MUST_FIX 1).** Add to D8:
+  > **Scope.** Stamping, `_pin_stamp_for` and `pin_stamp_unavailable` apply only when `ctx.app_role == "overseer"`. Other roles' approvals are not counted by any reader and stay unstamped. For an overseer `approve` where `gate is None` or `gate.record is None`, refuse with `pin_stamp_unavailable`. Never raise `AttributeError`.
+
+  Add B45: a worker approve is unchanged and unstamped. Add B46: an overseer approve with `gate.record None` is refused and nothing is posted.
+- **AC21 (code-review 2).** Place D5 item 2's check immediately after the `cache_only` return, before `_ensure_private_dir`/`_fetch_head`. A31 then asserts no fetch, no runner call and no per-run directory.
+- **AC22 (code-review 3).** Add to D4: "The `test_d2a_*` tests (`test_vendor_invoke_codex_pin.py:365-500`) are deleted and replaced by A18-A20. `_pin_save`, `_pin_assign`, `_pin_verify`, `_pin_restore` and `_pin_restore_fail` are removed. The new block keeps a `# --- D4 mainline` extraction marker."
+- **AC23 (code-review 5).** Add to the D11 item 3 `overseer.md` edit: "Never quote stamp or marker text (`hos:overseer-pin`, `hos-overseer-check`, `hos:overseer-interim-signoff`) in a verdict body. Paraphrase it, because the wrapper refuses those strings."
+- **AC24 (code-review 6).** Add to D11: "`stamp-status` registers in `_HANDLERS` with envelope `subcommand: "stamp-status"` and runs through `main()`'s generic context." Add B47: the parser rejects `--tier` and `--event`.
+- **AC25 (code-review 7).** Add to D10: "CI uses set semantics (any stamp-`ok` overseer APPROVED on the head). R7 uses the latest verdict. The asymmetry is intentional, and both fail closed." Add B48: an older `ok` approval plus a newer unstamped verdict gives CI exit 0 and R7 `pin_stamp_unstamped`.
+- **AC26 (NITs, accepted).** Apply each of these:
+  - security N2: add to §9: "A pin rolled A→B→A revalidates A-stamped approvals on the same head. This is intended."
+  - security N3: replace the `fnmatch` patterns with an exact semantic: `ref == "main"`, or `ref` starts with `release/v` and has no further `/`. C2 compares semantics on a sample set.
+  - code-review 9: change the D7 success message to "carries a valid pin stamp".
+  - code-review 11: add to D7 "The default-branch tip is intended for every base, `release/v*` included (ADR S3-2)."
+  - code-review 8: refresh line cites, optional.
+  - security N1, N5: no change.
+- **AC27 (size).** The TD must stay at or below 85 KB. Collapse the answered §8 Q1-Q6 to one line each pointing at the ADR rulings, and compress §11 to the AC→location table.
+
+**Slice counts after AC9-AC27.**
+- **S3a:** 12, or 14 under item 4 (A).
+- **S3b:** up to 13, adding `overseer_second_review.py` and its test (AC11).
+- **S3c:** 7 (no new files).
+
+All are at or under 15, so no re-slice is needed.
+
+**Affected sign-offs.** The round-1 design sign-offs at `63b39df1a` are superseded by round 2 on the AC9-AC27 head. No code exists.
+
+### S3 architect verification (iteration 4, architect, 2026-12-19): TD-2631-S3 at `df90a5900`
+
+**Verdict: remaining AC-list (AC28).** AC9-AC27 are present and tagged `*(AC n)*`. No stale `(C n)` condition tags remain; `(C16)` is a test reference. The diff from `f415d2235` to `df90a5900` touches only the TD. The TD is 81,846 bytes (cap 85 KB). The design diff from `067392179` is 123,362 bytes (cap about 140 KB). The slice counts hold: S3a 12 (14 under item 4 (A)), S3b 13 and S3c 7.
+
+**Rulings on technical-design's three deviations.**
+1. **AC22 range (`:365` to about `:556`, including `test_d2a_non_authority_*`, `test_c1d_*` and `test_c1e_*`): accepted.** The range note and the carry-forward to A16 and A20 are correct. AC22 meant the whole D2a section.
+2. **AC10 `ref=default_branch`: accepted.** `github.get_contents` requires `ref`, and a branch name resolves to its live tip, which is the object CI's ref-less read returns. The value must be the `default_branch` that `fetch_snapshot` already reads from the repository record (`approval_merge.py`, about `:216`). The TD's call matches that, so no change is needed.
+3. **AC19 tip equality: rejected as specified. This is an architect defect in AC19.** The TD's "the later push's run covers the sweep" holds only for pushes that match `push.paths`. Main also takes pushes that touch neither path, and those queue no new run. An unrelated merge that lands between a conf push and its sweep's start would make that sweep exit 2 with no later run to cover it, so stale greens would survive a rollover: the S3-5 harm. AC28 replaces equality with ancestry.
+
+**AC28 (replaces the AC19 tip check in D12 `main()`, §6 item, and test C24).** Use this text:
+> `--open-prs` and `--straggler-report` exit 2 unless `GITHUB_SHA` is the default-branch tip or an ancestor of it. The check is `GET /repos/{repo}/compare/{GITHUB_SHA}...{default_branch}` with `status` `identical` or `ahead`, read through `_gh_api` with AC12's retry rules. Any other status (`behind`, `diverged`) or a failed read exits 2 before any POST. This keeps the branch-writer guard, since a branch-only commit is never an ancestor of the tip, and an unrelated push to main no longer cancels a sweep. The checked-out script is then a merged main revision, and the pin is read live (D7) regardless.
+
+Replace the "**Consequence.**" bullet with: "An unrelated push to main between trigger and start does not stop the sweep (AC28)." C24 becomes three cases:
+- a branch-only SHA (`diverged`) exits 2 with zero POSTs;
+- an ancestor SHA (`ahead`) proceeds;
+- a failed compare exits 2.
+
+**Next.** Iteration 5 (the last under the cap) verifies AC28 only. Everything else is verified.
+
+### S3 architect verification (iteration 5, final cap round, architect, 2026-12-19): TD-2631-S3 at `6b5a5dbf4`
+
+**Verdict: APPROVED, with binding corrections AC29 and AC30.**
+- These two corrections narrow named TD lines. They are complete as written here and open no design question, so the loop converges at iteration 5 and no escalation is needed.
+- This ADR binds `coder` over the TD where they differ. Before the design PR opens, technical-design folds AC29 and AC30 into the TD text verbatim. That fold is mechanical and needs no further architect round: a grep for "AC29" and "AC30" at the named locations is the check.
+- The TD may grow to about 87 KB for the fold, provided the design diff stays at or under about 140 KB. Today the TD is 84,952 bytes and the diff from `067392179` is 129,159 bytes.
+- `coder` is still bound only after S3-8 items 1-4 are cleared.
+
+**AC28: verified.**
+- D12 item 5 carries AC28's text verbatim.
+- The "Consequence" bullet is replaced.
+- C24 has the three cases, and C28 adds `behind` and the straggler mode.
+
+**Rulings on technical-design's three points.**
+1. **The compare goes through `_gh_api_full`, with at most 3 attempts: accepted.** `_gh_api` is a wrapper over `_gh_api_full` that drops the headers AC12(b)'s capped `Retry-After` sleep needs. "Through `_gh_api` with AC12's retry rules" means that layer. Three attempts is the bound AC12 already uses.
+2. **R9, the branch/tag ambiguity in a compare by branch name: accepted as a residual.** A tag that shares the default branch's name could at most let a writer's own commit pass the ancestry check. That gives a branch workflow the `actions: write` rerun capability that any writer's own workflow file already has (AC19's note). It grants no pin or approval authority, because the pin is read live from the branch ref (SEC-Sd). Resolving the name to a SHA first is not required.
+3. **SEC-Sb, `pull_requests[].base.sha` as the run's checked-out base: accepted, with the evidence precondition tightened (AC30).** The failure mode that matters is a *false negative*. If the field reflects the PR's *current* base rather than the base at event time, a straggler that runs an old script reads as current, and §7 step 0's signal misses it. Proving the field is present is not enough.
+
+**AC29 (REL-S5, narrowed). Replace §5.1 row 15 and D10 item 2's "Bounded wait" bullet with:**
+> `github._run_gh` gains a keyword-only `max_retry_after: Optional[float] = None`. `None` keeps today's behaviour exactly, for every existing caller. When it is set, the Retry-After sleep is `min(retry_after, max_retry_after)`, and a non-finite or negative Retry-After counts as absent. `get_branch` and `get_contents` pass it through as a keyword. Only R7's default `resolve_pin` passes `max_retry_after=60`.
+>
+> A capped retry that is still rate-limited raises `RateLimitError`, which fails closed (`_und(7, "missing:codex_pin")`).
+
+Rationale: a global cap changes rate-limit behaviour for every automation caller of a shared library. That is blast radius outside S3. The file count is unchanged at 14. B50 gains a case: a default caller's sleep is uncapped, as before.
+
+**AC30 (SEC-Sb evidence, tightened). Replace D12 "The base" → "Evidence first" with:**
+> Before coding, the coder captures one real `pull_request_target` gate run (`actions/runs/<id>`) for an open same-repo PR **whose base branch has advanced since that run**, redacted to the fields used, as C25's fixture. The precondition holds only if that run's `pull_requests[]` entry for the PR has a 40-hex `base.sha` that equals the base commit the run checked out. That commit is the `ref:` that the run's "Checkout (TRUSTED base …)" step logged (`actions/jobs/<id>/logs`, read once by hand), and it is **not** the base branch's current tip.
+>
+> If the field is absent, or equals the current tip rather than the checked-out commit, stop. Escalate to technical-design and the architect, with the captured object. The straggler report then has no designed base source. Do not substitute the run's top-level `head_sha`.
+
+**Other round-2 fixes: within the rulings.**
+- CR-N1 through CR-N9 are clarifications and test or placement fixes.
+- SEC-Sa equals AC28.
+- SEC-Sc (`CDPATH`-proof builtins, and the runner's `source` without `dirname`) completes AC18's intent.
+- SEC-Sd (`get_branch`, then read at the SHA) is a stricter reading of AC10.
+- REL-N4 and REL-N5 are reporting fixes.
+- SEC-NIT-N1 is recorded as R8.
+
+None of these changes a slice boundary. With AC29, S3b is 14 files, S3a 12 (14 under item 4 (A)), and S3c 7.
+
+**Loop.** Converged at iteration 5 of 5. Loop state deleted.
+
+**Affected sign-offs.** The round-2 design sign-offs at `df90a5900` stand for their findings. The design-review round on `6b5a5dbf4` plus the AC29 and AC30 fold is technical-design's final round. No code exists.
+
 ## Amendment traceability
 
 | Item | Satisfied by |
