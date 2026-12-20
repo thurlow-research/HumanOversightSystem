@@ -49,6 +49,13 @@ def _scaffold(repo: Path, *names: str) -> None:
         SCRIPTS / "oversight" / "run_with_retry.sh",
         repo / "scripts" / "oversight" / "run_with_retry.sh",
     )
+    # vendor_invoke.sh reads the codex pin from scripts/framework/codex-pin.conf (#2631 S3a); a
+    # copied library without it refuses every codex launch (model_config_invalid).
+    (repo / "scripts" / "framework").mkdir(parents=True, exist_ok=True)
+    shutil.copy(
+        SCRIPTS / "framework" / "codex-pin.conf",
+        repo / "scripts" / "framework" / "codex-pin.conf",
+    )
 
 
 def _init_repo(repo: Path) -> None:

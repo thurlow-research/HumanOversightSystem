@@ -114,6 +114,12 @@ scripts/framework/trusted-requesters.txt.example
 # solely as a subprocess.
 scripts/framework/human_authorization.py
 
+# ── scripts/framework/ — the authority Codex pin (#2631 S3a) ─────────────────────
+# Read as data by scripts/oversight/lib/vendor_invoke.sh (source-time defaults) and by
+# require_overseer_approval.parse_codex_pin_conf. Without it every codex launch is
+# refused (model_config_invalid): the hard-coded defaults no longer exist.
+scripts/framework/codex-pin.conf
+
 # ── contract/dimensions/ — review-dimension registry data (#1643 W5, §C.2.11 item 1) ──
 contract/dimensions/core.yaml
 contract/dimensions/postures/review-read-only-gh-read.hos.json

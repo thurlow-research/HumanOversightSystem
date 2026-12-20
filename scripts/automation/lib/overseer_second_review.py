@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence
 
 from scripts.automation.lib import github, merge_authority, merge_config, untracked_code
+from scripts.framework import require_overseer_approval as roa
 from scripts.oversight import second_review_logic, validation_logic
 from scripts.oversight.lib import audit_log
 
@@ -168,6 +169,14 @@ _PIN_TIMEOUT_SECONDS = 30
 _PIN_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _PIN_EFFORT_RE = re.compile(r"[a-z]{1,32}")
 _PIN_RESOLVER_SCRIPT = 'source "$1" && vendor_invoke_codex_pin'
+# #2631 S3 D3 (items 37, 38; OSR-B3): the resolver runs under an absolute interpreter and a
+# scrubbed environment, so the caller's PATH, BASH_ENV, ENV, SHELLOPTS and HOS_CODEX_* cannot
+# steer which pin it prints. /bin/bash is root-owned on every supported host; there is no
+# fallback, and a missing interpreter is an OSError, hence None.
+_PIN_BASH = "/bin/bash"
+_PIN_ENV_PATH = "/usr/bin:/bin"
+_PIN_ENV_PASSTHROUGH = ("TMPDIR",)  # vendor_invoke.sh makes its temp dir there when sourced
+_PIN_FILE_MAX_BYTES = roa.CODEX_PIN_CONF_MAX_BYTES  # the conf and codex-pin.json share the cap
 
 
 class CodexPin(NamedTuple):
@@ -175,11 +184,64 @@ class CodexPin(NamedTuple):
     effort: str
 
 
+def _pin_env(parent: Mapping[str, str]) -> dict[str, str]:
+    """The resolver's whole environment: LC_ALL, a fixed PATH, and TMPDIR when the parent has it."""
+    env = {"LC_ALL": "C", "PATH": _PIN_ENV_PATH}
+    for key in _PIN_ENV_PASSTHROUGH:
+        if key in parent:
+            env[key] = parent[key]
+    return env
+
+
+def _kill_pin_group(proc: "subprocess.Popen[bytes]") -> None:
+    """SIGKILL the resolver's process group. A PermissionError (or a vanished group) must not
+    escape: after one, the direct child is still killed."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+
+
+def _read_pin_file(path: Path) -> Optional[str]:
+    """The text of a small regular file, or None: not a regular file (a FIFO, a symlink, a
+    directory), unreadable, over 4096 bytes, or not strict ASCII. O_NONBLOCK keeps a FIFO from
+    blocking the open; the fstat check then refuses it. Shared by the conf and codex-pin.json."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, _PIN_FILE_MAX_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > _PIN_FILE_MAX_BYTES:
+        return None
+    try:
+        return data.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+
+
+def _read_pin_conf(tools_root: Path) -> Optional[tuple[str, str]]:
+    """The parsed scripts/framework/codex-pin.conf under tools_root, or None if unreadable or
+    invalid. Used by the resolver's cross-check and by G1c's in-lock re-read."""
+    text = _read_pin_file(Path(tools_root) / roa.CODEX_PIN_CONF_REL)
+    return None if text is None else roa.parse_codex_pin_conf(text)
+
+
 def resolve_codex_pin(tools_root: Path) -> Optional[CodexPin]:
     """The effective, validated Codex pin as vendor_invoke.sh resolves it (#2631 S2), or None.
 
     The defaults, the empty-value rule and the credential check live only in bash; this asks
-    vendor_invoke_codex_pin and re-checks the one-line reply. Any failure is None, meaning no
+    vendor_invoke_codex_pin and re-checks the one-line reply, then requires it to equal this
+    module's own parse of codex-pin.conf (defence in depth). Any failure is None, meaning no
     codex-bound record is valid now. Neither stdout nor stderr is ever logged: the value may
     be credential-shaped.
     """
@@ -188,31 +250,49 @@ def resolve_codex_pin(tools_root: Path) -> Optional[CodexPin]:
         # A new session, so a timeout can kill the whole group: subprocess.run's timeout kills
         # only the direct bash, and a grandchild can keep the pipes open.
         proc = subprocess.Popen(
-            ["bash", "-c", _PIN_RESOLVER_SCRIPT, "osr-pin", str(script)],
+            [
+                _PIN_BASH,
+                "--noprofile",
+                "--norc",
+                "-c",
+                _PIN_RESOLVER_SCRIPT,
+                "osr-pin",
+                str(script),
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=_pin_env(os.environ),
             start_new_session=True,
         )
-    except (OSError, ValueError):
+    except OSError:
+        _log("pin resolver: interpreter unavailable")
+        return None
+    except ValueError:
         _log("codex pin unresolved (malformed)")
         return None
+    failure: Optional[str] = None
+    out_bytes = b""
     try:
-        out_bytes, _ = proc.communicate(timeout=_PIN_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
+        try:
+            out_bytes, _ = proc.communicate(timeout=_PIN_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            failure = "timeout"
+        except (OSError, ValueError):
+            failure = "malformed"
+        except BaseException:
+            _kill_pin_group(proc)
+            raise
+        if failure is not None:
+            _kill_pin_group(proc)
+    finally:
         for pipe in (proc.stdout, proc.stderr):
             if pipe is not None:
-                pipe.close()
-        _log("codex pin unresolved (timeout)")
-        return None
-    except (OSError, ValueError):
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
         proc.wait()
-        _log("codex pin unresolved (malformed)")
+    if failure is not None:
+        _log(f"codex pin unresolved ({failure})")
         return None
     if proc.returncode != 0:
         _log(f"codex pin unresolved ({proc.returncode})")
@@ -223,9 +303,47 @@ def resolve_codex_pin(tools_root: Path) -> Optional[CodexPin]:
         out = ""
     parts = out[:-1].split(" ") if out.endswith("\n") and "\n" not in out[:-1] else []
     if len(parts) == 2 and _PIN_MODEL_RE.fullmatch(parts[0]) and _PIN_EFFORT_RE.fullmatch(parts[1]):
-        return CodexPin(parts[0], parts[1])
+        if _read_pin_conf(tools_root) == (parts[0], parts[1]):
+            return CodexPin(parts[0], parts[1])
     _log("codex pin unresolved (malformed)")
     return None
+
+
+def _runner_codex_pin(run_dir: Path) -> Optional[CodexPin]:
+    """The pin the authority runner launched codex with: <run_dir>/codex-pin.json (#2631 S3 D5
+    item 3), or None when it is missing, not a small regular ASCII file, not a JSON object for
+    vendor "codex", or either requested value fails the pin patterns."""
+    text = _read_pin_file(Path(run_dir) / "codex-pin.json")
+    if text is None:
+        return None
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict) or obj.get("vendor") != "codex":
+        return None
+    model, effort = obj.get("requested_model"), obj.get("requested_effort")
+    if (
+        isinstance(model, str)
+        and isinstance(effort, str)
+        and _PIN_MODEL_RE.fullmatch(model)
+        and _PIN_EFFORT_RE.fullmatch(effort)
+    ):
+        return CodexPin(model, effort)
+    return None
+
+
+def _codex_pin_mismatch(
+    run_dir: Path, runner: Optional[CodexPin], primed: Optional[CodexPin]
+) -> Optional[str]:
+    """None when the runner's pin equals the primed pin, else the reason token for the one
+    stderr line: missing | invalid | primed-none | differs. Never a value."""
+    if runner is None:
+        path = Path(run_dir) / "codex-pin.json"
+        return "invalid" if os.path.lexists(path) else "missing"
+    if primed is None:
+        return "primed-none"
+    return None if tuple(runner) == tuple(primed) else "differs"
 
 
 # Default of load_record/find_records' codex_pin: "resolve it now". Omitting the argument can
@@ -1683,6 +1801,11 @@ def _review_and_record(ctx: _Ctx, cache_only: bool) -> dict:
     if cache_only:
         return _result(ctx, verdict="pending", reason="budget")
 
+    # #2631 S3 item 39: a codex-bound review needs a resolvable pin before anything is fetched or
+    # launched; a cache hit (primed before the lock) costs no resolver call.
+    if "codex" in vendors_list(ctx.vendorset) and ctx.codex_pin() is None:
+        return _pend(ctx, "review-failed", lock_held=True)
+
     # Refuse before any fetch or vendor call: a directory that readers will not trust would
     # make every later cycle re-review at full vendor cost (AR10).
     _ensure_private_dir(records_dir(ctx.root))
@@ -1719,9 +1842,18 @@ def _review_and_record(ctx: _Ctx, cache_only: bool) -> dict:
         REVIEW_TIMEOUT,
     )
     outcome = classify_run(cmd, run_dir, ctx.vendorset, ctx.base, ctx.head)
-    # A record in which Codex ran must carry the pin; never write one without it.
-    if "codex" in outcome.vendors_run and ctx.codex_pin() is None:
-        outcome = _pending("review-failed")
+    # A record in which Codex ran must carry the pin the runner launched with, and that pin must
+    # be the one primed for this run (OSR-B2); otherwise write no record. Never prints a value.
+    runner_pin: Optional[CodexPin] = None
+    if "codex" in outcome.vendors_run:
+        runner_pin = _runner_codex_pin(run_dir)
+        mismatch = _codex_pin_mismatch(run_dir, runner_pin, ctx.codex_pin())
+        if mismatch is not None:
+            _log(
+                f"codex pin mismatch ({mismatch}): runner pin differs from primed pin; "
+                "no record written"
+            )
+            outcome = _pending("review-failed")
 
     if outcome.kind == "pending":
         return _pend(ctx, outcome.reason, lock_held=True)
@@ -1752,7 +1884,7 @@ def _review_and_record(ctx: _Ctx, cache_only: bool) -> dict:
         files_reviewed=outcome.files_reviewed,
         binary_files=outcome.binary_files,
         vendor_failures=outcome.vendor_failures,
-        codex_pin=ctx.codex_pin(),
+        codex_pin=runner_pin,  # None when codex did not run (agy-only): the check does not apply
     )
     return _result_from_record(ctx, written, reused=False)
 
@@ -1960,6 +2092,10 @@ def approval_gate(
         diag["codex_pin_value"] = _clean_diag_value(f"{codex_pin.model}|{codex_pin.effort}")
     try:
         with head_lock(repo_root, repo, pr, head_sha, lock_timeout):
+            # #2631 S3 item 35: the conf must still be the one the primed pin came from. A
+            # read here, never a subprocess: the lock's timeout is short (D5 item 1).
+            if codex_pin is not None and _read_pin_conf(_MODULE_TOOLS_ROOT) != codex_pin:
+                return refuse("second_review_record_unverifiable")
             raised, raise_invalid = read_raise(repo_root, slug=repo, pr=pr, head=head_sha)
             found = {
                 vendorset: rec

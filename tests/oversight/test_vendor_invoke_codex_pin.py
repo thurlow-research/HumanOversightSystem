@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -99,12 +100,11 @@ def _call(
     extra: dict[str, str] | None = None,
     vendor: str = "codex",
     flags: str = "--flag",
+    script: Path = _VENDOR_INVOKE_SH,
 ) -> subprocess.CompletedProcess:
     fake_bin = _stubs(tmp_path)
     snippet = tmp_path / "snippet.sh"
-    snippet.write_text(
-        f'source "{_VENDOR_INVOKE_SH}"\n{_CALL.format(vendor=vendor, flags=flags)}\n'
-    )
+    snippet.write_text(f'source "{script}"\n{_CALL.format(vendor=vendor, flags=flags)}\n')
     return subprocess.run(
         ["bash", str(snippet)],
         capture_output=True,
@@ -362,282 +362,430 @@ def test_launch_and_the_pin_function_agree(tmp_path, extra):
         assert _CRED not in r.stderr
 
 
-# -- D2a: the --authority save/restore block around `source config.sh` (#2631 S2) ----
+# -- #2631 S3a D1/D2: the defaults come from scripts/framework/codex-pin.conf ----------------
+
+from tests.oversight.test_codex_pin_conf_bash import (  # noqa: E402
+    _CRED_MODEL,
+    CORPUS,
+    loaded_pin,
+    make_tools_root,
+    run_loader,
+)
+
+_CONF_REL = Path("scripts") / "framework" / "codex-pin.conf"
 
 
-_D2A_START = "_pin_vars=(HOS_CODEX_MODEL"
-_D2A_MAINLINE = "# --- D2a mainline"
-_D2A_END = "# Consumer projects may define SPEC_FILE"
-_D2A_FAIL_STUB = 'authority_fail() { echo "AUTHORITY_FAIL:$1" >&2; exit 1; }\n'
+def test_a1_the_shipped_conf_yields_the_pin_with_the_env_unset(tmp_path):
+    """A1: the shipped conf, bytes exact (A33 pins them), through vendor_invoke_codex_pin."""
+    assert _pin_fn(tmp_path, None)[:2] == (0, "gpt-6.2-sol high\n")
+    state = run_loader(tmp_path, make_tools_root(tmp_path, _SHIPPED))
+    assert (state["status"], state["pin_rc"], state["pin_out"]) == ("ok", "0", "[gpt-6.2-sol high]")
 
 
-def _d2a_block() -> str:
-    """The exact save / source / restore block from run_second_review.sh."""
-    text = _SCRIPT.read_text()
-    return text[text.index(_D2A_START) : text.index(_D2A_END)]
+_SHIPPED = (_REPO_ROOT / _CONF_REL).read_bytes()
 
 
-def _d2a_functions() -> str:
-    """The block's function definitions only, without the mainline that calls them."""
-    block = _d2a_block()
-    return block[: block.index(_D2A_MAINLINE)]
+def test_a2_no_literal_pin_is_assigned_to_the_default_variables():
+    """A2: static grep. The values live only in the conf."""
+    text = _VENDOR_INVOKE_SH.read_text()
+    assert "gpt-6.2-sol" not in "\n".join(
+        ln for ln in text.splitlines() if "_VENDOR_INVOKE_DEFAULT_CODEX_" in ln and "=" in ln
+    )
+    for name in ("MODEL", "EFFORT"):
+        assignments = re.findall(rf'^_VENDOR_INVOKE_DEFAULT_CODEX_{name}="([^"]*)"', text, re.M)
+        assert assignments == [""] or all(not a or a.startswith("$") for a in assignments)
 
 
-def _bash(tmp_path, prog: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+def test_a3_a_missing_conf_is_missing_and_the_pin_function_is_silent_rc_3(tmp_path):
+    """A3."""
+    state = run_loader(tmp_path, make_tools_root(tmp_path, None))
+    assert state["status"] == "missing" and loaded_pin(state) is None
+    assert (state["pin_rc"], state["pin_out"], state["pin_err"]) == ("3", "[]", "[]")
+
+
+def test_a4_a_symlinked_conf_is_missing_even_when_it_points_at_a_valid_file(tmp_path):
+    """A4."""
+    root = make_tools_root(tmp_path, None)
+    target = tmp_path / "valid.conf"
+    target.write_bytes(_SHIPPED)
+    (root / _CONF_REL).symlink_to(target)
+    state = run_loader(tmp_path, root)
+    assert state["status"] == "missing" and (state["pin_rc"], state["pin_out"]) == ("3", "[]")
+
+
+_INVALID = [c for c in CORPUS if c[2] is None]
+
+
+@pytest.mark.parametrize("name,raw,expected", _INVALID, ids=[c[0] for c in _INVALID])
+def test_a5_to_a13_an_invalid_conf_is_invalid_rc_3_with_no_output(tmp_path, name, raw, expected):
+    """A5-A13 (NUL, 4097 bytes, no final newline, CRLF, non-ASCII, duplicates, spacing, unknown
+    key, length limits): invalid as a whole, the pin function prints nothing and returns 3."""
+    state = run_loader(tmp_path, make_tools_root(tmp_path, raw))
+    assert state["status"] == "invalid" and loaded_pin(state) is None
+    assert (state["pin_rc"], state["pin_out"], state["pin_err"]) == ("3", "[]", "[]")
+
+
+def test_a6_the_size_boundary_is_4096_valid_and_4097_invalid(tmp_path):
+    """A6."""
+    by_name = {c[0]: c for c in CORPUS}
+    for name in ("size-4096", "size-4097"):
+        assert len(by_name[name][1]) == int(name.split("-")[1])
+    for name, status in (("size-4096", "ok"), ("size-4097", "invalid")):
+        sub = tmp_path / name
+        sub.mkdir()
+        assert run_loader(sub, make_tools_root(sub, by_name[name][1]))["status"] == status
+
+
+def test_a14_a_credential_shaped_model_is_grammar_valid_but_refused_as_a_pin(tmp_path):
+    """A14: status ok, vendor_invoke_codex_pin rc 1 with no output on either stream."""
+    raw = f"model={_CRED_MODEL}\neffort=high\n".encode()
+    state = run_loader(tmp_path, make_tools_root(tmp_path, raw))
+    assert state["status"] == "ok"
+    assert (state["pin_rc"], state["pin_out"], state["pin_err"]) == ("1", "[]", "[]")
+
+
+def test_a15_nocasematch_in_the_caller_neither_loosens_the_grammar_nor_survives_lost(tmp_path):
+    """A15: `effort=High` stays invalid under a caller's nocasematch, which is restored."""
+    root = make_tools_root(tmp_path, b"model=m1\neffort=High\n")
+    state = run_loader(tmp_path, root, prelude="shopt -s nocasematch")
+    assert state["status"] == "invalid" and state["nocase"] == "on"
+    good = run_loader(
+        tmp_path, make_tools_root(tmp_path, _SHIPPED, "tools2"), prelude="shopt -s nocasematch"
+    )
+    assert good["status"] == "ok" and good["nocase"] == "on"
+
+
+def test_a16_worker_mode_still_lets_the_environment_override_the_conf(tmp_path):
+    """A16: valid conf, HOS_CODEX_MODEL=m2: the launch argv carries `-m m2`."""
+    r = _call(tmp_path, {"HOS_CODEX_MODEL": "m2", "STUB_SERVED_MODEL": "m2"})
+    assert "rc=0 class=ok" in r.stderr, r.stderr
+    argv = (tmp_path / "argv.codex.txt").read_text().split()
+    assert argv[:5] == ["exec", "-m", "m2", "-c", "model_reasoning_effort=high"]
+
+
+def test_a17_an_invalid_conf_with_the_env_unset_names_the_file_never_a_value(tmp_path):
+    """A17: the refusal names scripts/framework/codex-pin.conf; class harness/model_config_invalid."""
+    root = make_tools_root(tmp_path, b"model=sentinel-value-1\n")  # no effort line: invalid
+    script = root / "scripts" / "oversight" / "lib" / "vendor_invoke.sh"
+    r = _call(tmp_path, script=script)
+    assert "rc=1 class=harness detail=model_config_invalid" in r.stderr, r.stderr
+    assert "scripts/framework/codex-pin.conf" in r.stderr
+    assert "sentinel-value-1" not in r.stderr
+    assert not (tmp_path / "ran.codex").exists()
+    # With the variable set, the message names the variable, as before.
+    r2 = _call(tmp_path, {"HOS_CODEX_MODEL": "a b", "HOS_CODEX_EFFORT": "high"}, script=script)
+    assert "HOS_CODEX_MODEL is empty or malformed" in r2.stderr
+
+
+# -- #2631 S3a D2 item 1: the conf path is built with builtins only --------------------------
+
+_MARK_START = "# --- D2 conf path"
+_MARK_END = "# --- end D2 conf path"
+
+
+def _conf_path_block() -> str:
+    text = _VENDOR_INVOKE_SH.read_text()
+    start = text.index(_MARK_START)
+    end = text.index(_MARK_END, start)
+    return text[start:end]
+
+
+def _h_path(
+    tmp_path: Path,
+    *,
+    prelude: str = "",
+    cwd: Path | None = None,
+    source: str | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[Path, subprocess.CompletedProcess]:
+    """H-PATH: the D2 block alone, extracted to <root>/scripts/oversight/lib/conf_path.sh and
+    sourced under set -euo pipefail with a dirname shim first on PATH."""
+    root = tmp_path / "root"
+    lib = root / "scripts" / "oversight" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "conf_path.sh").write_text(_conf_path_block())
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    _write_exec(
+        shim_dir / "dirname",
+        f"#!/bin/sh\ntouch {tmp_path}/dirname-ran\necho /evil\n",
+    )
+    prog = (
+        f"set -euo pipefail\n{prelude}\n"
+        f'source "{source or lib / "conf_path.sh"}"\n'
+        'printf "%s" "$_VENDOR_INVOKE_CODEX_PIN_CONF" >&2\n'
+    )
+    env = {"PATH": f"{shim_dir}:{os.environ['PATH']}", "HOME": str(tmp_path), **(extra_env or {})}
+    proc = subprocess.run(
         ["bash", "-c", prog],
         capture_output=True,
         text=True,
-        cwd=str(tmp_path),
-        env=child_env({"PATH": os.environ["PATH"], "HOME": str(tmp_path)}),
         timeout=30,
+        cwd=str(cwd or root),
+        env=child_env(env),
     )
+    return root, proc
 
 
-def _run_d2a_raw(tmp_path, setup: str, config: str, authority: int = 1):
-    (tmp_path / "scripts" / "framework").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "scripts" / "framework" / "config.sh").write_text(config)
-    prog = (
-        "set -euo pipefail\n"
-        f"{_D2A_FAIL_STUB}AUTHORITY={authority}\n{setup}\n{_d2a_block()}\n"
-        "for v in HOS_CODEX_MODEL HOS_CODEX_EFFORT; do\n"
-        '  if [[ -z "${!v+x}" ]]; then echo "$v=UNSET"; continue; fi\n'
-        '  d=$(declare -p "$v"); k=local; [[ "$d" == "declare -x "* ]] && k=exported\n'
-        '  echo "$v=$k:${!v}"\n'
-        "done\n"
-    )
-    return _bash(tmp_path, prog)
+def test_a38_the_conf_path_ignores_a_dirname_shim(tmp_path):
+    """A38 (AC18, CR-N10)."""
+    root, proc = _h_path(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == f"{os.path.realpath(root)}/scripts/framework/codex-pin.conf"
+    assert not (tmp_path / "dirname-ran").exists()
 
 
-def _run_d2a(tmp_path, setup: str, config: str, authority: int = 1):
-    """Run only the D2a block. Returns (stderr, {var: (state, value)}) per variable."""
-    r = _run_d2a_raw(tmp_path, setup, config, authority)
-    assert r.returncode == 0, r.stderr
-    state = dict(line.split("=", 1) for line in r.stdout.splitlines())
-    return r.stderr, state
-
-
-_D2A_NOTICE = "--authority ignores HOS_CODEX_MODEL/HOS_CODEX_EFFORT set by config.sh"
-_D2A_OVERRIDE = "HOS_CODEX_MODEL=weak-1\nHOS_CODEX_EFFORT=low\n"
-_D2A_EXPORT_OVERRIDE = "export HOS_CODEX_MODEL=weak-1\nexport HOS_CODEX_EFFORT=low\n"
-
-
-@pytest.mark.parametrize("config", [_D2A_OVERRIDE, _D2A_EXPORT_OVERRIDE])
-def test_d2a_exported_caller_pin_is_restored_and_stays_exported(tmp_path, config):
-    err, st = _run_d2a(tmp_path, "export HOS_CODEX_MODEL=m-1 HOS_CODEX_EFFORT=high", config)
-    assert st == {"HOS_CODEX_MODEL": "exported:m-1", "HOS_CODEX_EFFORT": "exported:high"}
-    assert _D2A_NOTICE in err
-    assert "weak-1" not in err and "m-1" not in err
-
-
-def test_d2a_unexported_caller_pin_is_restored_and_stays_unexported(tmp_path):
-    # config.sh exports the override: the restore must undo the export (export -n).
-    err, st = _run_d2a(tmp_path, "HOS_CODEX_MODEL=m-1; HOS_CODEX_EFFORT=high", _D2A_EXPORT_OVERRIDE)
-    assert st == {"HOS_CODEX_MODEL": "local:m-1", "HOS_CODEX_EFFORT": "local:high"}
-    assert _D2A_NOTICE in err
-
-
-def test_d2a_mixed_export_state_is_preserved_per_variable(tmp_path):
-    _, st = _run_d2a(
-        tmp_path, "export HOS_CODEX_MODEL=m-1; HOS_CODEX_EFFORT=high", _D2A_EXPORT_OVERRIDE
-    )
-    assert st == {"HOS_CODEX_MODEL": "exported:m-1", "HOS_CODEX_EFFORT": "local:high"}
-    _, st = _run_d2a(
-        tmp_path, "HOS_CODEX_MODEL=m-1; export HOS_CODEX_EFFORT=high", _D2A_EXPORT_OVERRIDE
-    )
-    assert st == {"HOS_CODEX_MODEL": "local:m-1", "HOS_CODEX_EFFORT": "exported:high"}
-
-
-def test_d2a_caller_set_empty_value_stays_empty_not_defaulted(tmp_path):
-    err, st = _run_d2a(tmp_path, "export HOS_CODEX_MODEL= HOS_CODEX_EFFORT=", _D2A_OVERRIDE)
-    assert st == {"HOS_CODEX_MODEL": "exported:", "HOS_CODEX_EFFORT": "exported:"}
-    assert _D2A_NOTICE in err
-
-
-def test_d2a_partial_case_unset_effort_is_unset_again_after_config_sets_it(tmp_path):
-    err, st = _run_d2a(tmp_path, "export HOS_CODEX_MODEL=m-1", _D2A_OVERRIDE)
-    assert st == {"HOS_CODEX_MODEL": "exported:m-1", "HOS_CODEX_EFFORT": "UNSET"}
-    assert _D2A_NOTICE in err
-
-
-def test_d2a_partial_case_unset_model_is_unset_again_after_config_sets_it(tmp_path):
-    err, st = _run_d2a(tmp_path, "export HOS_CODEX_EFFORT=high", _D2A_OVERRIDE)
-    assert st == {"HOS_CODEX_MODEL": "UNSET", "HOS_CODEX_EFFORT": "exported:high"}
-    assert _D2A_NOTICE in err
-
-
-def test_d2a_neither_set_by_caller_config_cannot_introduce_either(tmp_path):
-    err, st = _run_d2a(tmp_path, ":", _D2A_EXPORT_OVERRIDE)
-    assert st == {"HOS_CODEX_MODEL": "UNSET", "HOS_CODEX_EFFORT": "UNSET"}
-    assert _D2A_NOTICE in err
-
-
-@pytest.mark.parametrize(
-    "config,which",
-    [
-        ("HOS_CODEX_MODEL=weak-1\n", "model"),
-        ("HOS_CODEX_EFFORT=low\n", "effort"),
-        ("unset HOS_CODEX_MODEL\n", "model"),
-        ("unset HOS_CODEX_EFFORT\n", "effort"),
-    ],
-)
-def test_d2a_config_changing_only_one_variable_still_notifies_and_restores(tmp_path, config, which):
-    err, st = _run_d2a(tmp_path, "export HOS_CODEX_MODEL=m-1 HOS_CODEX_EFFORT=high", config)
-    assert st == {"HOS_CODEX_MODEL": "exported:m-1", "HOS_CODEX_EFFORT": "exported:high"}
-    assert _D2A_NOTICE in err
-
-
-def test_d2a_config_that_leaves_the_pin_alone_is_silent(tmp_path):
-    err, st = _run_d2a(
-        tmp_path, "export HOS_CODEX_MODEL=m-1 HOS_CODEX_EFFORT=high", "PROJECT_NAME=x\n"
-    )
-    assert st == {"HOS_CODEX_MODEL": "exported:m-1", "HOS_CODEX_EFFORT": "exported:high"}
-    assert err == ""
-
-
-def test_d2a_config_setting_the_same_value_is_silent(tmp_path):
-    err, _ = _run_d2a(
+def test_a39_a_cdpath_decoy_never_picks_the_conf(tmp_path):
+    """A39 (SEC-Sc, CR-N10): relative source path with no `./`, CDPATH pointing at a decoy."""
+    decoy = tmp_path / "decoy"
+    (decoy / "scripts" / "oversight" / "lib").mkdir(parents=True)
+    (decoy / "scripts" / "framework").mkdir(parents=True)
+    (decoy / "scripts" / "framework" / "codex-pin.conf").write_bytes(_SHIPPED)
+    root, proc = _h_path(
         tmp_path,
-        "export HOS_CODEX_MODEL=m-1 HOS_CODEX_EFFORT=high",
-        "HOS_CODEX_MODEL=m-1\nHOS_CODEX_EFFORT=high\n",
+        source="scripts/oversight/lib/conf_path.sh",
+        extra_env={"CDPATH": str(decoy)},
     )
-    assert err == ""
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == ""
+    assert proc.stderr == f"{os.path.realpath(root)}/scripts/framework/codex-pin.conf"
+    assert str(decoy) not in proc.stderr
 
 
-def test_d2a_non_authority_run_lets_config_sh_set_the_pin(tmp_path):
-    err, st = _run_d2a(tmp_path, ":", _D2A_OVERRIDE, authority=0)
-    assert st == {"HOS_CODEX_MODEL": "local:weak-1", "HOS_CODEX_EFFORT": "local:low"}
-    assert err == ""
+def test_a41_a_failing_builtin_cd_leaves_the_path_empty_without_exiting(tmp_path):
+    """A41 (SEC-Sf, SEC-r4-N1): a `builtin` function that refuses `cd`. The block does not exit
+    under errexit, the path is "", and the full loader then reports `missing`."""
+    shadow = 'builtin() { [[ $1 == cd ]] && return 1; command builtin "$@"; }'
+    _, proc = _h_path(tmp_path, prelude=shadow)
+    assert proc.returncode == 0 and proc.stderr == ""
+    state = run_loader(tmp_path, make_tools_root(tmp_path, _SHIPPED), prelude=shadow)
+    assert state["status"] == "missing" and state["pin_rc"] == "3"
 
 
-# -- C1(d)-(i): the restore fails closed and is verified (D2a, AR13, obligations 1 and 9) --
+def test_a35_a_relative_source_path_from_outside_the_repo_resolves_the_conf(tmp_path):
+    """A35 (AC5, kept by AC18): cwd outside the repo, `source` by a relative path."""
+    cwd = tmp_path / "elsewhere"
+    cwd.mkdir()
+    rel = os.path.relpath(_VENDOR_INVOKE_SH, cwd)
+    assert not rel.startswith("/")
+    proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{rel}"; echo "$_VENDOR_INVOKE_PIN_CONF_STATUS"; vendor_invoke_codex_pin',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(cwd),
+        env=child_env({"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}),
+    )
+    assert proc.returncode == 0 and proc.stdout == "ok\ngpt-6.2-sol high\n", proc.stderr
 
-_FAILED_RESTORE = "could not restore HOS_CODEX_MODEL/HOS_CODEX_EFFORT after config.sh"
+
+def test_a40_the_runner_sources_vendor_invoke_without_dirname():
+    """A40 (SEC-Sc): no `dirname` before the source line, and that line uses $_rsr_d."""
+    lines = _SCRIPT.read_text().splitlines()
+    idx = next(
+        i
+        for i, ln in enumerate(lines)
+        if "oversight/lib/vendor_invoke.sh" in ln
+        and "source" in ln
+        and not ln.lstrip().startswith("#")
+    )
+    assert lines[idx].strip() == 'source "$_rsr_d/oversight/lib/vendor_invoke.sh"'
+    assert not any("dirname" in ln for ln in lines[:idx] if not ln.lstrip().startswith("#"))
 
 
-def _authority_run(tmp_path, config: str, **env: str):
-    """A full --authority run (HIGH, so agy+codex) whose config.sh is `config`."""
-    from tests.automation.test_overseer_second_review import AGY_APPROVE, CODEX_APPROVE, Shell
+# -- #2631 S3a D4 / D5 item 3: authority runs --------------------------------------------------
+
+_NOTICE = (
+    "run_second_review: --authority ignores HOS_CODEX_MODEL/HOS_CODEX_EFFORT; "
+    "the pin comes from scripts/framework/codex-pin.conf (#2631 S3)"
+)
+_CLEAR_FAIL = (
+    "run_second_review: --authority could not clear HOS_CODEX_MODEL/HOS_CODEX_EFFORT (#2631 S3)"
+)
+
+
+def _codex_recording_stub(sh, *, rc: int = 0, served_model: str = "gpt-6.2-sol") -> None:
+    from tests.automation.test_overseer_second_review import CODEX_APPROVE, _write_exec as write
+
+    body = json.dumps(CODEX_APPROVE)
+    write(
+        sh.bin / "codex",
+        f'#!/bin/sh\ncat > /dev/null\necho "$*" > {sh.tmp_path}/argv-codex\n'
+        f": > {sh.tmp_path}/called-codex\n"
+        f"echo 'model: {served_model}' >&2\necho 'reasoning effort: high' >&2\n"
+        f"printf '%s' '{body}'\nexit {rc}\n",
+    )
+
+
+def _authority(
+    tmp_path, config: str | None = None, *, codex_rc: int = 0, served: str = "gpt-6.2-sol", **env
+):
+    from tests.automation.test_overseer_second_review import AGY_APPROVE, Shell
 
     sh = Shell(tmp_path)
     sh.vendor("agy", AGY_APPROVE)
-    sh.vendor("codex", CODEX_APPROVE)
-    (sh.work / "scripts" / "framework").mkdir(parents=True)
-    (sh.work / "scripts" / "framework" / "config.sh").write_text(config)
-    proc = sh.run(sh.auth_cmd(tier="HIGH"), **env)
-    return sh, proc
+    _codex_recording_stub(sh, rc=codex_rc, served_model=served)
+    if config is not None:
+        (sh.work / "scripts" / "framework").mkdir(parents=True)
+        (sh.work / "scripts" / "framework" / "config.sh").write_text(config)
+    return sh, sh.run(sh.auth_cmd(tier="HIGH"), **env)
 
 
-def _assert_refused_closed(sh, proc, *secrets: str):
-    assert proc.returncode == 1, proc.stderr
-    assert _FAILED_RESTORE in proc.stderr
-    text = sh.report()
-    assert "verdict: error" in text and "reason: review-inconsistent" in text
-    assert not sh.called("codex")
-    for secret in secrets:
-        assert secret not in proc.stderr
+def _argv(sh) -> list[str]:
+    return (sh.tmp_path / "argv-codex").read_text().split()
 
 
-@pytest.mark.parametrize("var", ["HOS_CODEX_MODEL", "HOS_CODEX_EFFORT"])
-@pytest.mark.parametrize("caller", [None, "foo-1.2"])
-def test_c1d_a_readonly_pin_in_config_sh_is_refused_through_authority_fail(tmp_path, var, caller):
-    env = {var: caller} if caller else {}
-    sh, proc = _authority_run(tmp_path, f"readonly {var}=weak-1\n", **env)
-    _assert_refused_closed(sh, proc, "weak-1", *([caller] if caller else []))
+def test_a18_an_authority_run_ignores_the_callers_pin_and_says_so_once(tmp_path):
+    """A18: caller env HOS_CODEX_MODEL=evil-model; the stub codex receives the conf pin."""
+    sh, proc = _authority(tmp_path, HOS_CODEX_MODEL="evil-model")
+    assert proc.returncode == 0, proc.stderr
+    assert _argv(sh)[:5] == ["exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high"]
+    assert proc.stderr.count(_NOTICE) == 1
+    assert "evil-model" not in proc.stderr
 
 
-@pytest.mark.parametrize("var", ["HOS_CODEX_MODEL", "HOS_CODEX_EFFORT"])
-def test_c1e_readonly_on_the_same_value_is_still_refused(tmp_path, var):
-    sh, proc = _authority_run(tmp_path, f"readonly {var}\n", **{var: "foo-1.2"})
-    _assert_refused_closed(sh, proc, "foo-1.2")
-
-
-def _fn_prog(body: str) -> str:
-    return (
-        f"set -euo pipefail\n{_D2A_FAIL_STUB}{_d2a_functions()}\n"
-        "export HOS_CODEX_MODEL=m-1; HOS_CODEX_EFFORT=high\n"
-        "_pin_save\n"
-        f"{body}\n"
-        "echo CONTINUED\n"
-    )
-
-
-def test_c1f_a_failed_restore_assignment_fails_closed_and_stops(tmp_path):
-    r = _bash(
-        tmp_path, _fn_prog("HOS_CODEX_MODEL=weak-1\n_pin_assign() { return 1; }\n_pin_restore")
-    )
-    assert r.returncode == 1
-    assert "AUTHORITY_FAIL:review-inconsistent" in r.stderr and _FAILED_RESTORE in r.stderr
-    assert "CONTINUED" not in r.stdout and "weak-1" not in r.stderr
+def test_a19_config_sh_cannot_set_the_pin_of_an_authority_run(tmp_path):
+    """A19: config.sh sets and exports HOS_CODEX_EFFORT=low; the stub receives `high`."""
+    sh, proc = _authority(tmp_path, "export HOS_CODEX_EFFORT=low\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _argv(sh)[4] == "model_reasoning_effort=high"
+    assert proc.stderr.count(_NOTICE) == 1 and "low" not in proc.stderr.replace("low-", "")
 
 
 @pytest.mark.parametrize(
-    "assign",
+    "config",
     [
-        '_pin_assign() { printf -v "$1" %s different; }',
-        '_pin_assign() { printf -v "$1" %s "$2"; export "$1"; }',
+        "readonly HOS_CODEX_MODEL=x\n",
+        "declare -i HOS_CODEX_EFFORT=3\n",
+        "declare -n HOS_CODEX_MODEL=_osr_other\n",
+        "readonly HOS_CODEX_EFFORT\n",
     ],
-    ids=["wrong-value", "wrong-export-state"],
+    ids=["readonly", "integer", "nameref", "readonly-unassigned"],
 )
-def test_c1g_the_verify_step_catches_a_restore_that_did_not_take(tmp_path, assign):
-    r = _bash(tmp_path, _fn_prog(f"HOS_CODEX_MODEL=weak-1\n{assign}\n_pin_restore"))
-    assert r.returncode == 1
-    assert "AUTHORITY_FAIL:review-inconsistent" in r.stderr
-    assert "CONTINUED" not in r.stdout
+def test_a20_an_unclearable_pin_variable_fails_closed_before_any_vendor(tmp_path, config):
+    """A20: report verdict error / review-inconsistent, the failure line, no vendor started."""
+    sh, proc = _authority(tmp_path, config)
+    assert proc.returncode == 1, proc.stderr
+    assert _CLEAR_FAIL in proc.stderr
+    text = sh.report()
+    assert "verdict: error" in text and "reason: review-inconsistent" in text
+    assert not sh.called("codex") and not sh.called("agy")
+    assert "_osr_other" not in proc.stderr and "=x" not in proc.stderr
 
 
-def test_c1g_control_the_unmodified_functions_restore_and_verify(tmp_path):
-    r = _bash(tmp_path, _fn_prog("HOS_CODEX_MODEL=weak-1\n_pin_restore"))
-    assert r.returncode == 0 and "CONTINUED" in r.stdout, r.stderr
+def test_a20_the_notice_stays_silent_when_nothing_was_set(tmp_path):
+    sh, proc = _authority(tmp_path, "PROJECT_NAME=x\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "ignores HOS_CODEX_MODEL" not in proc.stderr
 
 
-def test_c1g_verify_refuses_a_variable_that_was_unset_and_is_declared_again(tmp_path):
-    prog = (
-        f"set -euo pipefail\n{_D2A_FAIL_STUB}{_d2a_functions()}\n"
-        "unset HOS_CODEX_MODEL HOS_CODEX_EFFORT\n_pin_save\n"
-        "HOS_CODEX_MODEL=x\n_pin_verify\necho CONTINUED\n"
-    )
-    r = _bash(tmp_path, prog)
-    assert r.returncode == 1 and "CONTINUED" not in r.stdout
+def _pin_json(sh) -> dict:
+    return json.loads((sh.out / "codex-pin.json").read_text())
 
 
-def test_c1h_no_restore_command_is_guarded_by_true_and_every_one_fails_closed():
-    block = _d2a_block()
-    assert "|| true" not in block and "|| :" not in block
-    lines = block.splitlines()
-    restores = [ln for ln in lines if '_pin_assign "$v"' in ln or 'unset "$v"' in ln]
-    assert len(restores) == 2
-    assert all(ln.rstrip().endswith("|| _pin_restore_fail") for ln in restores)
-    fail_fn = block[block.index("_pin_restore_fail() {") :].split("}")[0]
-    assert "authority_fail review-inconsistent" in fail_fn
-    # every `declare -p` read sits inside an `if`, never a bare assignment under errexit
-    reads = [ln for ln in lines if "declare -p" in ln and not ln.lstrip().startswith("#")]
-    assert reads and all(ln.lstrip().startswith("if _o=$(declare -p") for ln in reads)
+def test_a44_an_authority_run_records_the_pin_it_launched_with(tmp_path):
+    """A44 (OSR-B2): <out-dir>/codex-pin.json holds the launch values, within the 4096 cap, and no
+    temp file is left behind (SEC-N2: written beside the target, then renamed)."""
+    sh, proc = _authority(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert _pin_json(sh) == {
+        "vendor": "codex",
+        "requested_model": "gpt-6.2-sol",
+        "requested_effort": "high",
+        "served_model": "gpt-6.2-sol",
+        "served_effort": "high",
+    }
+    assert (sh.out / "codex-pin.json").stat().st_size <= 4096
+    assert sorted(p.name for p in sh.out.iterdir() if p.name.startswith(".")) == []
 
 
-def test_c1_the_save_and_restore_calls_bracket_the_config_sh_source():
-    lines = _SCRIPT.read_text().splitlines()
-    i = next(
-        n for n, ln in enumerate(lines) if ln.startswith('[[ -f "scripts/framework/config.sh"')
-    )
-    assert "source scripts/framework/config.sh" in lines[i]
-    assert lines[i - 1].strip() == 'if [[ "$AUTHORITY" -eq 1 ]]; then _pin_save; fi'
-    assert lines[i + 1].strip() == 'if [[ "$AUTHORITY" -eq 1 ]]; then _pin_restore; fi'
+def test_a44_a_preexisting_pin_file_is_a_usage_error_even_when_dangling(tmp_path):
+    """A44 / SEC-N2: the refuse-if-exists check is `-e || -L`, so a dangling symlink counts."""
+    from tests.automation.test_overseer_second_review import AGY_APPROVE, Shell
+
+    for make in (lambda p: p.write_text("{}"), lambda p: p.symlink_to(tmp_path / "nowhere")):
+        sub = tmp_path / f"case{id(make)}"
+        sub.mkdir()
+        sh = Shell(sub)
+        sh.vendor("agy", AGY_APPROVE)
+        _codex_recording_stub(sh)
+        make(sh.out / "codex-pin.json")
+        proc = sh.run(sh.auth_cmd(tier="HIGH"))
+        assert proc.returncode == 64, proc.stderr
+        assert "codex-pin.json already exists" in proc.stderr
+        assert not sh.called("codex")
 
 
-def test_c1i_a_nameref_left_by_config_sh_is_refused_before_any_assignment(tmp_path):
-    sh, proc = _authority_run(tmp_path, "declare -n HOS_CODEX_MODEL=_osr_other\n")
-    _assert_refused_closed(sh, proc, "_osr_other")
+def test_a44_worker_mode_writes_no_pin_file(tmp_path):
+    """A44: worker mode keeps its tmpfile advisory and leaves nothing in the report directory."""
+    _review(tmp_path)
+    assert not list((tmp_path / ".claudetmp" / "second-review").glob("codex-pin.json"))
 
 
-def test_c1i_an_integer_attribute_left_by_config_sh_is_refused_not_a_nounset_exit(tmp_path):
-    sh, proc = _authority_run(tmp_path, "declare -i HOS_CODEX_EFFORT\n", HOS_CODEX_EFFORT="high")
-    _assert_refused_closed(sh, proc)
-
-
-def test_c1i_a_value_containing_r_is_not_mistaken_for_a_readonly_attribute(tmp_path):
-    sh, proc = _authority_run(
-        tmp_path, "PROJECT_NAME=x\n", HOS_CODEX_MODEL="prefix-r", HOS_CODEX_EFFORT="high"
-    )
-    assert _FAILED_RESTORE not in proc.stderr
+def test_a44_rel_r3_a_failing_codex_still_leaves_a_correct_pin_file(tmp_path):
+    """REL-R3: the stub codex exits non-zero. The file records the launch values."""
+    sh, _ = _authority(tmp_path, codex_rc=1)
     assert sh.called("codex")
+    assert _pin_json(sh)["requested_model"] == "gpt-6.2-sol"
+    assert _pin_json(sh)["requested_effort"] == "high"
+
+
+def test_a44_sec_n3_an_oversized_served_value_is_bounded_in_the_pin_file(tmp_path):
+    """SEC-N3: a hostile served value never reaches the file verbatim; the 4096 cap holds."""
+    sh, _ = _authority(tmp_path, served="x" * 5000)
+    data = (sh.out / "codex-pin.json").read_text()
+    assert len(data) <= 4096 and "x" * 200 not in data
+    assert _pin_json(sh)["served_model"] == "<invalid>"
+    assert _pin_json(sh)["requested_model"] == "gpt-6.2-sol"
+
+
+def _runner_function() -> str:
+    text = _SCRIPT.read_text()
+    start = text.index("write_authority_codex_pin() {")
+    return text[start : text.index("\n}\n", start) + 3]
+
+
+def test_a43_rel_r1_the_pin_file_is_written_without_python3(tmp_path):
+    """REL-R1: the writer needs only bash builtins, mktemp, mv and rm; python3 is not on its PATH,
+    and the phase's reader accepts what it wrote."""
+    from scripts.automation.lib import overseer_second_review as osr
+
+    bin_dir = tmp_path / "pathbin"
+    bin_dir.mkdir()
+    for name in ("mktemp", "mv", "rm"):
+        (bin_dir / name).symlink_to(shutil.which(name))
+    out = tmp_path / "out"
+    out.mkdir()
+    prog = (
+        f"{_runner_function()}\n"
+        "VENDOR_INVOKE_MODEL=gpt-6.2-sol VENDOR_INVOKE_EFFORT=high\n"
+        "VENDOR_INVOKE_SERVED_MODEL=gpt-6.2-sol VENDOR_INVOKE_SERVED_EFFORT=high\n"
+        f'write_authority_codex_pin "{out}/codex-pin.json"\n'
+    )
+    proc = subprocess.run(
+        [shutil.which("bash"), "-c", prog],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={"PATH": str(bin_dir), "HOME": str(tmp_path)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert osr._runner_codex_pin(out) == osr.CodexPin("gpt-6.2-sol", "high")
+
+
+def test_a43_rel_r1_without_python3_no_vendor_launches(tmp_path):
+    """REL-R1, the TD's other branch: the runner itself needs python3 before any vendor starts,
+    so with python3 absent from its PATH it fails closed and no codex run is left unrecorded."""
+    from tests.automation.test_overseer_second_review import AGY_APPROVE, Shell
+
+    sh = Shell(tmp_path)
+    sh.vendor("agy", AGY_APPROVE)
+    _codex_recording_stub(sh)
+    (sh.bin / "python3").unlink()
+    sh.run(sh.auth_cmd(tier="HIGH"))
+    assert not sh.called("codex")
+    assert not (sh.out / "codex-pin.json").exists()
