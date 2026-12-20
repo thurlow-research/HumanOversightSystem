@@ -66,6 +66,15 @@ CORPUS: list[tuple[str, bytes, tuple[str, str] | None]] = [
     ("unknown-key", b"model=m1\neffort=high\nfoo=bar\n", None),
     ("empty-file", b"", None),
     ("only-newline", b"\n", None),
+    # Boundary cases that pin each grammar rule at its edge (unit-test round 1, mutation survivors).
+    ("tilde-and-space-in-comment", b"# ~ x ~\nmodel=m1\neffort=low\n", ("m1", "low")),
+    ("two-effort-lines-equal", b"model=m1\neffort=high\neffort=high\n", None),
+    ("two-effort-lines-differ", b"model=m1\neffort=high\neffort=low\n", None),
+    ("model-leading-dot", b"model=.m1\neffort=high\n", None),
+    ("model-leading-underscore", b"model=_m1\neffort=high\n", None),
+    ("model-leading-colon", b"model=:m1\neffort=high\n", None),
+    ("model-trailing-garbage-char", b"model=m1!\neffort=high\n", None),
+    ("effort-trailing-garbage-char", b"model=m1\neffort=high!\n", None),
 ]
 
 _PROGRAM = r"""

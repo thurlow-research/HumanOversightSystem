@@ -812,3 +812,110 @@ def test_n4_a_failed_pin_file_write_is_non_fatal_and_says_so_once(tmp_path):
     assert proc.stderr.count(line) == 1, proc.stderr
     assert proc.returncode == 0, proc.stderr
     assert sh.called("codex") and not (sh.out / "codex-pin.json").exists()
+
+
+# -- unit-test round 1 (2631-S3a): mutation-survivor killers ---------------------------------
+
+
+def test_a17_an_invalid_conf_names_the_effort_variable_only_when_that_variable_is_set(tmp_path):
+    """The conf is named only for a value that came from the conf: an explicit, bad
+    HOS_CODEX_EFFORT is named as itself even though the conf is also invalid; an unset one names
+    the file."""
+    root = make_tools_root(tmp_path, b"model=sentinel-value-1\n")  # no effort line: invalid
+    script = root / "scripts" / "oversight" / "lib" / "vendor_invoke.sh"
+    r = _call(tmp_path, {"HOS_CODEX_MODEL": "m1", "HOS_CODEX_EFFORT": "High"}, script=script)
+    assert "rc=1 class=harness detail=model_config_invalid" in r.stderr, r.stderr
+    assert "HOS_CODEX_EFFORT is empty or malformed" in r.stderr
+    assert "codex-pin.conf" not in r.stderr
+    r2 = _call(tmp_path, {"HOS_CODEX_MODEL": "m1"}, script=script)
+    assert "rc=1 class=harness detail=model_config_invalid" in r2.stderr, r2.stderr
+    assert "scripts/framework/codex-pin.conf" in r2.stderr
+    assert "HOS_CODEX_EFFORT" not in r2.stderr
+
+
+def _write_pin_direct(tmp_path, *, model, effort, served_model="", served_effort="", prelude=""):
+    """Run write_authority_codex_pin (extracted verbatim from the runner) on chosen values."""
+    import shlex
+
+    out = tmp_path / "direct-out"
+    out.mkdir(exist_ok=True)
+    dest = out / "codex-pin.json"
+    prog = (
+        f"{prelude}\n{_runner_function()}\n"
+        f"VENDOR_INVOKE_MODEL={shlex.quote(model)} VENDOR_INVOKE_EFFORT={shlex.quote(effort)}\n"
+        f"VENDOR_INVOKE_SERVED_MODEL={shlex.quote(served_model)}\n"
+        f"VENDOR_INVOKE_SERVED_EFFORT={shlex.quote(served_effort)}\n"
+        f'write_authority_codex_pin "{dest}"\n'
+    )
+    proc = subprocess.run(
+        [shutil.which("bash"), "-c", prog],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=child_env({"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}),
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(dest.read_text())
+    dest.unlink()
+    return data
+
+
+@pytest.mark.parametrize(
+    "model,effort,want_model,want_effort",
+    [
+        ("a b", "high", "", "high"),
+        ("-m1", "high", "", "high"),
+        ("m1!", "high", "", "high"),
+        ("a" * 129, "high", "", "high"),
+        ("a" * 128, "high", "a" * 128, "high"),
+        ("m1", "High", "m1", ""),
+        ("m1", "high2", "m1", ""),
+        ("m1", "a" * 33, "m1", ""),
+        ("m1", "a" * 32, "m1", "a" * 32),
+        ("m1", "", "m1", ""),
+    ],
+)
+def test_the_authority_pin_file_writes_a_requested_value_only_when_it_fits_the_pin_pattern(
+    tmp_path, model, effort, want_model, want_effort
+):
+    """An invalid requested value is written empty (so the phase reads the file as invalid) and is
+    never copied through: the pattern is applied to the requested values, not only the served."""
+    data = _write_pin_direct(tmp_path, model=model, effort=effort)
+    assert data["vendor"] == "codex"
+    assert (data["requested_model"], data["requested_effort"]) == (want_model, want_effort)
+
+
+@pytest.mark.parametrize(
+    "served_model,served_effort,want_model,want_effort",
+    [
+        ("", "", "", ""),
+        ("m1", "high", "m1", "high"),
+        ("a" * 128, "a" * 32, "a" * 128, "a" * 32),
+        ("a" * 129, "high", "<invalid>", "high"),
+        ("m 1", "high", "<invalid>", "high"),
+        ("m1", "High", "m1", "<invalid>"),
+        ("m1", "a" * 33, "m1", "<invalid>"),
+        ("m1", "hi gh", "m1", "<invalid>"),
+    ],
+)
+def test_the_authority_pin_file_bounds_each_served_value_independently(
+    tmp_path, served_model, served_effort, want_model, want_effort
+):
+    data = _write_pin_direct(
+        tmp_path, model="m1", effort="high", served_model=served_model, served_effort=served_effort
+    )
+    assert (data["served_model"], data["served_effort"]) == (want_model, want_effort)
+    assert (data["requested_model"], data["requested_effort"]) == ("m1", "high")
+
+
+def test_the_authority_pin_file_ignores_a_callers_nocasematch(tmp_path):
+    """`[a-z]` matches uppercase under nocasematch; the writer must switch it off itself."""
+    data = _write_pin_direct(
+        tmp_path,
+        model="m1",
+        effort="HIGH",
+        served_model="m1",
+        served_effort="HIGH",
+        prelude="shopt -s nocasematch",
+    )
+    assert data["requested_effort"] == "" and data["served_effort"] == "<invalid>"
