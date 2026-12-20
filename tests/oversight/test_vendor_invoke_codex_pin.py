@@ -794,24 +794,30 @@ def test_a43_rel_r1_without_python3_no_vendor_launches(tmp_path):
 
 
 def test_n4_a_failed_pin_file_write_is_non_fatal_and_says_so_once(tmp_path):
-    """N4: the writer's rename fails. The run still completes, one fixed stderr line names it
-    (no values), and the pin file is absent."""
+    """N4: the writer cannot create its file (the codex stub makes the out dir read-only just
+    before the writer runs; the tools are fixed absolute paths, so a PATH stub can no longer inject
+    the failure). The run still completes, one fixed stderr line names it (no values), and the pin
+    file is absent."""
     from tests.automation.test_overseer_second_review import AGY_APPROVE, Shell
-    from tests.automation.test_overseer_second_review import _write_exec as write
 
     sh = Shell(tmp_path)
     sh.vendor("agy", AGY_APPROVE)
     _codex_recording_stub(sh)
-    (sh.bin / "mv").unlink()
-    write(sh.bin / "mv", "#!/bin/sh\nexit 1\n")
-    proc = sh.run(sh.auth_cmd(tier="HIGH"))
+    stub = sh.bin / "codex"
+    stub.write_text(
+        stub.read_text().replace("cat > /dev/null\n", f"cat > /dev/null\n/bin/chmod 555 {sh.out}\n", 1)
+    )
+    try:
+        proc = sh.run(sh.auth_cmd(tier="HIGH"))
+    finally:
+        sh.out.chmod(0o755)
     line = (
         "run_second_review: could not write codex-pin.json; "
         "the overseer phase will record nothing (#2631 S3)"
     )
     assert proc.stderr.count(line) == 1, proc.stderr
     assert proc.returncode == 0, proc.stderr
-    assert sh.called("codex") and not (sh.out / "codex-pin.json").exists()
+    assert sh.called("codex") and not (sh.out / "codex-pin.json").is_file()
 
 
 # -- unit-test round 1 (2631-S3a): mutation-survivor killers ---------------------------------
@@ -883,6 +889,22 @@ def test_the_authority_pin_file_writes_a_requested_value_only_when_it_fits_the_p
     data = _write_pin_direct(tmp_path, model=model, effort=effort)
     assert data["vendor"] == "codex"
     assert (data["requested_model"], data["requested_effort"]) == (want_model, want_effort)
+
+
+def test_the_authority_pin_writer_ignores_path_shims_and_shell_functions(tmp_path):
+    """CWE-426: mktemp/mv/rm come from fixed absolute paths, so neither a PATH-earlier stub nor a
+    shell function of the same name runs, and the pin file is still written correctly."""
+    bindir = tmp_path / "shim"
+    bindir.mkdir()
+    marker = tmp_path / "marker"
+    for name in ("mktemp", "mv", "rm"):
+        stub = bindir / name
+        stub.write_text(f'#!/bin/sh\necho {name} >> "{marker}"\nexit 1\n')
+        stub.chmod(0o755)
+    prelude = f'PATH="{bindir}:$PATH"\nmktemp() {{ echo fn >> "{marker}"; return 1; }}\nmv() {{ echo fn >> "{marker}"; return 1; }}\nrm() {{ echo fn >> "{marker}"; return 1; }}'
+    data = _write_pin_direct(tmp_path, model="m1", effort="high", prelude=prelude)
+    assert (data["requested_model"], data["requested_effort"]) == ("m1", "high")
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize(

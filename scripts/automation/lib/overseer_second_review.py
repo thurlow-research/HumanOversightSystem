@@ -1398,8 +1398,14 @@ class _Ctx:
 
     def run_bash(self, argv: Sequence[str], timeout: Optional[float]) -> CmdResult:
         """Run a bash script by absolute interpreter, with the inherited environment minus the
-        variables that make a bash start-up execute caller-chosen code (ARCH-O3, SEC-N1)."""
-        env = {k: v for k, v in os.environ.items() if k not in _BASH_STARTUP_ENV}
+        variables that make a bash start-up execute caller-chosen code (ARCH-O3, SEC-N1) and every
+        exported-function variable (`BASH_FUNC_*`, CWE-94), which bash imports as a function that
+        overrides the command of the same name in the script."""
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in _BASH_STARTUP_ENV and not k.startswith("BASH_FUNC_")
+        }
         return self.run([_PIN_BASH, *argv], timeout, env)
 
     def git(self, *args: str) -> CmdResult:

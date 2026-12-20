@@ -213,7 +213,7 @@ _vi_d="${BASH_SOURCE[0]}"
 [[ "$_vi_d" == */* ]] && _vi_d="${_vi_d%/*}" || _vi_d=.
 _vi_d="${_vi_d:-/}"
 [[ "$_vi_d" == /* ]] || _vi_d="./$_vi_d"
-_vi_r="$(CDPATH= builtin cd -P -- "$_vi_d/../.." && builtin pwd -P)" || _vi_r=""
+_vi_r="$(CDPATH='' builtin cd -P -- "$_vi_d/../.." && builtin pwd -P)" || _vi_r=""
 _VENDOR_INVOKE_CODEX_PIN_CONF=""
 if [[ -n "$_vi_r" ]]; then _VENDOR_INVOKE_CODEX_PIN_CONF="$_vi_r/framework/codex-pin.conf"; fi
 unset _vi_d _vi_r

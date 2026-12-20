@@ -1074,12 +1074,17 @@ write_authority_codex_pin() {
     if [[ -n "$VENDOR_INVOKE_SERVED_EFFORT" ]]; then
         if [[ "$VENDOR_INVOKE_SERVED_EFFORT" =~ $effort_re ]]; then se="$VENDOR_INVOKE_SERVED_EFFORT"; else se="<invalid>"; fi
     fi
-    tmp=$(mktemp "${dest%/*}/.codex-pin.XXXXXX") || return 1
+    # Fixed absolute paths (CWE-426): this runs in the credentialed authority shell, so a bare
+    # name would resolve through the inherited PATH, and an absolute path also bypasses any
+    # shell function of the same name.
+    local _mktemp=/bin/mktemp _mv=/bin/mv _rm=/bin/rm
+    [[ -x "$_mktemp" && -x "$_mv" && -x "$_rm" ]] || return 1
+    tmp=$("$_mktemp" "${dest%/*}/.codex-pin.XXXXXX") || return 1
     if printf '{"vendor": "codex", "requested_model": "%s", "requested_effort": "%s", "served_model": "%s", "served_effort": "%s"}\n' \
-        "$req_m" "$req_e" "$sm" "$se" > "$tmp" && mv -f -- "$tmp" "$dest"; then
+        "$req_m" "$req_e" "$sm" "$se" > "$tmp" && "$_mv" -f -- "$tmp" "$dest"; then
         return 0
     fi
-    rm -f -- "$tmp"
+    "$_rm" -f -- "$tmp"
     return 1
 }
 

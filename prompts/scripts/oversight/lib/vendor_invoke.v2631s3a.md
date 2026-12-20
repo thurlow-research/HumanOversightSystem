@@ -91,3 +91,16 @@ list any TD rule you could not implement as written (do not silently deviate —
 ## Refinements
 
 (Recorded below as review iterations occur.)
+
+### Round R11 (bounce, 2026-12-20)
+
+Human-proxy decision (PR #2711, 2026-12-20T06:03Z, #2654 ruling 3) authorizes exactly three fixes:
+1. CWE-426: `write_authority_codex_pin` in `scripts/run_second_review.sh` calls `mktemp`, `mv` and
+   `rm` by fixed absolute path (`/bin/...`), fail-closed `return 1` if not executable, so neither
+   PATH nor a same-named shell function chooses them. Test: PATH stubs and shell functions are
+   not called and the pin file is still written.
+2. CWE-94: `_Ctx.run_bash` in `scripts/automation/lib/overseer_second_review.py` also drops every
+   env key starting with `BASH_FUNC_`. Test pins the prefix rule (`XBASH_FUNC_`, `BASH_FUNCX` kept).
+3. shellcheck SC1007: `scripts/oversight/lib/vendor_invoke.sh` uses `CDPATH='' builtin cd`.
+Doc currency: TD-2631-S3 updated only where it describes the writer's tools, run_bash's env scrub
+and the `CDPATH` idiom. Nothing else changed.

@@ -5623,6 +5623,22 @@ def test_sec_n1_the_phases_bash_launches_use_an_absolute_bash_and_a_scrubbed_env
         assert not {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH"} & set(env)
 
 
+def test_cwe94_run_bash_drops_exported_function_variables_but_keeps_near_misses(h, monkeypatch):
+    """CWE-94: BASH_FUNC_<name>%% (an exported shell function) never reaches the child env; the
+    prefix rule is exact, so XBASH_FUNC_ and BASH_FUNCX are kept."""
+    monkeypatch.setenv("BASH_FUNC_mktemp%%", "() { echo pwned; }")
+    monkeypatch.setenv("BASH_FUNC_rm%%", "() { echo pwned; }")
+    monkeypatch.setenv("XBASH_FUNC_keep", "1")
+    monkeypatch.setenv("BASH_FUNCX", "1")
+    h.set_tier("MEDIUM")
+    assert h.run()["verdict"] == "approve"
+    assert len(h.bash_envs) == 3
+    for env in h.bash_envs:
+        assert env is not None
+        assert not [k for k in env if k.startswith("BASH_FUNC_")]
+        assert env["XBASH_FUNC_keep"] == "1" and env["BASH_FUNCX"] == "1"
+
+
 def test_item4_the_pin_file_reader_loops_over_short_reads(tmp_path, monkeypatch):
     """A regular file delivered in 1-byte chunks is read whole; one over the cap is refused."""
     path = tmp_path / "f"
