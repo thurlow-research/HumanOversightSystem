@@ -609,7 +609,8 @@ _CLEAR_FAIL = (
 
 
 def _codex_recording_stub(sh, *, rc: int = 0, served_model: str = "gpt-6.2-sol") -> None:
-    from tests.automation.test_overseer_second_review import CODEX_APPROVE, _write_exec as write
+    from tests.automation.test_overseer_second_review import CODEX_APPROVE
+    from tests.automation.test_overseer_second_review import _write_exec as write
 
     body = json.dumps(CODEX_APPROVE)
     write(
@@ -786,6 +787,28 @@ def test_a43_rel_r1_without_python3_no_vendor_launches(tmp_path):
     sh.vendor("agy", AGY_APPROVE)
     _codex_recording_stub(sh)
     (sh.bin / "python3").unlink()
-    sh.run(sh.auth_cmd(tier="HIGH"))
-    assert not sh.called("codex")
+    proc = sh.run(sh.auth_cmd(tier="HIGH"))
+    assert proc.returncode != 0 or "python3" in proc.stderr
+    assert not sh.called("codex") and not sh.called("agy")
     assert not (sh.out / "codex-pin.json").exists()
+
+
+def test_n4_a_failed_pin_file_write_is_non_fatal_and_says_so_once(tmp_path):
+    """N4: the writer's rename fails. The run still completes, one fixed stderr line names it
+    (no values), and the pin file is absent."""
+    from tests.automation.test_overseer_second_review import AGY_APPROVE, Shell
+    from tests.automation.test_overseer_second_review import _write_exec as write
+
+    sh = Shell(tmp_path)
+    sh.vendor("agy", AGY_APPROVE)
+    _codex_recording_stub(sh)
+    (sh.bin / "mv").unlink()
+    write(sh.bin / "mv", "#!/bin/sh\nexit 1\n")
+    proc = sh.run(sh.auth_cmd(tier="HIGH"))
+    line = (
+        "run_second_review: could not write codex-pin.json; "
+        "the overseer phase will record nothing (#2631 S3)"
+    )
+    assert proc.stderr.count(line) == 1, proc.stderr
+    assert proc.returncode == 0, proc.stderr
+    assert sh.called("codex") and not (sh.out / "codex-pin.json").exists()

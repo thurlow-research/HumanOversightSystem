@@ -69,8 +69,8 @@
 # leaves both empty, which the launch refuses (model_config_invalid). HOS_CODEX_MODEL /
 # HOS_CODEX_EFFORT override them in WORKER runs only (`${VAR-default}`: an
 # exported-but-EMPTY value is NOT replaced by the default, it is refused); a
-# `run_second_review.sh --authority` run unsets both, so the conf alone decides (D4). `-m` and `-c` override config.toml's model and
-# reasoning effort; other codex config (CODEX_HOME, model_provider, base_url)
+# `run_second_review.sh --authority` run unsets both, so the conf alone decides (D4).
+# `-m` and `-c` override config.toml's model and reasoning effort; other codex config (CODEX_HOME, model_provider, base_url)
 # still applies and is NOT pinned by this change. The recorded values report what
 # the CLI requested and said it served, not a server-side guarantee. Fail closed:
 # before the binary is started, an empty / malformed model (<=128 bytes,

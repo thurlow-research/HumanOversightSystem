@@ -21,7 +21,7 @@ _SHIPPED_CONF = (_REPO_ROOT / "scripts" / "framework" / "codex-pin.conf").read_b
 
 _OK = b"model=gpt-6.2-sol\neffort=high\n"
 _PAIR = ("gpt-6.2-sol", "high")
-_CRED_MODEL = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"  # 4 + 36 alphanumerics/underscore
+_CRED_MODEL = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"  # pragma: allowlist secret
 
 # (name, raw bytes, expected (model, effort) or None). The covered catalogue IDs are A3-A14.
 CORPUS: list[tuple[str, bytes, tuple[str, str] | None]] = [

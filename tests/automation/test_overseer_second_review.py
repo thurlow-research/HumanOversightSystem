@@ -5355,3 +5355,15 @@ def test_sr_b_m1_an_agy_only_record_is_written_with_codex_pin_none_and_no_pin_ch
     assert "codex pin mismatch" not in capsys.readouterr().err
     rec = h.record("agy")
     assert rec["codex_model"] is None and rec["codex_effort"] is None
+
+
+def test_sf2_codex_pin_mismatch_names_primed_none_and_never_a_value(tmp_path, capsys):
+    """SF2: a runner pin is present but the primed pin is None: token `primed-none`."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    runner = osr.CodexPin("m1", "high")
+    assert osr._codex_pin_mismatch(run_dir, runner, None) == "primed-none"
+    assert osr._codex_pin_mismatch(run_dir, runner, osr.CodexPin("m1", "high")) is None
+    assert osr._codex_pin_mismatch(run_dir, runner, osr.CodexPin("m2", "high")) == "differs"
+    assert osr._codex_pin_mismatch(run_dir, None, runner) == "missing"
+    assert capsys.readouterr().err == ""

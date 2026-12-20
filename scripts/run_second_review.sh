@@ -829,7 +829,8 @@ if detail == "prompt_too_large":
 elif detail == "model_config_invalid":
     summary = (
         "The codex model/effort configuration was refused before launch: check "
-        "HOS_CODEX_MODEL and HOS_CODEX_EFFORT. The run never launched, so no review "
+        "scripts/framework/codex-pin.conf (authority runs ignore HOS_CODEX_MODEL and "
+        "HOS_CODEX_EFFORT; worker runs read them). The run never launched, so no review "
         "was produced."
     )
 elif detail == "model_rejected":
@@ -1185,7 +1186,9 @@ Return JSON only:
     # (this function runs in a $(...) subshell). Values come from codex's stderr, so
     # they are serialised with json.dumps, never concatenated.
     if [[ -n "$model_file" && "$AUTHORITY" -eq 1 ]]; then
-        write_authority_codex_pin "$model_file" || :
+        # Non-fatal by design: the phase reads a missing file as "missing" and writes no record.
+        write_authority_codex_pin "$model_file" \
+            || echo "run_second_review: could not write codex-pin.json; the overseer phase will record nothing (#2631 S3)" >&2
     elif [[ -n "$model_file" ]]; then
         python3 -c 'import json, sys; print(json.dumps(dict(zip(("vendor", "requested_model", "requested_effort", "served_model", "served_effort"), ["codex"] + sys.argv[1:5]))))' \
             "$VENDOR_INVOKE_MODEL" "$VENDOR_INVOKE_EFFORT" "$VENDOR_INVOKE_SERVED_MODEL" "$VENDOR_INVOKE_SERVED_EFFORT" \
