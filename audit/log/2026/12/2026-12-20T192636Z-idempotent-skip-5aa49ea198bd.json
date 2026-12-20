@@ -1,0 +1,1 @@
+{"decision":"HUMAN_REQUIRED","event":"idempotent-skip","head_sha":"0dd11ab35ce247f6ae5a36e5a69e75012618035f","pr":2711,"reason":"1215: verdict 6432016639 (19:20Z) already on this head; same reused OSR run; no new non-App entry since (newest is ScottThurlow approval 19:07Z); awaiting human Merge","timestamp":"2026-12-20T19:26:36Z"}
