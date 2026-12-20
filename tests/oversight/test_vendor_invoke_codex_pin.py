@@ -993,3 +993,155 @@ def test_item3_the_pin_writer_is_errexit_safe_and_writes_empty_for_a_bad_request
     assert proc.returncode == 0 and "DONE" in proc.stdout, proc.stderr
     data = json.loads((out / "codex-pin.json").read_text())
     assert data["requested_model"] == "" and data["requested_effort"] == ""
+
+
+# -- unit-test round 2 (2631-S3a bounce round): writer tool-path mutation killers ---------------
+
+
+def _run_writer_with_tools(tmp_path, *, tools=None, prelude="", pty_stdin=None):
+    """Run write_authority_codex_pin (extracted verbatim) with chosen absolute-tool paths.
+
+    `tools` maps mktemp/mv/rm to a replacement path for the writer's fixed `/bin/<name>`; it
+    returns (completed process, out dir). The writer's return status is printed as `rc=<n>`.
+    """
+    out = tmp_path / "wout"
+    out.mkdir(exist_ok=True)
+    func = _runner_function()
+    for name, path in (tools or {}).items():
+        old = f"_{name}=/bin/{name}"
+        assert func.count(old) == 1, old
+        func = func.replace(old, f"_{name}={path}")
+    prog = (
+        f"{prelude}\n{func}\n"
+        "VENDOR_INVOKE_MODEL=m1 VENDOR_INVOKE_EFFORT=high\n"
+        "VENDOR_INVOKE_SERVED_MODEL=m1 VENDOR_INVOKE_SERVED_EFFORT=high\n"
+        f'write_authority_codex_pin "{out}/codex-pin.json"\n'
+        'echo "rc=$?"\n'
+    )
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}
+    proc = subprocess.run(
+        [shutil.which("bash"), "-c", prog],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=child_env(env),
+    )
+    return proc, out
+
+
+def _leftovers(out):
+    return sorted(p.name for p in out.iterdir() if p.name.startswith(".codex-pin."))
+
+
+@pytest.mark.parametrize("tool", ["mktemp", "mv", "rm"])
+@pytest.mark.parametrize("kind", ["missing", "not-executable"])
+def test_the_authority_pin_writer_fails_closed_when_a_fixed_tool_is_not_executable(
+    tmp_path, tool, kind
+):
+    """Each of the three fixed tools is checked for the execute bit before anything runs: a missing
+    or non-executable one returns 1 silently (no exec attempt, no stderr), writes no pin file and
+    leaves no temp file. Pins `-x` (not `-e`), the && of the three checks, and the return status."""
+    bad = tmp_path / "tool"
+    if kind == "not-executable":
+        bad.write_text("#!/bin/sh\nexit 0\n")
+        bad.chmod(0o644)
+    proc, out = _run_writer_with_tools(tmp_path, tools={tool: bad})
+    assert proc.stdout.strip() == "rc=1", (proc.stdout, proc.stderr)
+    assert proc.stderr == ""
+    assert not (out / "codex-pin.json").exists() and _leftovers(out) == []
+
+
+def test_the_authority_pin_writer_asks_mktemp_for_a_file_in_the_destination_directory(tmp_path):
+    """The temp file is created beside the destination (an atomic same-directory rename): the
+    mktemp template is `<dest dir>/.codex-pin.XXXXXX`, run via the fixed path."""
+    log = tmp_path / "mktemp.args"
+    spy = tmp_path / "spy-mktemp"
+    spy.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nexec /bin/mktemp "$@"\n')
+    spy.chmod(0o755)
+    proc, out = _run_writer_with_tools(tmp_path, tools={"mktemp": spy})
+    assert proc.stdout.strip() == "rc=0", proc.stderr
+    assert log.read_text().splitlines() == [f"{out}/.codex-pin.XXXXXX"]
+    assert json.loads((out / "codex-pin.json").read_text())["requested_model"] == "m1"
+    assert _leftovers(out) == []
+
+
+def test_the_authority_pin_writer_removes_its_temp_file_with_the_fixed_rm_when_the_rename_fails(
+    tmp_path,
+):
+    """The rename fails (the fixed mv is /bin/false): the temp file is removed by the fixed rm
+    (not a PATH shim or a shell function), no pin file is left, and the status is 1."""
+    bindir = tmp_path / "shim"
+    bindir.mkdir()
+    marker = tmp_path / "marker"
+    stub = bindir / "rm"
+    stub.write_text(f'#!/bin/sh\necho shim >> "{marker}"\nexit 0\n')
+    stub.chmod(0o755)
+    prelude = f'PATH="{bindir}:$PATH"\nrm() {{ echo fn >> "{marker}"; return 0; }}'
+    proc, out = _run_writer_with_tools(tmp_path, tools={"mv": "/bin/false"}, prelude=prelude)
+    assert proc.stdout.strip() == "rc=1", (proc.stdout, proc.stderr)
+    assert not marker.exists()
+    assert not (out / "codex-pin.json").exists() and _leftovers(out) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the read-only temp file")
+def test_the_authority_pin_writer_does_not_rename_a_temp_file_it_could_not_write(tmp_path):
+    """The pin text must reach the temp file before the rename: when the write fails (mktemp hands
+    back a read-only file) nothing is moved into place, the temp file is removed, status is 1."""
+    out = tmp_path / "wout"
+    out.mkdir()
+    spy = tmp_path / "ro-mktemp"
+    spy.write_text(
+        f'#!/bin/sh\nf="{out}/.codex-pin.fixed"\n: > "$f"\nchmod 444 "$f"\nprintf "%s\\n" "$f"\n'
+    )
+    spy.chmod(0o755)
+    proc, out = _run_writer_with_tools(tmp_path, tools={"mktemp": spy})
+    assert proc.stdout.strip().endswith("rc=1"), (proc.stdout, proc.stderr)
+    assert not (out / "codex-pin.json").exists() and _leftovers(out) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root is never prompted")
+def test_the_authority_pin_writer_replaces_a_read_only_existing_file_without_prompting(tmp_path):
+    """mv -f: with a terminal on stdin, a plain mv would stop to ask before replacing a read-only
+    file. The writer must replace it without asking."""
+    import pty
+
+    out = tmp_path / "wout"
+    out.mkdir()
+    dest = out / "codex-pin.json"
+    dest.write_text("old")
+    dest.chmod(0o444)
+    master, slave = pty.openpty()
+    try:
+        prog = (
+            f"{_runner_function()}\n"
+            "VENDOR_INVOKE_MODEL=m1 VENDOR_INVOKE_EFFORT=high\n"
+            "VENDOR_INVOKE_SERVED_MODEL=m1 VENDOR_INVOKE_SERVED_EFFORT=high\n"
+            f'write_authority_codex_pin "{dest}"\n'
+        )
+        env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}
+        proc = subprocess.run(
+            [shutil.which("bash"), "-c", prog],
+            stdin=slave,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=child_env(env),
+        )
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(dest.read_text())["requested_model"] == "m1"
+    assert _leftovers(out) == []
+
+
+def test_the_authority_pin_writer_cleanup_is_silent_when_the_temp_file_is_already_gone(tmp_path):
+    """The cleanup rm is -f: if the failed rename already took the temp file away, the cleanup
+    prints nothing and the status is still 1."""
+    fake_mv = tmp_path / "fake-mv"
+    fake_mv.write_text('#!/bin/sh\n# args: -f -- <tmp> <dest>\n/bin/rm -f "$3"\nexit 1\n')
+    fake_mv.chmod(0o755)
+    proc, out = _run_writer_with_tools(tmp_path, tools={"mv": fake_mv})
+    assert proc.stdout.strip() == "rc=1", (proc.stdout, proc.stderr)
+    assert proc.stderr == ""
+    assert not (out / "codex-pin.json").exists() and _leftovers(out) == []

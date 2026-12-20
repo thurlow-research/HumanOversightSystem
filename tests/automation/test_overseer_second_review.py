@@ -5650,3 +5650,21 @@ def test_item4_the_pin_file_reader_loops_over_short_reads(tmp_path, monkeypatch)
     assert osr._read_pin_file(path) is None
     path.write_bytes(b"a" * 4096)
     assert osr._read_pin_file(path) == "a" * 4096
+
+
+def test_item4_the_pin_file_reader_reads_at_most_one_byte_past_the_cap(tmp_path, monkeypatch):
+    """The read loop is bounded: a file far over the cap, served in 2000-byte chunks, is refused
+    after at most cap+1 bytes have been read (not slurped whole)."""
+    path = tmp_path / "big"
+    path.write_bytes(b"a" * 20000)
+    real = os.read
+    got = []
+
+    def chunked(fd, n):
+        data = real(fd, min(n, 2000))
+        got.append(len(data))
+        return data
+
+    monkeypatch.setattr(osr.os, "read", chunked)
+    assert osr._read_pin_file(path) is None
+    assert sum(got) == 4097, got
