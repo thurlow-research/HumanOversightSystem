@@ -805,7 +805,9 @@ def test_n4_a_failed_pin_file_write_is_non_fatal_and_says_so_once(tmp_path):
     _codex_recording_stub(sh)
     stub = sh.bin / "codex"
     stub.write_text(
-        stub.read_text().replace("cat > /dev/null\n", f"cat > /dev/null\n/bin/chmod 555 {sh.out}\n", 1)
+        stub.read_text().replace(
+            "cat > /dev/null\n", f"cat > /dev/null\n/bin/chmod 555 {sh.out}\n", 1
+        )
     )
     try:
         proc = sh.run(sh.auth_cmd(tier="HIGH"))
@@ -901,7 +903,9 @@ def test_the_authority_pin_writer_ignores_path_shims_and_shell_functions(tmp_pat
         stub = bindir / name
         stub.write_text(f'#!/bin/sh\necho {name} >> "{marker}"\nexit 1\n')
         stub.chmod(0o755)
-    prelude = f'PATH="{bindir}:$PATH"\nmktemp() {{ echo fn >> "{marker}"; return 1; }}\nmv() {{ echo fn >> "{marker}"; return 1; }}\nrm() {{ echo fn >> "{marker}"; return 1; }}'
+    prelude = f'PATH="{bindir}:$PATH"\n' + "\n".join(
+        f'{name}() {{ echo fn >> "{marker}"; return 1; }}' for name in ("mktemp", "mv", "rm")
+    )
     data = _write_pin_direct(tmp_path, model="m1", effort="high", prelude=prelude)
     assert (data["requested_model"], data["requested_effort"]) == ("m1", "high")
     assert not marker.exists()
