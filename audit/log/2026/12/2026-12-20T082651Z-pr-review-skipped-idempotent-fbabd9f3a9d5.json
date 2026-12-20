@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","event":"pr-review-skipped-idempotent","head_sha":"feeb0bd2e080877354f4beaf66419d78c0fc88d4","pr":2711,"prior_review_id":6429130627,"reason":"1215: HUMAN_REQUIRED verdict already posted on this head at 08:18Z; OSR request_changes reused=true; no new comments/reviews/threads since; needs-ai send-back (human-proxy 2631 S3a B) pending"}
