@@ -1,0 +1,1 @@
+{"actor":"hos-overseer-hos[bot]","event":"pr-review-skipped-idempotent","head_sha":"6c26336cfac6e593434045439419d60b246481a4","pr":2715,"prior_review_id":6429654447,"reason":"1215: PROPOSE_ONLY comment verdict (Expected action APPROVE) already posted on this head at 10:27Z; required lens set empty; ScottThurlow requested reviewer; no new comments/reviews/threads since"}
