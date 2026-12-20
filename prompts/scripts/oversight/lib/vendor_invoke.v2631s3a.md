@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `scripts/framework/codex-pin.conf` (new), `scripts/oversight/lib/vendor_invoke.sh`, `scripts/run_second_review.sh`, `scripts/automation/lib/overseer_second_review.py`, `scripts/framework/require_overseer_approval.py` (parser only), `scripts/framework/framework_consumer_files.txt`, `scripts/framework/protected_surfaces.txt` + regenerated `.github/CODEOWNERS` (S3-8 item 4 A), tests under `tests/oversight/`, `tests/automation/`, `tests/framework/` |
-| **Description** | #2631 slice S3a per `docs/v0.7.0/TD-2631-S3-posted-approval-pin-binding.md` §3 (D1-D5, rows 1-14) and the D6 conf parser, plus the S3a code obligations bound on #2631 (issuecomment-7863290664, -7863337597) and ScottThurlow's S3-8 ruling (items 1-3 accepted, item 4 A, incl. SR-B-H2) recorded on PR #2706. |
+| **Generated file** | `scripts/framework/codex-pin.conf` (new), `scripts/oversight/lib/vendor_invoke.sh`, `scripts/run_second_review.sh`, `scripts/automation/lib/overseer_second_review.py`, `scripts/framework/require_overseer_approval.py` (parser only), `scripts/framework/framework_consumer_files.txt`, tests under `tests/oversight/`, `tests/automation/`, `tests/framework/` (including `tests/framework/test_self_review_scripts_1828.py`). Not `protected_surfaces.txt` or `.github/CODEOWNERS`: rows 13-14 were re-sliced to the S3a-0 protection PR (see Round R12). |
+| **Description** | #2631 slice S3a per `docs/v0.7.0/TD-2631-S3-posted-approval-pin-binding.md` §3 (D1-D5, rows 1-12; rows 13-14 re-sliced to S3a-0) and the D6 conf parser, plus the S3a code obligations bound on #2631 (issuecomment-7863290664, -7863337597) and ScottThurlow's S3-8 ruling (items 1-3 accepted, item 4 A, incl. SR-B-H2) recorded on PR #2706. |
 | **Date** | 2026-12-20 |
 | **Model** | claude-opus-5-5 |
 | **Risk level** | HIGH (ADR S3-7; pin source for every authority second review; protected surfaces) |
@@ -104,3 +104,18 @@ Human-proxy decision (PR #2711, 2026-12-20T06:03Z, #2654 ruling 3) authorizes ex
 3. shellcheck SC1007: `scripts/oversight/lib/vendor_invoke.sh` uses `CDPATH='' builtin cd`.
 Doc currency: TD-2631-S3 updated only where it describes the writer's tools, run_bash's env scrub
 and the `CDPATH` idiom. Nothing else changed.
+
+### Round R12 (restructure, 2026-12-20)
+
+Human-proxy decision `2631 S3a B` (PR #2711, 2026-12-20T08:03Z, #2654 ruling 3, the #2119
+split-not-chunk standing ruling). No code change in this round:
+- The TD-2631-S3 edits (status, S3a-0 re-slice, D5 item 3 obligations, R10/R11 wording, including
+  the R11 doc-currency edits above) moved out of this PR into a separate docs PR, byte-identical.
+  This PR changes no file under `docs/`.
+- Artifact drift fixed (evaluator item 7): the brief above put §3.1 rows 13-14
+  (`protected_surfaces.txt`, `.github/CODEOWNERS`) in scope, but protecting
+  `scripts/run_second_review.sh` trips two ratchet tests, so those rows and the two test updates
+  were re-sliced to the S3a-0 protection PR (TD Contingency) and are not in this PR. The brief's
+  rows 13-14 instruction is superseded by that re-slice. The header now lists
+  `tests/framework/test_self_review_scripts_1828.py`, which the coder changed for the conf fixture
+  (TD Contingency, CR-N6).
