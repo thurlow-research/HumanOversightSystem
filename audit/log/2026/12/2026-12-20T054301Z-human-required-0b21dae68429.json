@@ -1,0 +1,1 @@
+{"cid":"issue-2631","event":"human-required","head_sha":"c361e702ea3e58a105120c0354f23ddbc9b56dd7","pr":2711,"reason_category":"FINDINGS_NOT_RESOLVED","summary":"HIGH-tier second review on c361e702 requested changes (Codex CWE-426 at scripts/run_second_review.sh:1079); worker Codex HIGHs deferred without a human ruling; issue-2631 bounce cap spent (route ESCALATE rule 6d)."}
