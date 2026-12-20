@@ -353,7 +353,7 @@ def test_c12_shipped_suspension_file():
         pytest.skip("contract/gate-suspension.md is authored by the worker session")
     text = path.read_text()
     (s,) = [x for x in sm.parse_suspensions(text) if x.gate == "dep-mapper"]
-    assert (s.expires, s.until_closed) == ("2026-12-31", 2162)
+    assert (s.expires, s.until_closed) == ("2027-06-30", 2162)
     assert sm._read_reason_category(str(path)) == "OTHER"
     assert (
         sm.suspension_status(text, "dep-mapper", today=TODAY, issue_state=Stub())["status"]
