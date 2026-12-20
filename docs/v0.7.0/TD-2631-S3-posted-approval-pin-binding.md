@@ -5,7 +5,7 @@
 | Issue | #2631 item 33 (Codex HIGH, CWE-863), plus items 34-39. Slices S3a, S3b, S3c. S1 (`6c95caabe`) and S2 (`8deae58db`) are merged. |
 | ADR | `docs/v0.7.0/ADR-2357-overseer-second-review.md`, amendment "#2631 S3" (S3-1 to S3-9, `aee4108d4`). |
 | Predecessor TDs | `TD-2631-S2-approval-model-binding.md` (D1, D2, D2a, D2b, D6, D9), `TECHNICAL-DESIGN-2174-overseer-interim-signoff.md`, TD-2213 (R7), `TD-2357-S1b` / `TD-2357-S1c` (G1c, AD-4 marker). |
-| Status | **Iteration 5b (final).** Architect iteration 5 (`a1b6f0319`) **APPROVED**, AC29-AC30 folded verbatim. Review rounds 2-4 folded; every ID is tagged inline and indexed in §11. No design re-opened. Ruling 2631 A (2026-12-19): agy H1, H2 fixed, no design change. Ruling 2631 B: OSR-B1..B3 (`1262fd362`) fixed; OSR-B2 needs architect re-review. It binds `coder` only after the architect approves it *(CR-N16)* and the ADR's S3-8 items 1-4 are cleared at the design PR's CODEOWNER gate. If S3-8 is rejected, this TD is void and item 33 stays an accepted residual. |
+| Status | **Iteration 5b (final).** Architect iteration 5 (`a1b6f0319`) **APPROVED**, AC29-AC30 folded verbatim. Review rounds 2-4 folded; every ID is tagged inline and indexed in §11. No design re-opened. Ruling 2631 A (2026-12-19): agy H1, H2 fixed, no design change. Ruling 2631 B: OSR-B1..B3 (raised at `1262fd362`) fixed at `cee2f12db`; architect r6 **APPROVED**. S3-8 ruled (ScottThurlow, 2026-12-19, PR #2706): items 1-3 accepted, item 4 (A). This TD binds `coder` *(CR-N16)*. S3a code-PR obligations (#2631, rulings B/C) are folded inline. |
 | Change classification | **additive**, relative to ADR-2357's S3 amendment. The one structural decision (a protected pin file, and a stamp-and-verify predicate on the required check) is the ADR's own, and the human decides it at S3-8. This TD adds no new product decision. Q1-Q6 (§8) are ruled. The product consequences became ADR S3-8 items 3 and 4 (AC3, AC9). |
 | Line numbers | Against `aee4108d4`, whose code lines equal `067392179`. The design commits after it change only docs. |
 
@@ -21,11 +21,11 @@ BLAST RADIUS: the require-overseer-approval required check (every PR into main a
 
 ## Human Review Required
 
-- **S3-8 is pending (revised, ADR S3 review iteration 3).** This TD assumes items 1-3 are accepted.
+- **S3-8 ruled (ScottThurlow, 2026-12-19, PR #2706).** Items 1-3 accepted:
   - (1) Rolling the authority Codex pin becomes a CODEOWNER-approved PR to `scripts/framework/codex-pin.conf`; `HOS_CODEX_*` no longer steer authority runs. The file protects the declared pin only; the code around it is protected only as item 4 decides.
   - (2) At S3b's deploy and each rollover, open PRs relying on an overseer approval go red until the overseer re-posts a stamped verdict.
 - **Consumers.** HOS-owned (S3-8 item 3). The conf is as protected as the consumer makes `scripts/framework/**`. *(AC3, AC9)*
-- **S3-8 item 4 (human question).** Protect the second-review chain (`vendor_invoke.sh`, `run_second_review.sh`, `overseer_second_review.py`, `pr_review_cli.py`)? (A): S3a adds `protected_surfaces.txt` and regenerated `.github/CODEOWNERS` (14 files). (B): accept AD-9. *(AC9; architect recommends (A))*
+- **S3-8 item 4 ruled (A).** S3a-0 protects the second-review chain, plus `run_with_retry.sh` and `audit_log.sh` (SR-B-H2): §3.1 rows 13-14, Contingency. *(AC9)*
 - **Reruns run the old gate script (Q1, (B)+(C)).** A PR whose last gate event predates S3b keeps the old predicate until a fresh event; S3c's straggler report names it and §7 step 0 removes it (AC1, R5).
 - **Operator obligation (AC1):** §7 step 0.
 
@@ -42,15 +42,16 @@ So an approval under a retired pin keeps authorizing (item 33), and the pin come
 
 | Slice | ADR | Items closed | Depends on | Protected surfaces touched |
 |---|---|---|---|---|
-| S3a | S3-2 (source), S3-6 | 34, 35, 36, 37, 38, 39 | none | `scripts/framework/**` (+ `.github/CODEOWNERS` under S3-8 item 4 (A)) |
+| S3a-0 | S3-8 item 4 (A) | none (protection) | none; lands before or after S3a | `scripts/framework/**`, `.github/CODEOWNERS` |
+| S3a | S3-2 (source), S3-6 | 34, 35, 36, 37, 38, 39 | none | `scripts/framework/**` |
 | S3b | S3-1, S3-3, S3-4 | 33 (with S3c for check runs already green) | S3a merged | `scripts/framework/**`, `bootstrap/**`, `.claude/agents/**` (and the chain under item 4 (A)) |
 | S3c | S3-5 | 33 (the stale-green half), bounded per Q1 ruling (AC1) | S3b merged | `.github/workflows/**`, `scripts/framework/**` |
 
-All three are **HIGH** (ADR S3-7). None auto-merges. S3b and S3c cannot share a PR: together they come to 21 files (§5.1, §6.1; CR-N14), over the 15-file limit. Counts after iteration 5 *(CR-N17)*: S3a 12, or 14 under S3-8 item 4 (A) (contingency below); S3b up to 14 (row 15, REL-S5); S3c 7. All are at or under 15, optional rows included.
+All three are **HIGH** (ADR S3-7). None auto-merges. S3b and S3c cannot share a PR: together they come to 21 files (§5.1, §6.1; CR-N14), over the 15-file limit. Counts after iteration 5 *(CR-N17)*: S3a-0 4 (rows 13-14 + two ratchet tests, Contingency); S3a 13 (row 10 dropped); S3b up to 14 (row 15, REL-S5); S3c 7. All are at or under 15, optional rows included.
 
 ## 3. Slice S3a — the pin source and items 34-39
 
-### 3.1 Files (12, 4 tests; 14 under S3-8 item 4 (A)) *(AC4: rows 11-12; AC9: rows 13-14)*
+### 3.1 Files (S3a 13: row 10 dropped, rows 13-14 to S3a-0) *(AC4: rows 11-12; AC9: rows 13-14)*
 
 | # | File | Change |
 |---|---|---|
@@ -63,11 +64,11 @@ All three are **HIGH** (ADR S3-7). None auto-merges. S3b and S3c cannot share a 
 | 7 | `tests/automation/test_overseer_second_review.py` | M. Items 35-39: A21-A32, A34, A36, A37, A42, A43. *(CR-N7, OSR-B2, OSR-B3)* |
 | 8 | `tests/oversight/test_codex_pin_conf_bash.py` | **A.** Conf grammar corpus, bash side (A33). The parity test (row 12) reuses its corpus. |
 | 9 | `prompts/scripts/oversight/lib/vendor_invoke.v2631s3a.md` | A. Prompt artifact. |
-| 10 | `docs/v0.7.0/ADR-2357-overseer-second-review.md` | M. Optional: a one-line "S3a landed" note. Drop it if the PR is near the limit. |
+| 10 | `docs/v0.7.0/ADR-2357-overseer-second-review.md` | Dropped (file budget). |
 | 11 | `scripts/framework/require_overseer_approval.py` | M. **Parser only:** `CODEX_PIN_CONF_MAX_BYTES`, `CODEX_PIN_CONF_REL` and `parse_codex_pin_conf` (D6). No gate behaviour changes in S3a. *(AC4)* |
 | 12 | `tests/framework/test_codex_pin_conf_parity.py` | **A.** B40-B41 (§5.3), now in S3a. *(AC4)* |
-| 13 | `scripts/framework/protected_surfaces.txt` | M. Adds `scripts/oversight/lib/vendor_invoke.sh`, `scripts/run_second_review.sh`, `scripts/automation/lib/overseer_second_review.py` and `scripts/automation/pr_review_cli.py`. **Only under S3-8 item 4 (A).** *(AC9)* |
-| 14 | `.github/CODEOWNERS` | M. Regenerated via `scripts/framework/regen_all.sh`. **Only under S3-8 item 4 (A).** *(AC9)* |
+| 13 | `scripts/framework/protected_surfaces.txt` | M. Adds `scripts/oversight/lib/vendor_invoke.sh`, `scripts/run_second_review.sh`, `scripts/automation/lib/overseer_second_review.py`, `scripts/automation/pr_review_cli.py`, `scripts/oversight/run_with_retry.sh` and `scripts/oversight/lib/audit_log.sh` *(SR-B-H2)*. **S3a-0 PR**, item 4 ruled (A). *(AC9)* |
+| 14 | `.github/CODEOWNERS` | M. Regenerated via `scripts/framework/regen_all.sh`. **S3a-0 PR**, item 4 ruled (A). *(AC9)* |
 
 **S3a checklist.** Every item must hold before the S3a PR opens.
 - D1-D5 are implemented, including:
@@ -76,11 +77,11 @@ All three are **HIGH** (ADR S3-7). None auto-merges. S3b and S3c cannot share a 
   - D4's test replacement *(AC22)*;
   - D5's in-lock re-parse, pre-fetch check and runner-pin record *(AC14, AC21, OSR-B2)*;
   - D3's absolute interpreter and fixed `PATH` *(OSR-B3)*.
-- Rows 13-14 are present if and only if the human chose S3-8 item 4 (A) *(AC9)*.
+- Rows 13-14 are not in S3a; they ship in S3a-0 (Contingency) *(AC9)*.
 - Tests A1-A44 and B40-B41 pass.
 - Prompt artifact written before the risk-assessor runs.
 
-**Contingency.** A test sourcing a copied `vendor_invoke.sh` without the conf now gets empty defaults (`model_config_invalid`). Before coding, the coder greps `tests/` for copies of `vendor_invoke.sh` and `scripts/oversight/lib`; each gains a conf fixture or sets `HOS_CODEX_*` (worker mode). If `tests/framework/install_refs/**` snapshots the consumer ship-set, it is regenerated with `scripts/framework/regen_all.sh` (+1 or 2 files). *(CR-N6)* Under (B): 12 + 2 = 14. Under (A): 14 + 2 = 16, so the first lever is dropping optional row 10 (13 + 2 = 15). If the regeneration needs a third file, rows 13-14 move to their own precursor PR (protection can land before S3a), and the coder asks technical-design to record that re-slice before opening either PR. No S3a PR exceeds 15.
+**Contingency.** A test sourcing a copied `vendor_invoke.sh` without the conf now gets empty defaults (`model_config_invalid`). Before coding, the coder greps `tests/` for copies of `vendor_invoke.sh` and `scripts/oversight/lib`; each gains a conf fixture or sets `HOS_CODEX_*` (worker mode). If `tests/framework/install_refs/**` snapshots the consumer ship-set, it is regenerated with `scripts/framework/regen_all.sh` (+1 or 2 files). *(CR-N6)* **Re-sliced (applied).** Protecting `scripts/run_second_review.sh` trips two ratchet tests (`tests/automation/test_dimension_registry_data.py` t5_63 exemption, `tests/framework/test_require_human_approval.py` near-misses), taking S3a to 16. So rows 13-14 plus those two test updates are the precursor PR **S3a-0 (protection)**, 4 files; it lands before or after S3a, neither depends on the other. S3a = 11 code/test files + prompt artifact + this TD = 13. No S3a PR exceeds 15.
 
 ### D1. `codex-pin.conf`: content and grammar (one grammar, two parsers)
 
@@ -130,9 +131,9 @@ _vendor_invoke_load_codex_pin_conf   # sets _VENDOR_INVOKE_DEFAULT_CODEX_MODEL/_
    _vi_d="${_vi_d:-/}"
    [[ "$_vi_d" == /* ]] || _vi_d="./$_vi_d"
    ```
-   then *(SEC-Sf)* `_vi_r="$(CDPATH= builtin cd -P -- "$_vi_d/../.." && builtin pwd -P)" || _vi_r=""`, and `_VENDOR_INVOKE_CODEX_PIN_CONF="$_vi_r/framework/codex-pin.conf"` only `if [[ -n "$_vi_r" ]]`, else `""`. `builtin` bypasses any `cd`/`pwd` function, including one exported into the runner's environment *(SEC-r4-N1)*, and no `PATH` lookup occurs. Hardening only (an exported `builtin` function is R10's class). A failed `cd` therefore leaves the path empty (status `missing`), never `/framework/codex-pin.conf`, and the `||` keeps `errexit` from aborting the source. `_vi_d` and `_vi_r` are unset afterwards.
+   then *(SEC-Sf)* `_vi_r="$(CDPATH='' builtin cd -P -- "$_vi_d/../.." && builtin pwd -P)" || _vi_r=""`, and `_VENDOR_INVOKE_CODEX_PIN_CONF="$_vi_r/framework/codex-pin.conf"` only `if [[ -n "$_vi_r" ]]`, else `""`. `builtin` bypasses any `cd`/`pwd` function, including one exported into the runner's environment *(SEC-r4-N1)*, and no `PATH` lookup occurs. Hardening only (an exported `builtin` function is R10's class). A failed `cd` therefore leaves the path empty (status `missing`), never `/framework/codex-pin.conf`, and the `||` keeps `errexit` from aborting the source. `_vi_d` and `_vi_r` are unset afterwards.
    - *(CR-N10)* These lines sit between the markers `# --- D2 conf path` and `# --- end D2 conf path`, so A38, A39 and A41 extract and run them in isolation, as the D2a tests extracted their block.
-   - *(SEC-Sc)* `CDPATH` applies only to a relative operand not starting with `./` or `../`; the `./` prefix and the one-command `CDPATH=` each close it, so `cd` also prints nothing into the substitution. `--` stops a leading `-` being an option. Neither the caller's `PATH` nor its `CDPATH` chooses the conf.
+   - *(SEC-Sc)* `CDPATH` applies only to a relative operand not starting with `./` or `../`; the `./` prefix and the one-command `CDPATH=''` each close it, so `cd` also prints nothing into the substitution. `--` stops a leading `-` being an option. Neither the caller's `PATH` nor its `CDPATH` chooses the conf.
 
    **When.** Once at source time, where the default constants are today (`:203-205`). They keep their names (`_vendor_invoke_resolve_codex_pin`, `:616-620`, is unchanged), start as `""`, and are assigned only from a valid conf. A missing, unreadable, symlinked or invalid conf leaves both `""`, which `_vendor_invoke_codex_config_valid` refuses. Fail closed.
 2. **How it reads.** Bash builtins only (no subprocess, as `vendor_invoke_max_bytes` does), under `local LC_ALL=C` and inside `_vendor_invoke_nocase_isolated`.
@@ -192,8 +193,13 @@ Replaces S2 D2a steps 1-5 (`_pin_save`, `_pin_assign`, `_pin_verify`, `_pin_rest
    - A cache hit (primed before the lock). The post-run check (`:1722-1724`) is replaced by item 3. No vendor launch, no run directory. *(CR-N4: the stale "before `run_dir.mkdir`" sentence is deleted.)*
 3. **The record carries the runner's pin.** *(OSR-B2)* Today `_write_record` gets the **primed** pin (`:1755`).
    - **Runner.** Under `--authority` `CODEX_MODEL_FILE` is `$OUT_DIR/codex-pin.json`, not a tmpfile (`:1316`; refused with `_auth_usage` if it exists). Content unchanged: `requested_model`/`requested_effort`, the launch values.
-   - **Phase.** New `_runner_codex_pin(run_dir) -> Optional[CodexPin]`: opened as `_read_pin_conf` does (≤ 4096 bytes, ASCII), a JSON object with `vendor == "codex"` and both values fullmatching `_PIN_*_RE`; else `None`.
-   - **Check** (replaces `:1722-1724`). When `"codex" in outcome.vendors_run`: runner pin `None`, primed pin `None`, or runner ≠ primed gives one stderr line `codex pin mismatch: runner pin differs from primed pin; no record written`, then `_pending("review-failed")`. No record. Otherwise `_write_record(codex_pin=<runner pin>)`.
+   - **Reader.** New `_runner_codex_pin(run_dir) -> Optional[CodexPin]`: read through a path-taking helper shared with `_read_pin_conf` (same open flags, ≤ 4096 bytes, ASCII) *(CR-S1/S2)*; a JSON object with `vendor == "codex"` and both values fullmatching `_PIN_*_RE`; else `None`.
+   - **Check** (replaces `:1722-1724`). When `"codex" in outcome.vendors_run`: runner pin `None`, primed pin `None`, or runner ≠ primed gives one stderr line `codex pin mismatch (<reason>): runner pin differs from primed pin; no record written`, then `_pending("review-failed")`. No record. Otherwise `_write_record(codex_pin=<runner pin>)`.
+   - *(SR-B-M1)* `"codex"` not in `outcome.vendors_run` (agy-only): `_write_record(codex_pin=None)`; the runner-pin check does not apply. Tested.
+   - *(OPS-O1, SEC-N4)* `<reason>` is one token, `missing|invalid|primed-none|differs`; never pin values. A43(b)/(c) assert it.
+   - *(SEC-N2)* The runner's refuse-if-exists is `[[ -e f || -L f ]]`; the file is written atomically (`mktemp` beside the target, then `mv -f`), and the writer calls `/bin/mktemp`, `/bin/mv` and `/bin/rm` by fixed absolute path, failing closed when one is not executable, so neither the inherited `PATH` nor a same-named shell function chooses the tool (CWE-426).
+   - *(SEC-N3)* The whole file is ≤ 4096 bytes; `served_*` are bounded or omitted.
+   - *(REL-R1)* Under `--authority` the file is written without `python3` (`printf` of `_PIN_*_RE`-validated values), or the runner fails before any vendor launch. A43 adds a `python3`-absent case.
 
 ### 3.2 S3a telemetry and audit
 
@@ -315,8 +321,8 @@ Use `fullmatch` with no `^`/`$` (S2 D9.2), and ASCII classes only.
 | 3 | `scripts/automation/lib/approval_merge.py` | M. D10. |
 | 4 | `bootstrap/pr_review.sh` | M. D11: `stamp-status` in the token-minting subcommand enum and the header usage. |
 | 5 | `.claude/agents/overseer.md` | M. D11: one reuse condition. Optionally one sentence on re-posting. |
-| 6 | `tests/framework/test_require_overseer_approval.py` | M. B1-B22. |
-| 7 | `tests/automation/test_pr_review_wrapper.py` | M. B23-B33, B51 (wrapper, end to end). |
+| 6 | `tests/framework/test_require_overseer_approval.py` | M. B1-B22, B44, B48 (CI half). *(SR-B-L3)* |
+| 7 | `tests/automation/test_pr_review_wrapper.py` | M. B23-B33, B43, B45-B47, B51 (wrapper, end to end). *(SR-B-L3)* |
 | 8 | `tests/automation/test_pr_review_resolution.py` | M. Only if an existing G1c/G6 test anchors the body layout. Otherwise drop it. |
 | 9 | `tests/automation/test_approval_merge.py` | M. B34-B39, B42, B48 (R7 half), B49, B50. |
 | 10 | *(moved to S3a, row 12, AC4)* | none |
@@ -744,10 +750,11 @@ Q1 (reruns run the old gate script): (B)+(C), in D12's straggler report and §7 
 - **R4 (overseer clone lag).** G1c, the writer and `stamp-status` read the local checkout. A lagging tree can only produce a stamp CI and R7 refuse: a stall. *(AC10)*
 - **R5 (bounded by AC1).** A PR whose last gate event predates S3b keeps the old predicate until a fresh event; harmless until the first rollover, and §7 step 0 removes it first.
 - **R6 (pin A→B→A).** A pin rolled A→B→A revalidates A-stamped approvals on the same head. This is intended. *(AC26)*
-- **R7 (S3-8 item 4 (B) only).** Under (B) the AD-9 residual applies: a merged change to the unprotected chain can forge a stamp, as it can forge G1c's verdict today. The control is the overseer's review plus that PR's HIGH second review. *(AC9)*
+- **R7 (S3-8 item 4 (B) only; moot, item 4 ruled (A)).** Under (B) the AD-9 residual applies: a merged change to the unprotected chain can forge a stamp, as it can forge G1c's verdict today. The control is the overseer's review plus that PR's HIGH second review. *(AC9)*
 - **R8 (`stamp_tier` trusts `--tier`; AD-9 note).** *(SEC-NIT-N1)* With no raise file and no record floors for the head, `stamp_tier` returns the overseer's own `--tier`. At LOW with `marker_record` `None` that gives a `codex=none` interim APPROVE stamp (the `reason=not-installed` path). This is AD-9's existing trust in the overseer's argv, not a new one, and a designated human's approval is still required on that path. Recorded here; the ADR is not edited.
 - **R9 (AC28 compare by name).** The compare names `{default_branch}` as AC28 specifies. A same-named tag could at most let a writer's own commit pass, a capability every writer already has (D12 checkout bullet). *(CR-N12)* Code-review and security both suggested comparing against the resolved tip sha; the architect accepted the name as this residual (iteration 5, ruling 2). Coder-optional tightening with the same semantics: `{GITHUB_SHA}...{tip_sha}`, `tip_sha` from `get_branch`'s `object.sha` (40-hex).
-- **R10 (runner source chain trusts `PATH`/`CDPATH`).** *(CR-N11, SEC-NIT-N3)* Beyond D2 items 1 and 7, `vendor_invoke.sh:188` → `run_with_retry.sh` and `run_with_retry.sh:52` → `audit_log.sh` still use `dirname` and `cd`, so the caller's `PATH`/`CDPATH` can choose code that runs before the conf loader. Such a caller can already shim `codex`. The resolver's environment is scrubbed (D3); the runner's is not. *(OSR-B3)* D3 is now closed against `PATH`; R10 for the runner is unchanged.
+- **R10 (runner source chain trusts `PATH`/`CDPATH`).** *(CR-N11, SEC-NIT-N3)* Beyond D2 items 1 and 7, `vendor_invoke.sh:188` → `run_with_retry.sh` and `run_with_retry.sh:52` → `audit_log.sh` still use `dirname` and `cd`, so the caller's `PATH`/`CDPATH` can choose code that runs before the conf loader. Such a caller can already shim `codex`. The resolver's environment is scrubbed (D3); the runner's is not. *(OSR-B3)* D3 is now closed against `PATH`; R10 for the runner is unchanged. *(ARCH-O3, SEC-N1, done in S3a)* The phase's own `bash` launches (authority runner, review_worktree, `--cleanup`) use `_PIN_BASH` and the inherited env minus `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `CDPATH` and every `BASH_FUNC_*` exported-function variable (CWE-94). Remaining: the runner's vendor executables and its source chain (`vendor_invoke.sh` → `run_with_retry.sh` → `audit_log.sh`) still resolve through the inherited `PATH` (Codex HIGH CWE-426, step 2631-S3a second review, `filed:#2631`); closed by AR26's call-site provenance follow-up. S3a-0 protects the chain files (§3.1 row 13, SR-B-H2), narrowing R10.
+- **R11 (FHS host).** *(REL-R2)* D3 assumes `/bin/bash` and GNU `sed -z`. Elsewhere `Popen` of the fixed `_PIN_BASH` (`/bin/bash`) raises `OSError`; that path emits the fixed stderr line `pin resolver: interpreter unavailable` *(OPS-O2)* and returns `None`. A42 asserts it.
 
 ## 10. Startup-gap recovery and affected sign-offs
 
@@ -760,7 +767,7 @@ Q1 (reruns run the old gate script): (B)+(C), in D12's straggler report and §7 
 
 ## 11. Review traceability (AC27: compressed)
 
-Architect: 1 `33df16364` (AC1-AC8), 2 `932c708c1`, 3 `f415d2235` (AC9-AC27), 4 `dcce1d3f3` (AC28), 5 `a1b6f0319` (APPROVED; AC29-AC30). Design review rounds 2 (`df90a5900`), 3 (`6b5a5dbf4`) and 4 (`962ae6b80`): `.claudetmp/signoffs/step2631-S3-design-*-r{2,3,4}.md`.
+Architect: 1 `33df16364` (AC1-AC8), 2 `932c708c1`, 3 `f415d2235` (AC9-AC27), 4 `dcce1d3f3` (AC28), 5 `a1b6f0319` (APPROVED; AC29-AC30), 6 `cee2f12db` (APPROVED; OSR-B1..B3). Design review rounds 2 (`df90a5900`), 3 (`6b5a5dbf4`) and 4 (`962ae6b80`): `.claudetmp/signoffs/step2631-S3-design-*-r{2,3,4}.md`.
 
 | ID | Where it landed |
 |---|---|
@@ -811,3 +818,6 @@ Architect: 1 `33df16364` (AC1-AC8), 2 `932c708c1`, 3 `f415d2235` (AC9-AC27), 4 `
 | OSR-B1 | D12 `permissions`, "A separate file" bullet; C15 |
 | OSR-B2 | D5 item 3; §3.1 rows 3, 6, 7; §3.2; §9 R1; A43, A44 |
 | OSR-B3 | D3 items 1, 2, 5; §9 R10; A21, A22, A34, A42 |
+| R-A H1 | D12 `--straggler-report` CLI, `straggler_report`; §6.2; C29 |
+| R-A H2 | D8 items 8, 9, 10 (`prior_stamp_status`); B51 |
+| S3a obligations (#2631, ruling B) | Status; Human Review; §3.1 rows 10, 13; D5 item 3 (CR-S1/S2, SR-B-M1, OPS-O1, SEC-N2..N4, REL-R1); §9 R10 (ARCH-O3, SEC-N1, SR-B-H2), R11 (REL-R2, OPS-O2); §5.1 rows 6-7 (SR-B-L3) |
