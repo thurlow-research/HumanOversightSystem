@@ -215,6 +215,7 @@ class Harness:
         self.get_pull_calls = 0
         self.pin = osr.CodexPin("gpt-6.2-sol", "high")
         self.pin_calls = 0
+        self.bash_envs: list = []  # the env of every bash launch, for the S3a SEC-N1 test
         self.runner_pin_file = None  # callable(h, out_dir) replacing the default codex-pin.json
         self._tick = 0
 
@@ -267,7 +268,8 @@ class Harness:
         if argv[0] == sys.executable:
             self.calls.append(("classifier", argv[1:]))
             return osr.CmdResult(self.floor_rc, self.floor_out, "")
-        assert argv[0] == "bash", argv
+        assert argv[0] == "/bin/bash", argv
+        self.bash_envs.append(env)
         script = Path(argv[1])
         if script.name == "review_worktree.sh":
             if "--cleanup" in argv:
@@ -735,7 +737,7 @@ def test_t6_shas_and_the_review_argv(h):
         run_dir,
     )
     assert argv == [
-        "bash",
+        "/bin/bash",
         str(REPO_ROOT / "scripts/run_second_review.sh"),
         "--authority",
         "--out-dir",
@@ -5603,3 +5605,32 @@ def test_a_valueerror_from_popen_is_logged_as_malformed_and_returns_none(monkeyp
     monkeypatch.setattr(osr.subprocess, "Popen", boom)
     assert osr.resolve_codex_pin(REPO_ROOT) is None
     assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (malformed)\n"
+
+
+def test_sec_n1_the_phases_bash_launches_use_an_absolute_bash_and_a_scrubbed_env(h, monkeypatch):
+    """ARCH-O3 / SEC-N1: worktree fetch, cleanup and the runner launch run /bin/bash with the
+    inherited env minus BASH_ENV, ENV, SHELLOPTS, BASHOPTS and CDPATH; other keys are kept."""
+    for key in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH"):
+        monkeypatch.setenv(key, "/evil")
+    monkeypatch.setenv("SENTINEL_KEPT", "yes")
+    h.set_tier("MEDIUM")
+    assert h.run()["verdict"] == "approve"
+    kinds = [k for k, _ in h.calls]
+    assert {"worktree", "review", "cleanup"} <= set(kinds)
+    assert len(h.bash_envs) == 3
+    for env in h.bash_envs:
+        assert env is not None and env["SENTINEL_KEPT"] == "yes" and "PATH" in env
+        assert not {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH"} & set(env)
+
+
+def test_item4_the_pin_file_reader_loops_over_short_reads(tmp_path, monkeypatch):
+    """A regular file delivered in 1-byte chunks is read whole; one over the cap is refused."""
+    path = tmp_path / "f"
+    path.write_bytes(b"abcdef")
+    real = os.read
+    monkeypatch.setattr(osr.os, "read", lambda fd, n: real(fd, min(n, 1)))
+    assert osr._read_pin_file(path) == "abcdef"
+    path.write_bytes(b"a" * 4097)
+    assert osr._read_pin_file(path) is None
+    path.write_bytes(b"a" * 4096)
+    assert osr._read_pin_file(path) == "a" * 4096

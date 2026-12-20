@@ -176,6 +176,9 @@ _PIN_RESOLVER_SCRIPT = 'source "$1" && vendor_invoke_codex_pin'
 _PIN_BASH = "/bin/bash"
 _PIN_ENV_PATH = "/usr/bin:/bin"
 _PIN_ENV_PASSTHROUGH = ("TMPDIR",)  # vendor_invoke.sh makes its temp dir there when sourced
+# Variables through which a caller can make a bash start-up run its code (CWE-426); the phase's
+# own bash launches drop them and keep the rest (vendors need PATH, HOME and credentials).
+_BASH_STARTUP_ENV = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH")
 _PIN_FILE_MAX_BYTES = roa.CODEX_PIN_CONF_MAX_BYTES  # the conf and codex-pin.json share the cap
 
 
@@ -216,7 +219,16 @@ def _read_pin_file(path: Path) -> Optional[str]:
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        data = os.read(fd, _PIN_FILE_MAX_BYTES + 1)
+        # Loop: a regular file may still be read in short chunks. Stop at EOF or one byte over.
+        chunks: list[bytes] = []
+        total = 0
+        while total <= _PIN_FILE_MAX_BYTES:
+            chunk = os.read(fd, _PIN_FILE_MAX_BYTES + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        data = b"".join(chunks)
     except OSError:
         return None
     finally:
@@ -1384,6 +1396,12 @@ class _Ctx:
     def run(self, argv: Sequence[str], timeout: Optional[float], env=None) -> CmdResult:
         return self.deps.run_cmd(argv, self.root, timeout, env)
 
+    def run_bash(self, argv: Sequence[str], timeout: Optional[float]) -> CmdResult:
+        """Run a bash script by absolute interpreter, with the inherited environment minus the
+        variables that make a bash start-up execute caller-chosen code (ARCH-O3, SEC-N1)."""
+        env = {k: v for k, v in os.environ.items() if k not in _BASH_STARTUP_ENV}
+        return self.run([_PIN_BASH, *argv], timeout, env)
+
     def git(self, *args: str) -> CmdResult:
         return self.run(["git", "-C", str(self.root), *args], GIT_TIMEOUT)
 
@@ -1704,9 +1722,8 @@ def _fetch_head(ctx: _Ctx) -> Optional[str]:
     assert ctx.head
     ctx.worktree_created = True  # cleanup must run whatever the rc
     script = ctx.config.tools_root / "bootstrap/review_worktree.sh"
-    res = ctx.run(
+    res = ctx.run_bash(
         [
-            "bash",
             str(script),
             "--pr",
             str(ctx.pr),
@@ -1729,8 +1746,8 @@ def _fetch_head(ctx: _Ctx) -> Optional[str]:
 def _cleanup_worktree(ctx: _Ctx) -> None:
     script = ctx.config.tools_root / "bootstrap/review_worktree.sh"
     try:
-        res = ctx.run(
-            ["bash", str(script), "--cleanup", "--pr", str(ctx.pr), "--repo", str(ctx.root)],
+        res = ctx.run_bash(
+            [str(script), "--cleanup", "--pr", str(ctx.pr), "--repo", str(ctx.root)],
             FETCH_TIMEOUT,
         )
         if res.rc != 0:
@@ -1823,9 +1840,8 @@ def _review_and_record(ctx: _Ctx, cache_only: bool) -> dict:
     )
     run_dir.mkdir(mode=0o700, exist_ok=False)
 
-    cmd = ctx.run(
+    cmd = ctx.run_bash(
         [
-            "bash",
             str(ctx.config.tools_root / "scripts/run_second_review.sh"),
             "--authority",
             "--out-dir",

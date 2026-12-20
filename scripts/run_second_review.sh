@@ -1066,8 +1066,8 @@ write_authority_codex_pin() {
     local LC_ALL=C
     local model_re='^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' effort_re='^[a-z]{1,32}$'
     shopt -u nocasematch
-    [[ "$VENDOR_INVOKE_MODEL" =~ $model_re ]] && req_m="$VENDOR_INVOKE_MODEL"
-    [[ "$VENDOR_INVOKE_EFFORT" =~ $effort_re ]] && req_e="$VENDOR_INVOKE_EFFORT"
+    if [[ "$VENDOR_INVOKE_MODEL" =~ $model_re ]]; then req_m="$VENDOR_INVOKE_MODEL"; fi
+    if [[ "$VENDOR_INVOKE_EFFORT" =~ $effort_re ]]; then req_e="$VENDOR_INVOKE_EFFORT"; fi
     if [[ -n "$VENDOR_INVOKE_SERVED_MODEL" ]]; then
         if [[ "$VENDOR_INVOKE_SERVED_MODEL" =~ $model_re ]]; then sm="$VENDOR_INVOKE_SERVED_MODEL"; else sm="<invalid>"; fi
     fi

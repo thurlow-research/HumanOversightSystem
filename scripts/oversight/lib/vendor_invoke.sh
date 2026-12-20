@@ -689,11 +689,18 @@ _vendor_invoke_resolve_codex_pin() {
 # invalid (a conf fault; #2631 S3 D2 item 3). Used by the second-review record binding
 # (#2631 S2).
 vendor_invoke_codex_pin() {
+    local cfg_rc=0
     _vendor_invoke_resolve_codex_pin
-    if ! _vendor_invoke_codex_config_valid "$_VENDOR_INVOKE_PIN_MODEL" "$_VENDOR_INVOKE_PIN_EFFORT"; then
-        # 3 names a conf fault (the resolver's token is this status, S2 D9.3); 1 any other.
-        [[ "$_VENDOR_INVOKE_PIN_CONF_STATUS" == "ok" ]] && return 1
-        return 3
+    _vendor_invoke_codex_config_valid "$_VENDOR_INVOKE_PIN_MODEL" "$_VENDOR_INVOKE_PIN_EFFORT" || cfg_rc=$?
+    if [[ "$cfg_rc" -ne 0 ]]; then
+        # 3 names a conf fault (the resolver's token is this status, S2 D9.3): the conf is not
+        # ok AND the failing value came from it (its variable is unset). Anything else is 1.
+        if [[ "$_VENDOR_INVOKE_PIN_CONF_STATUS" != "ok" ]] \
+            && { [[ "$cfg_rc" -eq 1 && -z "${HOS_CODEX_MODEL+x}" ]] \
+                || [[ "$cfg_rc" -eq 2 && -z "${HOS_CODEX_EFFORT+x}" ]]; }; then
+            return 3
+        fi
+        return 1
     fi
     printf '%s %s\n' "$_VENDOR_INVOKE_PIN_MODEL" "$_VENDOR_INVOKE_PIN_EFFORT"
 }
@@ -959,12 +966,11 @@ _vendor_invoke_impl() {
             _vendor_invoke_codex_config_valid "$cfg_model" "$cfg_effort" || cfg_rc=$?
             if [[ "$cfg_rc" -eq 1 ]]; then cfg_var="HOS_CODEX_MODEL"
             elif [[ "$cfg_rc" -eq 2 ]]; then cfg_var="HOS_CODEX_EFFORT"; fi
-            # #2631 S3: an unset variable means the value came from the conf, so name the file.
-            if [[ "$_VENDOR_INVOKE_PIN_CONF_STATUS" != "ok" ]]; then
-                if [[ "$cfg_rc" -eq 1 && -z "${HOS_CODEX_MODEL+x}" ]] \
-                    || [[ "$cfg_rc" -eq 2 && -z "${HOS_CODEX_EFFORT+x}" ]]; then
-                    cfg_var="scripts/framework/codex-pin.conf"
-                fi
+            # #2631 S3: an unset variable means the value came from the conf (invalid, or
+            # grammar-valid but credential-shaped), so name the file, never the variable.
+            if [[ "$cfg_rc" -eq 1 && -z "${HOS_CODEX_MODEL+x}" ]] \
+                || [[ "$cfg_rc" -eq 2 && -z "${HOS_CODEX_EFFORT+x}" ]]; then
+                cfg_var="scripts/framework/codex-pin.conf"
             fi
             if [[ -n "$cfg_var" ]]; then
                 VENDOR_INVOKE_CLASS="harness"

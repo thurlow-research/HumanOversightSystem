@@ -919,3 +919,55 @@ def test_the_authority_pin_file_ignores_a_callers_nocasematch(tmp_path):
         prelude="shopt -s nocasematch",
     )
     assert data["requested_effort"] == "" and data["served_effort"] == "<invalid>"
+
+
+def test_item1_a_credential_shaped_conf_model_with_the_env_unset_names_the_conf(tmp_path):
+    """A14-style conf (status ok, credential-shaped model), env unset: the launch refusal names
+    the conf, never HOS_CODEX_MODEL, and never prints the value."""
+    root = make_tools_root(tmp_path, f"model={_CRED_MODEL}\neffort=high\n".encode())
+    r = _call(tmp_path, script=root / "scripts" / "oversight" / "lib" / "vendor_invoke.sh")
+    assert "detail=model_config_invalid" in r.stderr, r.stderr
+    assert "scripts/framework/codex-pin.conf is empty or malformed" in r.stderr
+    assert "HOS_CODEX_MODEL" not in r.stderr and _CRED_MODEL not in r.stderr
+    assert not (tmp_path / "ran.codex").exists()
+
+
+def test_item2_rc_3_only_when_the_conf_is_bad_and_the_failing_value_came_from_it(tmp_path):
+    """Conf invalid: env unset gives 3; an explicitly set malformed variable gives 1; a valid
+    variable for the failing half still gives 3 for the other half."""
+    bad = make_tools_root(tmp_path, b"model=m1\n")  # no effort line: invalid
+    assert run_loader(tmp_path, bad)["pin_rc"] == "3"
+    set_bad = run_loader(tmp_path, bad, extra_env={"HOS_CODEX_MODEL": "a b"})
+    assert set_bad["pin_rc"] == "1"
+    effort_unset = run_loader(tmp_path, bad, extra_env={"HOS_CODEX_MODEL": "m2"})
+    assert effort_unset["pin_rc"] == "3"
+    effort_bad = run_loader(
+        tmp_path, bad, extra_env={"HOS_CODEX_MODEL": "m2", "HOS_CODEX_EFFORT": "High"}
+    )
+    assert effort_bad["pin_rc"] == "1"
+    cred = make_tools_root(tmp_path, f"model={_CRED_MODEL}\neffort=high\n".encode(), "t2")
+    assert run_loader(tmp_path, cred)["pin_rc"] == "1"  # conf status ok: not a conf fault
+
+
+def test_item3_the_pin_writer_is_errexit_safe_and_writes_empty_for_a_bad_request(tmp_path):
+    """Under set -e a non-matching requested value writes empty strings and returns 0."""
+    out = tmp_path / "out"
+    out.mkdir()
+    prog = (
+        "set -euo pipefail\n"
+        f"{_runner_function()}\n"
+        "VENDOR_INVOKE_MODEL='a b' VENDOR_INVOKE_EFFORT=HIGH\n"
+        "VENDOR_INVOKE_SERVED_MODEL='' VENDOR_INVOKE_SERVED_EFFORT=''\n"
+        f'write_authority_codex_pin "{out}/codex-pin.json"\n'
+        "echo DONE\n"
+    )
+    proc = subprocess.run(
+        ["bash", "-c", prog],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=child_env({"PATH": os.environ["PATH"], "HOME": str(tmp_path)}),
+    )
+    assert proc.returncode == 0 and "DONE" in proc.stdout, proc.stderr
+    data = json.loads((out / "codex-pin.json").read_text())
+    assert data["requested_model"] == "" and data["requested_effort"] == ""
