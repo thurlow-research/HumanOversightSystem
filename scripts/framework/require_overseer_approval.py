@@ -165,6 +165,39 @@ _VERDICT_STATES = ("COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 _DECISION_STATES = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 
 
+# --- The authority Codex pin file (#2631 S3, TD-2631-S3 D1/D6) ---------------------------
+# The Python reader of scripts/framework/codex-pin.conf; scripts/oversight/lib/vendor_invoke.sh
+# is the bash one. Both implement one grammar (B40 runs them over one corpus). The credential
+# check is not grammar: it stays bash-only, so a credential-shaped value parses here.
+CODEX_PIN_CONF_MAX_BYTES = 4096
+CODEX_PIN_CONF_REL = "scripts/framework/codex-pin.conf"
+_CONF_MODEL_RE = re.compile(r"model=(?P<v>[A-Za-z0-9][A-Za-z0-9._:-]{0,127})")
+_CONF_EFFORT_RE = re.compile(r"effort=(?P<v>[a-z]{1,32})")
+
+
+def parse_codex_pin_conf(text: str) -> tuple[str, str] | None:
+    """(model, effort) for a valid conf, else None. The caller has already decoded the bytes as
+    strict ASCII. Never raises: an invalid conf is invalid as a whole, with no partial result."""
+    if not isinstance(text, str) or not 1 <= len(text) <= CODEX_PIN_CONF_MAX_BYTES:
+        return None
+    if any(ch not in "\t\n" and not " " <= ch <= "~" for ch in text) or not text.endswith("\n"):
+        return None
+    models: list[str] = []
+    efforts: list[str] = []
+    for line in text[:-1].split("\n"):
+        if line == "" or line.startswith("#"):
+            continue
+        if m := _CONF_MODEL_RE.fullmatch(line):
+            models.append(m.group("v"))
+        elif m := _CONF_EFFORT_RE.fullmatch(line):
+            efforts.append(m.group("v"))
+        else:
+            return None
+    if len(models) != 1 or len(efforts) != 1:
+        return None
+    return models[0], efforts[0]
+
+
 def render_interim_marker(disposition: str, action: str, head: str) -> str:
     """The one writer of the marker line (pr_review_cli.py loads this)."""
     if disposition not in INTERIM_DISPOSITIONS:

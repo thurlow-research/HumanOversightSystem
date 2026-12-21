@@ -215,6 +215,8 @@ class Harness:
         self.get_pull_calls = 0
         self.pin = osr.CodexPin("gpt-6.2-sol", "high")
         self.pin_calls = 0
+        self.bash_envs: list = []  # the env of every bash launch, for the S3a SEC-N1 test
+        self.runner_pin_file = None  # callable(h, out_dir) replacing the default codex-pin.json
         self._tick = 0
 
     # -- seams ------------------------------------------------------------------
@@ -266,7 +268,8 @@ class Harness:
         if argv[0] == sys.executable:
             self.calls.append(("classifier", argv[1:]))
             return osr.CmdResult(self.floor_rc, self.floor_out, "")
-        assert argv[0] == "bash", argv
+        assert argv[0] == "/bin/bash", argv
+        self.bash_envs.append(env)
         script = Path(argv[1])
         if script.name == "review_worktree.sh":
             if "--cleanup" in argv:
@@ -289,7 +292,25 @@ class Harness:
         out_dir = Path(argv[argv.index("--out-dir") + 1])
         report = self.report or Harness.clean_report
         rc = report(self, out_dir, argv)
+        tier = argv[argv.index("--tier") + 1]
+        if "codex" in osr.vendors_list(osr.required_vendorset(tier)):
+            self.write_runner_pin(out_dir)
         return osr.CmdResult(self.review_rc if self.review_rc is not None else rc, "", "")
+
+    def write_runner_pin(self, out_dir):
+        """What run_second_review.sh --authority leaves beside the report (#2631 S3 D5 item 3):
+        the pin codex launched with, by default the one the phase primed (self.pin)."""
+        if self.runner_pin_file is not None:
+            self.runner_pin_file(self, out_dir)
+        elif self.pin is not None:
+            payload = {
+                "vendor": "codex",
+                "requested_model": self.pin.model,
+                "requested_effort": self.pin.effort,
+                "served_model": self.pin.model,
+                "served_effort": self.pin.effort,
+            }
+            (out_dir / "codex-pin.json").write_text(json.dumps(payload) + "\n")
 
     def _git(self, sub, env):
         cmd = sub[0]
@@ -373,6 +394,27 @@ class Harness:
 @pytest.fixture
 def h(tmp_path):
     return Harness(tmp_path)
+
+
+_REAL_RESOLVE_CODEX_PIN = osr.resolve_codex_pin
+_REAL_READ_PIN_CONF = osr._read_pin_conf
+
+
+@pytest.fixture(autouse=True)
+def _conf_follows_a_stubbed_resolver(monkeypatch):
+    """#2631 S3 D5 item 1: G1c re-reads the conf in the lock and requires it to equal the primed
+    pin. Tests that stub resolve_codex_pin with a pin the shipped conf does not hold would all
+    refuse; so while the resolver is stubbed, the conf read reports the stubbed pin. With the
+    real resolver the real reader runs, and a test needing its own conf restores
+    _REAL_READ_PIN_CONF itself."""
+
+    def read(tools_root):
+        if osr.resolve_codex_pin is _REAL_RESOLVE_CODEX_PIN:
+            return _REAL_READ_PIN_CONF(tools_root)
+        pin = osr.resolve_codex_pin(tools_root)
+        return None if pin is None else tuple(pin)
+
+    monkeypatch.setattr(osr, "_read_pin_conf", read)
 
 
 # =============================================================================
@@ -695,7 +737,7 @@ def test_t6_shas_and_the_review_argv(h):
         run_dir,
     )
     assert argv == [
-        "bash",
+        "/bin/bash",
         str(REPO_ROOT / "scripts/run_second_review.sh"),
         "--authority",
         "--out-dir",
@@ -1751,6 +1793,7 @@ _BINS = [
     "uniq",
     "touch",
     "od",
+    "mv",
 ]
 
 _GIT_ENV = {
@@ -3672,7 +3715,8 @@ def test_a9_an_unresolved_pin_never_reuses_and_never_writes_a_codex_record(h):
     h.pin = None
     h.reset_calls()
     result = h.run()
-    assert result["reused"] is False and h.n("review") == 1
+    # #2631 S3 item 39 (A31): no pin, no launch: the runner is never called.
+    assert result["reused"] is False and h.n("review") == 0
     assert (result["verdict"], result["reason"]) == ("pending", "review-failed")
     assert h.record_path("agy+codex").read_bytes() == before
 
@@ -3784,9 +3828,12 @@ def test_a14_a_held_label_run_resolves_at_most_once(h):
 # -- B: the real resolver ---------------------------------------------------------
 
 
-def _vi_default(name):
-    text = (REPO_ROOT / "scripts/oversight/lib/vendor_invoke.sh").read_text()
-    return re.search(rf'^{name}="([^"]+)"$', text, re.M).group(1)
+def _conf_pin():
+    text = (REPO_ROOT / "scripts/framework/codex-pin.conf").read_text()
+    return osr.CodexPin(
+        re.search(r"^model=(.+)$", text, re.M).group(1),
+        re.search(r"^effort=(.+)$", text, re.M).group(1),
+    )
 
 
 @pytest.fixture
@@ -3796,18 +3843,15 @@ def clean_pin_env(monkeypatch):
     return monkeypatch
 
 
-def test_b1_unset_env_gives_the_vendor_invoke_defaults(clean_pin_env):
-    pin = osr.resolve_codex_pin(REPO_ROOT)
-    assert pin == osr.CodexPin(
-        _vi_default("_VENDOR_INVOKE_DEFAULT_CODEX_MODEL"),
-        _vi_default("_VENDOR_INVOKE_DEFAULT_CODEX_EFFORT"),
-    )
+def test_b1_unset_env_gives_the_conf_pin(clean_pin_env):
+    assert osr.resolve_codex_pin(REPO_ROOT) == _conf_pin()
 
 
-def test_b2_env_overrides_the_pin(clean_pin_env):
+def test_b2_env_no_longer_overrides_the_pin(clean_pin_env):
+    """#2631 S3 (item 37): the resolver's environment is scrubbed; the conf decides."""
     clean_pin_env.setenv("HOS_CODEX_MODEL", "foo-1.2")
     clean_pin_env.setenv("HOS_CODEX_EFFORT", "low")
-    assert osr.resolve_codex_pin(REPO_ROOT) == osr.CodexPin("foo-1.2", "low")
+    assert osr.resolve_codex_pin(REPO_ROOT) == _conf_pin()
 
 
 _CRED = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1"
@@ -3823,10 +3867,10 @@ _CRED = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1"
     ],
     ids=["empty-model", "space-model", "upper-effort", "credential-model"],
 )
-def test_b3_an_invalid_pin_is_none_and_never_echoed(clean_pin_env, capsys, env):
+def test_b3_an_invalid_env_value_is_ignored_and_never_echoed(clean_pin_env, capsys, env):
     for key, value in env.items():
         clean_pin_env.setenv(key, value)
-    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert osr.resolve_codex_pin(REPO_ROOT) == _conf_pin()
     captured = capsys.readouterr()
     for value in env.values():
         if value:
@@ -3886,7 +3930,8 @@ def _fake_popen(monkeypatch, stdout="", rc=0, timeout=False):
 def test_b4_a_malformed_reply_is_none(stdout, monkeypatch, capsys):
     _fake_popen(monkeypatch, stdout)
     if stdout == "a b\n":
-        assert osr.resolve_codex_pin(REPO_ROOT) == osr.CodexPin("a", "b")
+        # well-formed, but not the conf's pin: the D3 item 5 cross-check refuses it
+        assert osr.resolve_codex_pin(REPO_ROOT) is None
         return
     assert osr.resolve_codex_pin(REPO_ROOT) is None
     assert "a b" not in capsys.readouterr().err.replace("codex pin unresolved", "")
@@ -3918,7 +3963,7 @@ def test_c1_an_authority_run_ignores_a_pin_set_by_config_sh(sh):
     _argv_stub(sh, "agy")
     _argv_stub(sh, "codex")
     _config_sets_weak_pin(sh)
-    notice = "--authority ignores HOS_CODEX_MODEL/HOS_CODEX_EFFORT set by config.sh"
+    notice = "--authority ignores HOS_CODEX_MODEL/HOS_CODEX_EFFORT; the pin comes from"
 
     proc = sh.run(sh.auth_cmd(tier="HIGH"))
     assert proc.returncode == 0, proc.stderr
@@ -3931,7 +3976,7 @@ def test_c1_an_authority_run_ignores_a_pin_set_by_config_sh(sh):
     out2.mkdir()
     proc = sh.run(sh.auth_cmd(tier="HIGH", out=out2), HOS_CODEX_MODEL="foo-1.2")
     assert proc.returncode == 0, proc.stderr
-    assert _codex_argv(sh)[2] == "foo-1.2"
+    assert _codex_argv(sh)[2] == "gpt-6.2-sol"  # #2631 S3 item 34: the caller's env is ignored
     assert _codex_argv(sh)[4] == "model_reasoning_effort=high"
     assert "foo-1.2" not in proc.stderr and "weak-1" not in proc.stderr
 
@@ -3942,7 +3987,7 @@ def test_c1_an_authority_run_whose_config_sh_leaves_the_pin_alone_is_silent(sh):
     cfg = sh.work / "scripts" / "framework"
     cfg.mkdir(parents=True)
     (cfg / "config.sh").write_text("PROJECT_NAME=x\n")
-    proc = sh.run(sh.auth_cmd(tier="HIGH"), HOS_CODEX_MODEL="foo-1.2")
+    proc = sh.run(sh.auth_cmd(tier="HIGH"))
     assert proc.returncode == 0, proc.stderr
     assert "ignores HOS_CODEX_MODEL" not in proc.stderr
 
@@ -4043,6 +4088,8 @@ def test_a14_the_approval_gate_resolves_the_pin_exactly_once(h, monkeypatch):
     monkeypatch.setattr(osr, "pinned_base", lambda root, tip, head: MB)
     calls = []
     monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: calls.append(root) or PIN1)
+    # the in-lock conf read (D5 item 1) is not a resolution: keep it out of the call count
+    monkeypatch.setattr(osr, "_read_pin_conf", lambda root: tuple(PIN1))
     gate = osr.approval_gate(
         h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH"
     )
@@ -4598,12 +4645,14 @@ def test_r4_an_oserror_is_none_and_no_exception_escapes(monkeypatch, capsys):
 
     monkeypatch.setattr(osr.subprocess, "Popen", boom)
     assert osr.resolve_codex_pin(REPO_ROOT) is None
-    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (malformed)\n"
+    assert (
+        capsys.readouterr().err == "overseer_second_review: pin resolver: interpreter unavailable\n"
+    )
 
 
 def test_b3_b4_no_exception_and_the_value_is_not_in_stderr(clean_pin_env, capsys):
     clean_pin_env.setenv("HOS_CODEX_MODEL", _CRED)
-    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert osr.resolve_codex_pin(REPO_ROOT) == _conf_pin()
     assert _CRED not in capsys.readouterr().err
 
 
@@ -4806,10 +4855,10 @@ def test_r1_the_resolver_launch_contract_is_a_closed_stdin_new_session_and_bound
 
         def communicate(self, timeout=None):
             seen["timeout"] = timeout
-            return b"m1 high\n", b""
+            return b"gpt-6.2-sol high\n", b""
 
     monkeypatch.setattr(osr.subprocess, "Popen", _Spy(), raising=True)
-    assert osr.resolve_codex_pin(REPO_ROOT) == osr.CodexPin("m1", "high")
+    assert osr.resolve_codex_pin(REPO_ROOT) == osr.CodexPin("gpt-6.2-sol", "high")
     assert seen["stdin"] is subprocess.DEVNULL
     assert seen["start_new_session"] is True
     assert seen["stdout"] == subprocess.PIPE and seen["stderr"] == subprocess.PIPE
@@ -4832,3 +4881,790 @@ def test_r1_a_timeout_closes_both_pipes_after_killing_the_group(monkeypatch, cap
     assert osr.resolve_codex_pin(REPO_ROOT) is None
     assert sorted(closed) == ["stderr", "stdout"]
     assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (timeout)\n"
+
+
+# =============================================================================
+# #2631 S3a: the resolver's scrubbed environment (D3), G1c and item 39 (D5), the runner pin
+# =============================================================================
+
+from tests.oversight.test_codex_pin_conf_bash import _SHIPPED_CONF, make_tools_root  # noqa: E402
+
+_SHIPPED_PIN = osr.CodexPin("gpt-6.2-sol", "high")
+
+
+@pytest.fixture
+def f_env(monkeypatch, tmp_path):
+    """F-ENV: the parent environment as an attacker would shape it. Returns the BASH_ENV sentinel."""
+    sentinel = tmp_path / "bash-env-ran"
+    bash_env = tmp_path / "bash_env.sh"
+    bash_env.write_text(f"touch {sentinel}\necho 'x y'\n")
+    monkeypatch.setenv("HOS_CODEX_MODEL", "evil-model")
+    monkeypatch.setenv("HOS_CODEX_EFFORT", "low")
+    monkeypatch.setenv("BASH_ENV", str(bash_env))
+    monkeypatch.setenv("SHELLOPTS", "xtrace")
+    return sentinel
+
+
+def test_a21_the_pin_env_has_exactly_three_keys_and_a_fixed_path():
+    """A21 (OSR-B3)."""
+    parent = {
+        "HOS_CODEX_MODEL": "evil-model",
+        "HOS_CODEX_EFFORT": "low",
+        "BASH_ENV": "/x",
+        "ENV": "/y",
+        "SHELLOPTS": "xtrace",
+        "BASHOPTS": "x",
+        "PATH": "/evil",
+        "TMPDIR": "/t",
+        "HOME": "/h",
+    }
+    env = osr._pin_env(parent)
+    assert set(env) == {"LC_ALL", "PATH", "TMPDIR"}
+    assert env["PATH"] == "/usr/bin:/bin" and env["TMPDIR"] == "/t" and env["LC_ALL"] == "C"
+
+
+def test_a22_the_pin_env_of_an_empty_parent_has_no_tmpdir():
+    """A22 (OSR-B3)."""
+    assert osr._pin_env({}) == {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+
+
+def test_a23_the_resolver_ignores_the_environment_and_never_runs_bash_env(tmp_path, f_env):
+    """A23 (item 37): F-CONF(valid) under F-ENV gives the conf pin; the BASH_ENV script never ran."""
+    root = make_tools_root(tmp_path, _SHIPPED_CONF)
+    assert osr.resolve_codex_pin(root) == _SHIPPED_PIN
+    assert not f_env.exists()
+
+
+def test_a24_a_real_bash_spy_sees_none_of_the_attackers_environment(tmp_path, f_env, monkeypatch):
+    """A24: the fake vendor_invoke_codex_pin reports, as one token, whether each variable is set."""
+    script = tmp_path / "tools" / _PIN_SCRIPT_REL
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "vendor_invoke_codex_pin() {\n"
+        "  local a=unset b=unset c=unset\n"
+        "  [[ -v HOS_CODEX_MODEL ]] && a=set\n"
+        "  [[ -v BASH_ENV ]] && b=set\n"
+        "  [[ $SHELLOPTS == *xtrace* ]] && c=set\n"
+        "  printf '%s.%s.%s high\\n' $a $b $c\n}\n"
+    )
+    monkeypatch.setattr(osr, "_read_pin_conf", lambda root: ("unset.unset.unset", "high"))
+    pin = osr.resolve_codex_pin(script.parents[3])
+    assert pin == osr.CodexPin("unset.unset.unset", "high")
+    assert not f_env.exists()
+
+
+def test_a25_the_resolver_argv_skips_profile_and_rc_before_dash_c(monkeypatch):
+    """A25 (item 37)."""
+    seen = {}
+
+    class _Spy(_FakePopen):
+        def __call__(self, argv, *a, **kw):
+            seen["argv"] = list(argv)
+            return self
+
+    monkeypatch.setattr(osr.subprocess, "Popen", _Spy(b"gpt-6.2-sol high\n"), raising=True)
+    assert osr.resolve_codex_pin(REPO_ROOT) == _SHIPPED_PIN
+    argv = seen["argv"]
+    assert argv[0] == "/bin/bash"
+    assert argv.index("--noprofile") < argv.index("-c") and argv.index("--norc") < argv.index("-c")
+
+
+class _Pipe:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def _pipe_proc(**kw):
+    fake = _FakePopen(**kw)
+    fake.stdout, fake.stderr = _Pipe(), _Pipe()
+    fake.killed = False
+    fake.kill = lambda: setattr(fake, "killed", True)
+    return fake
+
+
+class _RaisingCommunicate(_FakePopen):
+    def communicate(self, timeout=None):
+        raise OSError("pipe broke")
+
+
+def test_a26_an_oserror_from_communicate_is_malformed_and_closes_both_pipes(monkeypatch, capsys):
+    """A26 (item 36)."""
+    fake = _RaisingCommunicate()
+    fake.stdout, fake.stderr = _Pipe(), _Pipe()
+    monkeypatch.setattr(osr.subprocess, "Popen", fake, raising=True)
+    monkeypatch.setattr(osr.os, "killpg", lambda *a: None)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert fake.stdout.closed and fake.stderr.closed
+    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (malformed)\n"
+
+
+def _denied(*_a):
+    raise PermissionError("not ours")
+
+
+def test_a27_a_permission_error_on_the_timeout_kill_still_kills_the_child(monkeypatch, capsys):
+    """A27 (item 38)."""
+    fake = _pipe_proc(timeout=True)
+    monkeypatch.setattr(osr.subprocess, "Popen", fake, raising=True)
+    monkeypatch.setattr(osr.os, "killpg", _denied)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert fake.killed is True and fake.stdout.closed and fake.stderr.closed
+    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (timeout)\n"
+
+
+def test_a28_a_permission_error_on_the_oserror_path_kill_is_contained_too(monkeypatch, capsys):
+    """A28 (item 38)."""
+    fake = _RaisingCommunicate()
+    fake.stdout, fake.stderr = _Pipe(), _Pipe()
+    fake.killed = False
+    fake.kill = lambda: setattr(fake, "killed", True)
+    monkeypatch.setattr(osr.subprocess, "Popen", fake, raising=True)
+    monkeypatch.setattr(osr.os, "killpg", _denied)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert fake.killed is True
+    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (malformed)\n"
+
+
+def _g1c_trace(monkeypatch, tmp_path, *, conf=lambda root: tuple(PIN1), lock=None):
+    """Fake head_lock, resolver and conf reader that all log to one list."""
+    log: list[str] = []
+
+    @contextlib.contextmanager
+    def fake_lock(*a, **k):
+        if lock is not None:
+            lock(log)
+        log.append("lock-enter")
+        try:
+            yield
+        finally:
+            log.append("lock-exit")
+
+    real_read_raise = osr.read_raise
+
+    def read_raise(*a, **k):
+        log.append("read_raise")
+        return real_read_raise(*a, **k)
+
+    def read_conf(root):
+        log.append("conf-read")
+        return conf(root)
+
+    def popen(*a, **k):
+        log.append("popen")
+        raise AssertionError("no subprocess may start under the lock")
+
+    monkeypatch.setattr(osr, "pinned_base", lambda root, tip, head: MB)
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: log.append("resolve") or PIN1)
+    monkeypatch.setattr(osr, "_read_pin_conf", read_conf)
+    monkeypatch.setattr(osr, "head_lock", fake_lock)
+    monkeypatch.setattr(osr, "read_raise", read_raise)
+    monkeypatch.setattr(osr.subprocess, "Popen", popen)
+    return log
+
+
+def test_a29_g1c_resolves_before_the_lock_and_rereads_the_conf_inside_it(h, monkeypatch, tmp_path):
+    """A29 (AC14): the resolver once, before lock-enter; the re-parse between lock-enter and
+    read_raise; no subprocess inside the lock."""
+    log = _g1c_trace(monkeypatch, tmp_path)
+    osr.approval_gate(h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH")
+    assert log.count("resolve") == 1 and log.index("resolve") < log.index("lock-enter")
+    assert log.index("lock-enter") < log.index("conf-read") < log.index("read_raise")
+    assert log.index("read_raise") < log.index("lock-exit") and "popen" not in log
+
+
+def test_a30_g1c_lock_timeout_refuses_after_one_pre_lock_resolution(h, monkeypatch, tmp_path):
+    """A30 (CR-N1): a lock timeout refuses; no in-lock re-parse ran; the diag keeps the pre-lock
+    resolution."""
+
+    def timeout(log):
+        raise osr.KeyedLockTimeout("busy")
+
+    log = _g1c_trace(monkeypatch, tmp_path, lock=timeout)
+    gate = osr.approval_gate(
+        h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH"
+    )
+    assert (gate.ok, gate.reason) == (False, "second_review_record_unverifiable")
+    assert log.count("resolve") == 1 and "conf-read" not in log
+    assert gate.diag["codex_pin"] == "ok"
+
+
+def test_a31_no_pin_means_no_fetch_no_runner_and_no_run_directory(h):
+    """A31 (AC21, item 39): vendorset agy+codex with an unresolvable pin."""
+    h.set_tier("HIGH")
+    h.pin = None
+    result = h.run()
+    assert (result["verdict"], result["reason"]) == ("pending", "review-failed")
+    assert h.n("worktree") == 0 and h.n("review") == 0
+    runs = osr.runs_dir(h.root)
+    assert not runs.exists() or list(runs.iterdir()) == []
+
+
+def test_a32_an_agy_only_review_needs_no_pin(h):
+    """A32: the negative of A31. vendorset agy, resolver None: the runner is called."""
+    h.set_tier("MEDIUM")
+    h.pin = None
+    result = h.run()
+    assert h.n("review") == 1 and result["vendors"] == "agy"
+
+
+def _fake_conf_root(tmp_path, raw=None, name="tools"):
+    return make_tools_root(tmp_path, _SHIPPED_CONF if raw is None else raw, name)
+
+
+def test_a34_a_forged_reply_a_symlinked_conf_and_an_oversized_conf_are_all_none(
+    tmp_path, monkeypatch, capsys
+):
+    """A34 (AC4, OSR-B3): the cross-check and the bash validator each refuse."""
+    forged = tmp_path / "forged-bash"
+    _write_exec(forged, "#!/bin/sh\necho 'evil-model high'\n")
+    monkeypatch.setattr(osr, "_PIN_BASH", str(forged))
+    assert osr.resolve_codex_pin(_fake_conf_root(tmp_path, name="t1")) is None
+    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (malformed)\n"
+    monkeypatch.setattr(osr, "_PIN_BASH", "/bin/bash")
+
+    linked = _fake_conf_root(tmp_path, name="t2")
+    conf = linked / "scripts" / "framework" / "codex-pin.conf"
+    conf.unlink()
+    target = tmp_path / "valid.conf"
+    target.write_bytes(_SHIPPED_CONF)
+    conf.symlink_to(target)
+    assert osr.resolve_codex_pin(linked) is None
+    big = _fake_conf_root(tmp_path, b"#" + b"x" * 4090 + b"\n" + b"model=m1\neffort=high\n", "t3")
+    assert osr.resolve_codex_pin(big) is None
+    assert capsys.readouterr().err.count("codex pin unresolved") == 2
+
+
+def test_a34_control_a_valid_fake_root_resolves(tmp_path):
+    assert osr.resolve_codex_pin(_fake_conf_root(tmp_path)) == _SHIPPED_PIN
+
+
+def _rewrite_conf_on_enter(root, new: bytes):
+    conf = root / "scripts" / "framework" / "codex-pin.conf"
+
+    def rewrite(log):
+        conf.write_bytes(new)
+
+    return rewrite
+
+
+def test_a36_a_conf_that_changes_between_the_prime_and_the_lock_is_refused(
+    h, monkeypatch, tmp_path
+):
+    """A36 (AC14): P at the prime, P2 on entering the lock."""
+    root = _fake_conf_root(tmp_path)
+    monkeypatch.setattr(osr, "_MODULE_TOOLS_ROOT", root)
+    log = _g1c_trace(
+        monkeypatch, tmp_path, lock=_rewrite_conf_on_enter(root, b"model=m2\neffort=high\n")
+    )
+    monkeypatch.setattr(osr, "_read_pin_conf", _REAL_READ_PIN_CONF)
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda r: osr.CodexPin("gpt-6.2-sol", "high"))
+    gate = osr.approval_gate(
+        h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH"
+    )
+    assert (gate.ok, gate.reason) == (False, "second_review_record_unverifiable")
+    assert "lock-enter" in log
+
+
+def test_a37_a_fifo_at_the_conf_path_fails_without_blocking(h, monkeypatch, tmp_path):
+    """A37 (AC14): both the resolver's cross-check read and G1c's in-lock read refuse a FIFO at once."""
+    root = _fake_conf_root(tmp_path)
+    conf = root / "scripts" / "framework" / "codex-pin.conf"
+    conf.unlink()
+    os.mkfifo(conf)
+    started = time.monotonic()
+    assert _REAL_READ_PIN_CONF(root) is None
+    assert osr.resolve_codex_pin(root) is None
+    monkeypatch.setattr(osr, "_MODULE_TOOLS_ROOT", root)
+    _g1c_trace(monkeypatch, tmp_path)
+    monkeypatch.setattr(osr, "_read_pin_conf", _REAL_READ_PIN_CONF)
+    gate = osr.approval_gate(
+        h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH"
+    )
+    assert (gate.ok, gate.reason) == (False, "second_review_record_unverifiable")
+    assert time.monotonic() - started < 5
+
+
+def test_cr_s1_the_pin_file_reader_is_shared_and_path_taking(tmp_path):
+    """CR-S1: one reader for the conf and codex-pin.json: regular files only, <= 4096, ASCII."""
+    good = tmp_path / "good"
+    good.write_bytes(b"abc")
+    assert osr._read_pin_file(good) == "abc"
+    assert osr._read_pin_file(tmp_path / "missing") is None
+    assert osr._read_pin_file(tmp_path) is None
+    link = tmp_path / "link"
+    link.symlink_to(good)
+    assert osr._read_pin_file(link) is None
+    big = tmp_path / "big"
+    big.write_bytes(b"a" * 4097)
+    assert osr._read_pin_file(big) is None
+    edge = tmp_path / "edge"
+    edge.write_bytes(b"a" * 4096)
+    assert osr._read_pin_file(edge) == "a" * 4096
+    (tmp_path / "hi").write_bytes("caf\u00e9".encode())
+    assert osr._read_pin_file(tmp_path / "hi") is None
+
+
+def test_a42_the_resolver_runs_under_an_absolute_bash_and_a_fixed_path(
+    tmp_path, monkeypatch, capsys
+):
+    """A42 (OSR-B3, OPS-O2)."""
+    seen = {}
+
+    class _Spy(_FakePopen):
+        def __call__(self, argv, *a, **kw):
+            seen["argv0"], seen["env"] = argv[0], kw["env"]
+            return self
+
+    monkeypatch.setattr(osr.subprocess, "Popen", _Spy(b"gpt-6.2-sol high\n"), raising=True)
+    osr.resolve_codex_pin(REPO_ROOT)
+    assert seen["argv0"] == "/bin/bash" and seen["env"]["PATH"] == "/usr/bin:/bin"
+    monkeypatch.undo()
+
+    # A bash shim first on the caller's PATH is never run.
+    sentinel = tmp_path / "shim-ran"
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    _write_exec(shim_dir / "bash", f'#!/bin/sh\ntouch {sentinel}\nexec /bin/bash "$@"\n')
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("PATH", f"{shim_dir}:{os.environ['PATH']}")
+        assert osr.resolve_codex_pin(_fake_conf_root(tmp_path)) == _SHIPPED_PIN
+    assert not sentinel.exists()
+
+    capsys.readouterr()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(osr, "_PIN_BASH", str(tmp_path / "no-such-bash"))
+        assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert (
+        capsys.readouterr().err == "overseer_second_review: pin resolver: interpreter unavailable\n"
+    )
+
+
+# -- A43: the record carries the runner's pin (OSR-B2) ------------------------------------
+
+
+def _high(h):
+    h.set_tier("HIGH")
+    h.pin = osr.CodexPin("m1", "high")
+
+
+def test_a43a_a_matching_runner_pin_writes_the_record_with_the_runner_pin_object(h, monkeypatch):
+    """A43(a): the record carries P, and _write_record receives _runner_codex_pin's object."""
+    _high(h)
+    sentinel = osr.CodexPin("m1", "high")
+    monkeypatch.setattr(osr, "_runner_codex_pin", lambda run_dir: sentinel)
+    received = []
+    real = osr._write_record
+
+    def spy(ctx, **kw):
+        received.append(kw.get("codex_pin"))
+        return real(ctx, **kw)
+
+    monkeypatch.setattr(osr, "_write_record", spy)
+    assert h.run()["verdict"] == "approve"
+    assert any(p is sentinel for p in received)
+    rec = h.record("agy+codex")
+    assert (rec["codex_model"], rec["codex_effort"]) == ("m1", "high")
+
+
+def test_a43b_a_different_runner_pin_writes_no_record_and_says_differs(h, monkeypatch, capsys):
+    """A43(b): the file holds P2."""
+    _high(h)
+
+    def p2(hh, out_dir):
+        (out_dir / "codex-pin.json").write_text(
+            json.dumps({"vendor": "codex", "requested_model": "m2", "requested_effort": "high"})
+        )
+
+    h.runner_pin_file = p2
+    called = []
+    monkeypatch.setattr(osr, "_write_record", lambda *a, **k: called.append(1))
+    result = h.run()
+    assert (result["verdict"], result["reason"]) == ("pending", "review-failed")
+    assert called == [] and not h.record_path("agy+codex").exists()
+    err = capsys.readouterr().err
+    expected = "codex pin mismatch (differs): runner pin differs from primed pin; no record written"
+    assert err.count(expected) == 1
+    assert "m1" not in err and "m2" not in err
+
+
+def _bad_file(kind):
+    def write(hh, out_dir):
+        path = out_dir / "codex-pin.json"
+        good = {"vendor": "codex", "requested_model": "m1", "requested_effort": "high"}
+        if kind == "missing":
+            return
+        if kind == "symlink":
+            real = out_dir.parent / "real-pin.json"
+            real.write_text(json.dumps(good))
+            path.symlink_to(real)
+        elif kind == "bad-json":
+            path.write_text("{not json")
+        elif kind == "not-an-object":
+            path.write_text("[1]")
+        elif kind == "wrong-vendor":
+            path.write_text(json.dumps({**good, "vendor": "agy"}))
+        elif kind == "bad-value":
+            path.write_text(json.dumps({**good, "requested_model": "a b"}))
+        elif kind == "oversized":
+            path.write_text(json.dumps({**good, "served_model": "x" * 4100}))
+
+    return write
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["missing", "symlink", "bad-json", "not-an-object", "wrong-vendor", "bad-value", "oversized"],
+)
+def test_a43c_an_unusable_runner_pin_file_writes_no_record_and_names_the_reason(
+    h, monkeypatch, capsys, kind
+):
+    """A43(c): missing, symlink, bad JSON, wrong vendor, bad value, 4097+ bytes."""
+    _high(h)
+    h.runner_pin_file = _bad_file(kind)
+    result = h.run()
+    assert (result["verdict"], result["reason"]) == ("pending", "review-failed")
+    assert not h.record_path("agy+codex").exists()
+    token = "missing" if kind == "missing" else "invalid"
+    assert (
+        f"codex pin mismatch ({token}): runner pin differs from primed pin"
+        in capsys.readouterr().err
+    )
+
+
+def test_sr_b_m1_an_agy_only_record_is_written_with_codex_pin_none_and_no_pin_check(
+    h, monkeypatch, capsys
+):
+    """SR-B-M1 (D5 item 3): "codex" not in vendors_run: codex_pin=None explicitly, the runner-pin
+    check does not apply, and no codex-pin.json is needed."""
+    h.set_tier("MEDIUM")
+    h.pin = osr.CodexPin("m1", "high")
+    seen = []
+    real = osr._write_record
+
+    def spy(ctx, **kw):
+        seen.append(("codex_pin" in kw, kw.get("codex_pin")))
+        return real(ctx, **kw)
+
+    monkeypatch.setattr(osr, "_write_record", spy)
+    checked = []
+    monkeypatch.setattr(osr, "_runner_codex_pin", lambda run_dir: checked.append(run_dir))
+    result = h.run()
+    assert result["vendors"] == "agy" and result["verdict"] == "approve"
+    assert seen == [(True, None)] and checked == []
+    assert "codex pin mismatch" not in capsys.readouterr().err
+    rec = h.record("agy")
+    assert rec["codex_model"] is None and rec["codex_effort"] is None
+
+
+def test_sf2_codex_pin_mismatch_names_primed_none_and_never_a_value(tmp_path, capsys):
+    """SF2: a runner pin is present but the primed pin is None: token `primed-none`."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    runner = osr.CodexPin("m1", "high")
+    assert osr._codex_pin_mismatch(run_dir, runner, None) == "primed-none"
+    assert osr._codex_pin_mismatch(run_dir, runner, osr.CodexPin("m1", "high")) is None
+    assert osr._codex_pin_mismatch(run_dir, runner, osr.CodexPin("m2", "high")) == "differs"
+    assert osr._codex_pin_mismatch(run_dir, None, runner) == "missing"
+    assert capsys.readouterr().err == ""
+
+
+# -- unit-test round 1 (2631-S3a): mutation-survivor killers ------------------------------
+
+
+def _runner_file(tmp_path, **fields):
+    good = {
+        "vendor": "codex",
+        "requested_model": "m1",
+        "requested_effort": "high",
+        "served_model": "m1",
+        "served_effort": "high",
+    }
+    (tmp_path / "codex-pin.json").write_text(json.dumps({**good, **fields}))
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"requested_model": 5},
+        {"requested_model": None},
+        {"requested_model": ["m1"]},
+        {"requested_effort": 5},
+        {"requested_effort": None},
+        {"requested_effort": ["high"]},
+    ],
+    ids=["model-int", "model-null", "model-list", "effort-int", "effort-null", "effort-list"],
+)
+def test_runner_pin_with_a_non_string_value_is_none_and_never_raises(tmp_path, fields):
+    """Each value must be a str before the pattern is applied (a non-str must not raise)."""
+    assert osr._runner_codex_pin(_runner_file(tmp_path, **fields)) is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"requested_model": "a" * 129},
+        {"requested_model": "-m1"},
+        {"requested_model": "m1!"},
+        {"requested_model": ""},
+        {"requested_effort": "high2"},
+        {"requested_effort": "high!"},
+        {"requested_effort": "High"},
+        {"requested_effort": "a" * 33},
+        {"requested_effort": ""},
+    ],
+)
+def test_runner_pin_values_are_matched_in_full_not_by_prefix(tmp_path, fields):
+    assert osr._runner_codex_pin(_runner_file(tmp_path, **fields)) is None
+
+
+def test_runner_pin_accepts_the_documented_length_edges_and_reads_the_requested_keys(tmp_path):
+    """128-char model and 32-char effort pass; served_* never substitutes for requested_*."""
+    edge = _runner_file(tmp_path, requested_model="a" * 128, requested_effort="b" * 32)
+    assert osr._runner_codex_pin(edge) == osr.CodexPin("a" * 128, "b" * 32)
+    other = tmp_path / "other"
+    other.mkdir()
+    _runner_file(other, served_model="zzz", served_effort="low")
+    assert osr._runner_codex_pin(other) == osr.CodexPin("m1", "high")
+    bad_req = tmp_path / "bad-req"
+    bad_req.mkdir()
+    _runner_file(bad_req, requested_model="a b", requested_effort="low")
+    assert osr._runner_codex_pin(bad_req) is None  # a valid served_model must not rescue it
+    bad_eff = tmp_path / "bad-eff"
+    bad_eff.mkdir()
+    _runner_file(bad_eff, requested_effort="", served_effort="low")
+    assert osr._runner_codex_pin(bad_eff) is None
+
+
+def test_mismatch_names_each_half_of_the_pin_when_only_that_half_differs(tmp_path):
+    """The comparison is over the whole (model, effort) pair, not one member."""
+    primed = osr.CodexPin("m1", "high")
+    assert osr._codex_pin_mismatch(tmp_path, osr.CodexPin("m1", "low"), primed) == "differs"
+    assert osr._codex_pin_mismatch(tmp_path, osr.CodexPin("m2", "high"), primed) == "differs"
+    assert osr._codex_pin_mismatch(tmp_path, osr.CodexPin("high", "m1"), primed) == "differs"
+    assert osr._codex_pin_mismatch(tmp_path, osr.CodexPin("m1", "high"), primed) is None
+
+
+def test_mismatch_calls_a_dangling_symlink_invalid_not_missing(tmp_path):
+    """lexists, not exists: a dangling codex-pin.json symlink is present-but-unusable."""
+    (tmp_path / "codex-pin.json").symlink_to(tmp_path / "nowhere")
+    primed = osr.CodexPin("m1", "high")
+    assert osr._codex_pin_mismatch(tmp_path, None, primed) == "invalid"
+    assert osr._codex_pin_mismatch(tmp_path / "empty-dir", None, primed) == "missing"
+    # a runner of None is judged before primed is looked at
+    assert osr._codex_pin_mismatch(tmp_path, None, None) == "invalid"
+
+
+def test_the_pin_file_reader_refuses_a_fifo_even_when_a_writer_has_filled_it(tmp_path):
+    """S_ISREG, not just O_NONBLOCK: a nonblocking open of a FIFO succeeds, and a read of one
+    with data (or with no writer) returns bytes/EOF the reader must not hand back as a file."""
+    fifo = tmp_path / "pin.fifo"
+    os.mkfifo(fifo)
+    writer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        os.write(writer, b"model=m1\neffort=high\n")
+        assert osr._read_pin_file(fifo) is None
+    finally:
+        os.close(writer)
+    assert osr._read_pin_file(fifo) is None  # no writer: EOF would otherwise read as ""
+    assert osr._read_pin_file(Path("/dev/null")) is None  # a character device is not a file
+
+
+def test_the_pin_file_reader_never_follows_a_symlink_to_a_pin_shaped_file(tmp_path):
+    real = tmp_path / "real"
+    real.write_text("model=m1\neffort=high\n")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert osr._read_pin_file(real) == "model=m1\neffort=high\n"
+    assert osr._read_pin_file(link) is None
+
+
+def test_read_pin_conf_requires_a_valid_conf_at_the_documented_relative_path(tmp_path):
+    conf = tmp_path / "scripts" / "framework" / "codex-pin.conf"
+    conf.parent.mkdir(parents=True)
+    assert osr._read_pin_conf(tmp_path) is None  # missing
+    conf.write_text("model=m1\neffort=high\n")
+    assert osr._read_pin_conf(tmp_path) == ("m1", "high")
+    conf.write_text("model=m1\nmodel=m2\neffort=high\n")
+    assert osr._read_pin_conf(tmp_path) is None  # invalid as a whole
+    conf.write_bytes("model=m1\neffort=high\n# caf\u00e9\n".encode())
+    assert osr._read_pin_conf(tmp_path) is None  # not ASCII
+    conf.unlink()
+    conf.symlink_to(tmp_path / "elsewhere")
+    assert osr._read_pin_conf(tmp_path) is None  # dangling symlink
+
+
+class _InterruptedCommunicate(_FakePopen):
+    def communicate(self, timeout=None):
+        raise KeyboardInterrupt
+
+
+def test_an_interrupt_during_the_resolver_kills_the_group_and_still_propagates(monkeypatch):
+    """A BaseException (Ctrl-C, SystemExit) must not orphan the resolver's process group: it is
+    SIGKILLed, both pipes are closed, and the interrupt is re-raised, not swallowed."""
+    import signal
+
+    fake = _InterruptedCommunicate()
+    fake.stdout, fake.stderr = _Pipe(), _Pipe()
+    killed = []
+    monkeypatch.setattr(osr.subprocess, "Popen", fake, raising=True)
+    monkeypatch.setattr(osr.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+    with pytest.raises(KeyboardInterrupt):
+        osr.resolve_codex_pin(REPO_ROOT)
+    assert killed == [(fake.pid, signal.SIGKILL)]
+    assert fake.stdout.closed and fake.stderr.closed
+
+
+@pytest.mark.parametrize("path", ["timeout", "oserror"])
+def test_the_resolver_group_is_killed_with_sigkill_not_a_catchable_signal(monkeypatch, path):
+    import signal
+
+    fake = _pipe_proc(timeout=True) if path == "timeout" else _RaisingCommunicate()
+    if path == "oserror":
+        fake.stdout, fake.stderr = _Pipe(), _Pipe()
+    killed = []
+    monkeypatch.setattr(osr.subprocess, "Popen", fake, raising=True)
+    monkeypatch.setattr(osr.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert killed == [(fake.pid, signal.SIGKILL)]
+
+
+def test_a_vanished_resolver_group_on_kill_is_ignored(monkeypatch, capsys):
+    """ProcessLookupError from killpg (the group already exited) must not escape."""
+
+    def gone(*_a):
+        raise ProcessLookupError
+
+    fake = _pipe_proc(timeout=True)
+    monkeypatch.setattr(osr.subprocess, "Popen", fake, raising=True)
+    monkeypatch.setattr(osr.os, "killpg", gone)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert fake.killed is False  # nothing left to kill directly
+    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (timeout)\n"
+
+
+def test_g1c_does_not_reread_the_conf_in_the_lock_when_no_pin_was_resolved(
+    h, monkeypatch, tmp_path
+):
+    """The in-lock equality check applies only to a resolved pin: with codex_pin None the gate
+    must not refuse because a (valid) conf differs from None."""
+    log = _g1c_trace(monkeypatch, tmp_path)
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: log.append("resolve") or None)
+    gate = osr.approval_gate(
+        h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH"
+    )
+    assert "conf-read" not in log and "read_raise" in log
+    assert gate.diag["codex_pin"] == "unresolved"
+    assert gate.reason != "second_review_record_unverifiable"
+
+
+def test_g1c_refuses_when_the_conf_equals_the_pin_only_through_the_lock_read(
+    h, monkeypatch, tmp_path
+):
+    """Control for the equality direction: an equal conf passes the in-lock check."""
+    log = _g1c_trace(monkeypatch, tmp_path, conf=lambda root: tuple(PIN1))
+    gate = osr.approval_gate(
+        h.root, repo=SLUG, pr=PR, head_sha=HEAD, base_tip=BASE_TIP, argv_tier="HIGH"
+    )
+    assert "conf-read" in log and "read_raise" in log
+    assert gate.reason != "second_review_record_unverifiable"
+
+
+def test_a_read_error_after_a_successful_open_is_none_and_closes_the_descriptor(
+    tmp_path, monkeypatch
+):
+    """An OSError from the read itself (EIO) is a refusal, not an exception; the fd is closed."""
+    good = tmp_path / "good"
+    good.write_text("abc")
+    closed = []
+    real_close = os.close
+
+    def eio(*_a):
+        raise OSError(5, "I/O error")
+
+    def spy_close(fd):
+        closed.append(fd)
+        real_close(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(osr.os, "read", eio)
+        mp.setattr(osr.os, "close", spy_close)
+        assert osr._read_pin_file(good) is None
+    assert len(closed) == 1
+
+
+def test_a_valueerror_from_popen_is_logged_as_malformed_and_returns_none(monkeypatch, capsys):
+    """A ValueError at launch (an embedded NUL in the argv) is not 'interpreter unavailable'."""
+
+    def boom(*a, **k):
+        raise ValueError("embedded null byte")
+
+    monkeypatch.setattr(osr.subprocess, "Popen", boom)
+    assert osr.resolve_codex_pin(REPO_ROOT) is None
+    assert capsys.readouterr().err == "overseer_second_review: codex pin unresolved (malformed)\n"
+
+
+def test_sec_n1_the_phases_bash_launches_use_an_absolute_bash_and_a_scrubbed_env(h, monkeypatch):
+    """ARCH-O3 / SEC-N1: worktree fetch, cleanup and the runner launch run /bin/bash with the
+    inherited env minus BASH_ENV, ENV, SHELLOPTS, BASHOPTS and CDPATH; other keys are kept."""
+    for key in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH"):
+        monkeypatch.setenv(key, "/evil")
+    monkeypatch.setenv("SENTINEL_KEPT", "yes")
+    h.set_tier("MEDIUM")
+    assert h.run()["verdict"] == "approve"
+    kinds = [k for k, _ in h.calls]
+    assert {"worktree", "review", "cleanup"} <= set(kinds)
+    assert len(h.bash_envs) == 3
+    for env in h.bash_envs:
+        assert env is not None and env["SENTINEL_KEPT"] == "yes" and "PATH" in env
+        assert not {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH"} & set(env)
+
+
+def test_cwe94_run_bash_drops_exported_function_variables_but_keeps_near_misses(h, monkeypatch):
+    """CWE-94: BASH_FUNC_<name>%% (an exported shell function) never reaches the child env; the
+    prefix rule is exact, so XBASH_FUNC_ and BASH_FUNCX are kept."""
+    monkeypatch.setenv("BASH_FUNC_mktemp%%", "() { echo pwned; }")
+    monkeypatch.setenv("BASH_FUNC_rm%%", "() { echo pwned; }")
+    monkeypatch.setenv("XBASH_FUNC_keep", "1")
+    monkeypatch.setenv("BASH_FUNCX", "1")
+    h.set_tier("MEDIUM")
+    assert h.run()["verdict"] == "approve"
+    assert len(h.bash_envs) == 3
+    for env in h.bash_envs:
+        assert env is not None
+        assert not [k for k in env if k.startswith("BASH_FUNC_")]
+        assert env["XBASH_FUNC_keep"] == "1" and env["BASH_FUNCX"] == "1"
+
+
+def test_item4_the_pin_file_reader_loops_over_short_reads(tmp_path, monkeypatch):
+    """A regular file delivered in 1-byte chunks is read whole; one over the cap is refused."""
+    path = tmp_path / "f"
+    path.write_bytes(b"abcdef")
+    real = os.read
+    monkeypatch.setattr(osr.os, "read", lambda fd, n: real(fd, min(n, 1)))
+    assert osr._read_pin_file(path) == "abcdef"
+    path.write_bytes(b"a" * 4097)
+    assert osr._read_pin_file(path) is None
+    path.write_bytes(b"a" * 4096)
+    assert osr._read_pin_file(path) == "a" * 4096
+
+
+def test_item4_the_pin_file_reader_reads_at_most_one_byte_past_the_cap(tmp_path, monkeypatch):
+    """The read loop is bounded: a file far over the cap, served in 2000-byte chunks, is refused
+    after at most cap+1 bytes have been read (not slurped whole)."""
+    path = tmp_path / "big"
+    path.write_bytes(b"a" * 20000)
+    real = os.read
+    got = []
+
+    def chunked(fd, n):
+        data = real(fd, min(n, 2000))
+        got.append(len(data))
+        return data
+
+    monkeypatch.setattr(osr.os, "read", chunked)
+    assert osr._read_pin_file(path) is None
+    assert sum(got) == 4097, got

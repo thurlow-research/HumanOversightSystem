@@ -62,13 +62,15 @@
 #
 # MODEL PIN (#2616): HOS never lets the Codex CLI pick its own model or effort.
 # EVERY codex launch is `codex exec -m <model> -c model_reasoning_effort=<effort>`.
-# Defaults (ScottThurlow's ruling on #2616, 2026-12-11) are the two named constants
-# _VENDOR_INVOKE_DEFAULT_CODEX_MODEL (gpt-6.2-sol) and
-# _VENDOR_INVOKE_DEFAULT_CODEX_EFFORT (high) below — the single source until
-# #2372's per-agent settings file takes over. HOS_CODEX_MODEL / HOS_CODEX_EFFORT
-# override them (`${VAR-default}`: an exported-but-EMPTY value is NOT replaced by
-# the default, it is refused). `-m` and `-c` override config.toml's model and
-# reasoning effort; other codex config (CODEX_HOME, model_provider, base_url)
+# Defaults (ScottThurlow's ruling on #2616, 2026-12-11) are the two named variables
+# _VENDOR_INVOKE_DEFAULT_CODEX_MODEL / _VENDOR_INVOKE_DEFAULT_CODEX_EFFORT, loaded at
+# source time from the protected data file scripts/framework/codex-pin.conf (#2631 S3,
+# TD-2631-S3 D1/D2): parsed as data, never sourced; a missing, symlinked or invalid file
+# leaves both empty, which the launch refuses (model_config_invalid). HOS_CODEX_MODEL /
+# HOS_CODEX_EFFORT override them in WORKER runs only (`${VAR-default}`: an
+# exported-but-EMPTY value is NOT replaced by the default, it is refused); a
+# `run_second_review.sh --authority` run unsets both, so the conf alone decides (D4).
+# `-m` and `-c` override config.toml's model and reasoning effort; other codex config (CODEX_HOME, model_provider, base_url)
 # still applies and is NOT pinned by this change. The recorded values report what
 # the CLI requested and said it served, not a server-side guarantee. Fail closed:
 # before the binary is started, an empty / malformed model (<=128 bytes,
@@ -200,9 +202,22 @@ _VENDOR_INVOKE_DEFAULT_MAX_BYTES_AGY=180000
 # a deterministic-classification bound, NOT a truncation bound.
 _VENDOR_INVOKE_DEFAULT_MAX_BYTES_CODEX=1048576
 
-# Codex model pin defaults (#2616) — the ONE place they live (see MODEL PIN above).
-_VENDOR_INVOKE_DEFAULT_CODEX_MODEL="gpt-6.2-sol"
-_VENDOR_INVOKE_DEFAULT_CODEX_EFFORT="high"
+# Codex model pin defaults (#2616) — assigned only from a valid scripts/framework/codex-pin.conf
+# (_vendor_invoke_load_codex_pin_conf, #2631 S3 D2); empty otherwise, which the launch refuses.
+_VENDOR_INVOKE_DEFAULT_CODEX_MODEL=""
+_VENDOR_INVOKE_DEFAULT_CODEX_EFFORT=""
+_VENDOR_INVOKE_PIN_CONF_STATUS="missing"   # ok | missing | invalid
+
+# --- D2 conf path (#2631 S3): builtins only, so neither PATH nor CDPATH picks the conf ---
+_vi_d="${BASH_SOURCE[0]}"
+[[ "$_vi_d" == */* ]] && _vi_d="${_vi_d%/*}" || _vi_d=.
+_vi_d="${_vi_d:-/}"
+[[ "$_vi_d" == /* ]] || _vi_d="./$_vi_d"
+_vi_r="$(CDPATH='' builtin cd -P -- "$_vi_d/../.." && builtin pwd -P)" || _vi_r=""
+_VENDOR_INVOKE_CODEX_PIN_CONF=""
+if [[ -n "$_vi_r" ]]; then _VENDOR_INVOKE_CODEX_PIN_CONF="$_vi_r/framework/codex-pin.conf"; fi
+unset _vi_d _vi_r
+# --- end D2 conf path ---
 
 # Set by _vendor_invoke_resolve_ceiling (not via command substitution, so they
 # survive in the caller's shell).
@@ -608,6 +623,55 @@ _vendor_invoke_nocase_isolated() {
     return "$rc"
 }
 
+# _vendor_invoke_load_codex_pin_conf — sets _VENDOR_INVOKE_DEFAULT_CODEX_MODEL/_EFFORT and
+# _VENDOR_INVOKE_PIN_CONF_STATUS (ok | missing | invalid) from the conf at
+# _VENDOR_INVOKE_CODEX_PIN_CONF; returns 0 always (#2631 S3 D1/D2). The file is DATA:
+# bash builtins only, no subprocess, never sourced. Grammar (TD-2631-S3 D1), invalid as a
+# whole on any breach: 1..4096 bytes; every byte \t, \n or 0x20-0x7E; last byte \n; each
+# line empty, a `#` comment, `model=<v>` or `effort=<v>`; exactly one of each. The
+# credential-shape check is NOT grammar (it stays in _vendor_invoke_codex_config_valid).
+_vendor_invoke_load_codex_pin_conf() {
+    _vendor_invoke_nocase_isolated _vendor_invoke_load_codex_pin_conf_impl
+    return 0
+}
+
+_vendor_invoke_load_codex_pin_conf_impl() {
+    local LC_ALL=C
+    local p="$_VENDOR_INVOKE_CODEX_PIN_CONF" c="" line="" rest="" model="" effort="" n_model=0 n_effort=0
+    local byte_re=$'^[\t\n -~]+$' model_re='^model=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$' effort_re='^effort=([a-z]{1,32})$'
+    _VENDOR_INVOKE_DEFAULT_CODEX_MODEL=""
+    _VENDOR_INVOKE_DEFAULT_CODEX_EFFORT=""
+    _VENDOR_INVOKE_PIN_CONF_STATUS="missing"
+    [[ -n "$p" && -f "$p" && ! -L "$p" ]] || return 0
+    _VENDOR_INVOKE_PIN_CONF_STATUS="invalid"
+    # read -d '' returns 0 only when it found a NUL delimiter, i.e. the file holds a NUL.
+    if IFS= read -r -d '' c 2>/dev/null < "$p"; then return 0; fi
+    [[ ${#c} -ge 1 && ${#c} -le 4096 ]] || return 0
+    [[ "$c" =~ $byte_re ]] || return 0
+    [[ "${c: -1}" == $'\n' ]] || return 0
+    rest="$c"
+    while [[ -n "$rest" ]]; do
+        line="${rest%%$'\n'*}"
+        rest="${rest#*$'\n'}"
+        if [[ -z "$line" || "${line:0:1}" == "#" ]]; then
+            :
+        elif [[ "$line" =~ $model_re ]]; then
+            model="${BASH_REMATCH[1]}"; n_model=$((n_model + 1))
+        elif [[ "$line" =~ $effort_re ]]; then
+            effort="${BASH_REMATCH[1]}"; n_effort=$((n_effort + 1))
+        else
+            return 0
+        fi
+    done
+    [[ "$n_model" -eq 1 && "$n_effort" -eq 1 ]] || return 0
+    _VENDOR_INVOKE_DEFAULT_CODEX_MODEL="$model"
+    _VENDOR_INVOKE_DEFAULT_CODEX_EFFORT="$effort"
+    _VENDOR_INVOKE_PIN_CONF_STATUS="ok"
+    return 0
+}
+
+_vendor_invoke_load_codex_pin_conf
+
 # _vendor_invoke_resolve_codex_pin — the ONLY place the effective Codex pin is resolved
 # (#2631 S2): sets _VENDOR_INVOKE_PIN_MODEL / _VENDOR_INVOKE_PIN_EFFORT from
 # ${HOS_CODEX_MODEL-default} / ${HOS_CODEX_EFFORT-default}. Resolves only, never
@@ -621,11 +685,23 @@ _vendor_invoke_resolve_codex_pin() {
 
 # vendor_invoke_codex_pin — print the effective, VALIDATED Codex pin as one line,
 # `<model> <effort>`, and return 0. An invalid pin prints nothing (stdout or stderr: the
-# value may be credential-shaped) and returns 1. Used by the second-review record binding
+# value may be credential-shaped) and returns 1, or 3 when the conf itself is missing or
+# invalid (a conf fault; #2631 S3 D2 item 3). Used by the second-review record binding
 # (#2631 S2).
 vendor_invoke_codex_pin() {
+    local cfg_rc=0
     _vendor_invoke_resolve_codex_pin
-    _vendor_invoke_codex_config_valid "$_VENDOR_INVOKE_PIN_MODEL" "$_VENDOR_INVOKE_PIN_EFFORT" || return 1
+    _vendor_invoke_codex_config_valid "$_VENDOR_INVOKE_PIN_MODEL" "$_VENDOR_INVOKE_PIN_EFFORT" || cfg_rc=$?
+    if [[ "$cfg_rc" -ne 0 ]]; then
+        # 3 names a conf fault (the resolver's token is this status, S2 D9.3): the conf is not
+        # ok AND the failing value came from it (its variable is unset). Anything else is 1.
+        if [[ "$_VENDOR_INVOKE_PIN_CONF_STATUS" != "ok" ]] \
+            && { [[ "$cfg_rc" -eq 1 && -z "${HOS_CODEX_MODEL+x}" ]] \
+                || [[ "$cfg_rc" -eq 2 && -z "${HOS_CODEX_EFFORT+x}" ]]; }; then
+            return 3
+        fi
+        return 1
+    fi
     printf '%s %s\n' "$_VENDOR_INVOKE_PIN_MODEL" "$_VENDOR_INVOKE_PIN_EFFORT"
 }
 
@@ -890,6 +966,12 @@ _vendor_invoke_impl() {
             _vendor_invoke_codex_config_valid "$cfg_model" "$cfg_effort" || cfg_rc=$?
             if [[ "$cfg_rc" -eq 1 ]]; then cfg_var="HOS_CODEX_MODEL"
             elif [[ "$cfg_rc" -eq 2 ]]; then cfg_var="HOS_CODEX_EFFORT"; fi
+            # #2631 S3: an unset variable means the value came from the conf (invalid, or
+            # grammar-valid but credential-shaped), so name the file, never the variable.
+            if [[ "$cfg_rc" -eq 1 && -z "${HOS_CODEX_MODEL+x}" ]] \
+                || [[ "$cfg_rc" -eq 2 && -z "${HOS_CODEX_EFFORT+x}" ]]; then
+                cfg_var="scripts/framework/codex-pin.conf"
+            fi
             if [[ -n "$cfg_var" ]]; then
                 VENDOR_INVOKE_CLASS="harness"
                 VENDOR_INVOKE_DETAIL="model_config_invalid"

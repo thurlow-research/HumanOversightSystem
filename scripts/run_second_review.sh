@@ -69,7 +69,14 @@ set -euo pipefail
 # vendor_invoke() / vendor_invoke_tmpfile(); sources run_with_retry.sh itself for
 # with_timeout (ADR-1643 AD-5.3 — do not add a third timeout implementation).
 # shellcheck source=scripts/oversight/lib/vendor_invoke.sh
-source "$(dirname "${BASH_SOURCE[0]}")/oversight/lib/vendor_invoke.sh"
+# #2631 S3 D2 item 7: the directory comes from builtins only (no PATH lookup), so a shimmed
+# external command cannot choose which vendor_invoke.sh, and so which codex-pin.conf, an
+# authority run loads.
+_rsr_d="${BASH_SOURCE[0]}"
+[[ "$_rsr_d" == */* ]] && _rsr_d="${_rsr_d%/*}" || _rsr_d=.
+_rsr_d="${_rsr_d:-/}"
+source "$_rsr_d/oversight/lib/vendor_invoke.sh"
+unset _rsr_d
 
 # Thresholds — trusted baseline first. A trusted caller (config.sh / orchestrator)
 # may set these via the real environment; absent that, the built-in defaults apply.
@@ -211,6 +218,11 @@ if [[ "$AUTHORITY" -eq 1 ]]; then
     OUT_DIR="$_AUTH_OUT_DIR"
     LEDGER_FILE="$OUT_DIR/no-ledger.jsonl"
     [[ ! -e "$LEDGER_FILE" ]] || _auth_usage "no-ledger path already exists"
+    # #2631 S3 D5 item 3: the runner's codex pin goes to <out-dir>/codex-pin.json; -L catches a
+    # dangling symlink that -e would miss.
+    if [[ -e "$OUT_DIR/codex-pin.json" || -L "$OUT_DIR/codex-pin.json" ]]; then
+        _auth_usage "codex-pin.json already exists"
+    fi
     # Inert thresholds: score is pinned to 0, so only the tier table selects vendors
     # and a .env value cannot add or remove one.
     AGY_THRESHOLD=1
@@ -510,12 +522,10 @@ fi
 SPEC_CONTEXT=""
 # Load project identity from config.sh (#685 — was hardcoded to CondoParkShare)
 PROJECT_NAME="" PROJECT_STACK="" SPEC_FILE="" THREAT_MODEL_FILE=""
-# #2631 S2 (AR2, AR13): an authority run's Codex pin comes only from the process environment,
-# so config.sh may not change it. Save before, restore and verify after; fail closed (the
-# closed reason review-inconsistent) when the restore cannot be shown to hold. No message
-# here ever prints a value.
-_pin_vars=(HOS_CODEX_MODEL HOS_CODEX_EFFORT)
-_pin_set=(0 0) _pin_val=("" "") _pin_exp=(0 0) _pin_changed=0 _PIN_ATTR=""
+# #2631 S3 D4 (item 34): an authority run's Codex pin comes only from
+# scripts/framework/codex-pin.conf. HOS_CODEX_MODEL/HOS_CODEX_EFFORT, from the caller or from
+# config.sh, are unset and never restored. No message here ever prints a value.
+_PIN_ATTR=""
 
 # _pin_attr <var>: sets _PIN_ATTR to the attribute token (second field of `declare -p`, such
 # as -x or --), never a substring of the whole line. Returns 1 when <var> is undeclared. The
@@ -531,78 +541,33 @@ _pin_attr() {
     return 1
 }
 
-_pin_restore_fail() {
-    echo "run_second_review: --authority could not restore HOS_CODEX_MODEL/HOS_CODEX_EFFORT after config.sh (#2631 S2)" >&2
+_pin_clear_fail() {
+    echo "run_second_review: --authority could not clear HOS_CODEX_MODEL/HOS_CODEX_EFFORT (#2631 S3)" >&2
     authority_fail review-inconsistent
 }
 
-# Step 1. ${VAR+x}, never ${VAR:+x}: a set-but-empty value counts as set.
-_pin_save() {
-    local i v
-    for i in 0 1; do
-        v="${_pin_vars[$i]}"
-        if [[ -n "${!v+x}" ]]; then
-            _pin_set[i]=1
-            _pin_val[i]="${!v}"
-            if _pin_attr "$v" && [[ "$_PIN_ATTR" == "-x" ]]; then _pin_exp[i]=1; fi
-        fi
-    done
-}
-
-# Step 3's single assignment: value, then the saved export state.
-_pin_assign() {
-    printf -v "$1" '%s' "$2" || return 1
-    if [[ "$3" -eq 1 ]]; then export "${1?}"; else export -n "${1?}"; fi
-}
-
-# Step 4: the restored state must equal the saved state, attribute token included.
-_pin_verify() {
-    local i v want
-    for i in 0 1; do
-        v="${_pin_vars[$i]}"
-        if [[ "${_pin_set[$i]}" -eq 1 ]]; then
-            want="--"
-            if [[ "${_pin_exp[$i]}" -eq 1 ]]; then want="-x"; fi
-            [[ "${!v+x}" == "x" ]] || _pin_restore_fail
-            [[ "${!v}" == "${_pin_val[$i]}" ]] || _pin_restore_fail
-            _pin_attr "$v" || _pin_restore_fail
-            [[ "$_PIN_ATTR" == "$want" ]] || _pin_restore_fail
-        elif _pin_attr "$v"; then
-            _pin_restore_fail
-        fi
-    done
-}
-
-# Steps 2-5, called on the line right after `source config.sh`.
-_pin_restore() {
-    local i v
-    # Step 2: before any assignment or unset. A readonly, nameref or integer variable would
-    # exit through errexit/nounset, or write elsewhere, instead of through authority_fail.
-    for v in "${_pin_vars[@]}"; do
-        if _pin_attr "$v"; then
-            [[ "$_PIN_ATTR" == "-x" || "$_PIN_ATTR" == "--" ]] || _pin_restore_fail
-        fi
-    done
-    for i in 0 1; do
-        v="${_pin_vars[$i]}"
-        if [[ "${_pin_set[$i]}" -eq 1 ]]; then
-            [[ "${!v+x}" == "x" && "${!v}" == "${_pin_val[$i]}" ]] || _pin_changed=1
-            _pin_assign "$v" "${_pin_val[$i]}" "${_pin_exp[$i]}" || _pin_restore_fail
-        else
-            [[ -z "${!v+x}" ]] || _pin_changed=1
-            unset "$v" || _pin_restore_fail
-        fi
-    done
-    _pin_verify
-    if [[ "$_pin_changed" -eq 1 ]]; then
-        echo "run_second_review: --authority ignores HOS_CODEX_MODEL/HOS_CODEX_EFFORT set by config.sh (#2631 S2)" >&2
-    fi
-}
-
-# --- D2a mainline (the save and restore calls bracket the config.sh source) ---
-if [[ "$AUTHORITY" -eq 1 ]]; then _pin_save; fi
+# --- D4 mainline ---
 [[ -f "scripts/framework/config.sh" ]] && source scripts/framework/config.sh
-if [[ "$AUTHORITY" -eq 1 ]]; then _pin_restore; fi
+if [[ "$AUTHORITY" -eq 1 ]]; then
+    _pin_changed=0
+    for _pv in HOS_CODEX_MODEL HOS_CODEX_EFFORT; do
+        # Before any unset: a readonly, nameref or integer variable would exit through
+        # errexit, or write elsewhere, instead of through authority_fail.
+        if _pin_attr "$_pv" && [[ "$_PIN_ATTR" != "-x" && "$_PIN_ATTR" != "--" ]]; then
+            _pin_clear_fail
+        fi
+        # ${VAR+x}, never ${VAR:+x}: a set-but-empty value counts as set.
+        if [[ -n "${!_pv+x}" ]]; then _pin_changed=1; fi
+    done
+    unset HOS_CODEX_MODEL HOS_CODEX_EFFORT || _pin_clear_fail
+    for _pv in HOS_CODEX_MODEL HOS_CODEX_EFFORT; do
+        if _pin_attr "$_pv"; then _pin_clear_fail; fi
+    done
+    if [[ "$_pin_changed" -eq 1 ]]; then
+        echo "run_second_review: --authority ignores HOS_CODEX_MODEL/HOS_CODEX_EFFORT; the pin comes from scripts/framework/codex-pin.conf (#2631 S3)" >&2
+    fi
+    unset _pin_changed _pv
+fi
 # Consumer projects may define SPEC_FILE in their config.sh
 SPEC_CONTEXT=""
 if [[ -n "${SPEC_FILE:-}" && -f "$SPEC_FILE" ]]; then
@@ -864,7 +829,8 @@ if detail == "prompt_too_large":
 elif detail == "model_config_invalid":
     summary = (
         "The codex model/effort configuration was refused before launch: check "
-        "HOS_CODEX_MODEL and HOS_CODEX_EFFORT. The run never launched, so no review "
+        "scripts/framework/codex-pin.conf (authority runs ignore HOS_CODEX_MODEL and "
+        "HOS_CODEX_EFFORT; worker runs read them). The run never launched, so no review "
         "was produced."
     )
 elif detail == "model_rejected":
@@ -1088,6 +1054,40 @@ CRITICAL OUTPUT REQUIREMENT: Your ENTIRE response must be a single JSON object a
     fi
 }
 
+# write_authority_codex_pin <dest> — #2631 S3 D5 item 3. The authority run's record of the pin
+# it launched with: <out-dir>/codex-pin.json, which the overseer phase compares with the pin it
+# primed. No python3 (a missing interpreter must not livelock the phase, REL-R1): printf of
+# values that fullmatch the pin patterns, which keeps every value JSON-safe. A requested value
+# that does not match is written empty, so the phase reads the file as invalid. served_* values
+# are bounded the same way (SEC-N3), `<invalid>` when they do not match. The file is written
+# beside <dest> and renamed over it, so a reader never sees a partial file.
+write_authority_codex_pin() {
+    local dest="$1" tmp req_m="" req_e="" sm="" se=""
+    local LC_ALL=C
+    local model_re='^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' effort_re='^[a-z]{1,32}$'
+    shopt -u nocasematch
+    if [[ "$VENDOR_INVOKE_MODEL" =~ $model_re ]]; then req_m="$VENDOR_INVOKE_MODEL"; fi
+    if [[ "$VENDOR_INVOKE_EFFORT" =~ $effort_re ]]; then req_e="$VENDOR_INVOKE_EFFORT"; fi
+    if [[ -n "$VENDOR_INVOKE_SERVED_MODEL" ]]; then
+        if [[ "$VENDOR_INVOKE_SERVED_MODEL" =~ $model_re ]]; then sm="$VENDOR_INVOKE_SERVED_MODEL"; else sm="<invalid>"; fi
+    fi
+    if [[ -n "$VENDOR_INVOKE_SERVED_EFFORT" ]]; then
+        if [[ "$VENDOR_INVOKE_SERVED_EFFORT" =~ $effort_re ]]; then se="$VENDOR_INVOKE_SERVED_EFFORT"; else se="<invalid>"; fi
+    fi
+    # Fixed absolute paths (CWE-426): this runs in the credentialed authority shell, so a bare
+    # name would resolve through the inherited PATH, and an absolute path also bypasses any
+    # shell function of the same name.
+    local _mktemp=/bin/mktemp _mv=/bin/mv _rm=/bin/rm
+    [[ -x "$_mktemp" && -x "$_mv" && -x "$_rm" ]] || return 1
+    tmp=$("$_mktemp" "${dest%/*}/.codex-pin.XXXXXX") || return 1
+    if printf '{"vendor": "codex", "requested_model": "%s", "requested_effort": "%s", "served_model": "%s", "served_effort": "%s"}\n' \
+        "$req_m" "$req_e" "$sm" "$se" > "$tmp" && "$_mv" -f -- "$tmp" "$dest"; then
+        return 0
+    fi
+    "$_rm" -f -- "$tmp"
+    return 1
+}
+
 # ── codex: adversarial security probe ───────────────────────────────────────
 run_codex_review() {
     local lens="$1" model_file="${2:-}"
@@ -1190,7 +1190,11 @@ Return JSON only:
     # #2616: hand the requested/served model out through a file chosen by the caller
     # (this function runs in a $(...) subshell). Values come from codex's stderr, so
     # they are serialised with json.dumps, never concatenated.
-    if [[ -n "$model_file" ]]; then
+    if [[ -n "$model_file" && "$AUTHORITY" -eq 1 ]]; then
+        # Non-fatal by design: the phase reads a missing file as "missing" and writes no record.
+        write_authority_codex_pin "$model_file" \
+            || echo "run_second_review: could not write codex-pin.json; the overseer phase will record nothing (#2631 S3)" >&2
+    elif [[ -n "$model_file" ]]; then
         python3 -c 'import json, sys; print(json.dumps(dict(zip(("vendor", "requested_model", "requested_effort", "served_model", "served_effort"), ["codex"] + sys.argv[1:5]))))' \
             "$VENDOR_INVOKE_MODEL" "$VENDOR_INVOKE_EFFORT" "$VENDOR_INVOKE_SERVED_MODEL" "$VENDOR_INVOKE_SERVED_EFFORT" \
             > "$model_file" 2>/dev/null || : > "$model_file"
@@ -1313,7 +1317,12 @@ fi
 if $RUN_CODEX && $CODEX_AVAILABLE && ! ( $RUN_AGY && ! $AGY_AVAILABLE ); then
     # Run codex security probe (not already run as fallback above)
     echo "Running codex (adversarial security probe — reserve)..."
-    CODEX_MODEL_FILE=$(vendor_invoke_tmpfile)
+    if [[ "$AUTHORITY" -eq 1 ]]; then
+        # #2631 S3 D5 item 3 (OSR-B2): the pin the runner launched with, read by the overseer phase.
+        CODEX_MODEL_FILE="$OUT_DIR/codex-pin.json"
+    else
+        CODEX_MODEL_FILE=$(vendor_invoke_tmpfile)
+    fi
     CODEX_OUT=$(run_codex_review "Adversarial security probe only." "$CODEX_MODEL_FILE")
     {
         echo "## codex — Adversarial Security Probe (reserve)"
