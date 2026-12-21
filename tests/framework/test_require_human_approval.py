@@ -3,6 +3,7 @@
 Covers the glob matcher (each protected class matches; near-misses don't) and the
 bot-vs-human approval logic — the load-bearing determination-honesty check.
 """
+
 import importlib.util
 import json
 import os
@@ -14,6 +15,7 @@ _SPEC = importlib.util.spec_from_file_location(
     "require_human_approval",
     Path(__file__).resolve().parents[2] / "scripts" / "framework" / "require_human_approval.py",
 )
+assert _SPEC is not None and _SPEC.loader is not None
 rha = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(rha)
 
@@ -33,6 +35,13 @@ def test_protected_dir_globs_match():
         "scripts/framework/cut_release.sh",
         "scripts/oversight/gates/secret_scan.sh",
         ".github/workflows/ci.yml",
+        # #2631 S3a-0: second-review chain
+        "scripts/run_second_review.sh",
+        "scripts/oversight/lib/vendor_invoke.sh",
+        "scripts/automation/lib/overseer_second_review.py",
+        "scripts/automation/pr_review_cli.py",
+        "scripts/oversight/run_with_retry.sh",
+        "scripts/oversight/lib/audit_log.sh",
     ]:
         assert _matches(p), f"{p} should be protected"
 
@@ -54,10 +63,11 @@ def test_protected_exact_files_match():
 def test_near_misses_do_not_match():
     # Anchored matching must not over-match lookalikes.
     for p in [
-        "AGENTS-GUIDE.md",                                  # not AGENTS.md
-        "scripts/oversight/validators/rn_calculator.py",   # only schema.py is protected
-        "scripts/run_second_review.sh",                    # not under scripts/oversight/gates
-        "docs/QUICKSTART.md",                              # not a protected doc
+        "AGENTS-GUIDE.md",  # not AGENTS.md
+        "scripts/oversight/validators/rn_calculator.py",  # only schema.py is protected
+        "scripts/run_second_review.sh.bak",  # exact-file entry, not a prefix
+        "scripts/oversight/lib/vendor_invoke_x.sh",  # lookalike of a chain file
+        "docs/QUICKSTART.md",  # not a protected doc
         "README.md",
         "research/findings/x.md",
         "src/app.py",
@@ -105,6 +115,7 @@ def test_copilot_bot_approved_is_not_human():
     advisory only and must never satisfy the human-approval gate.
     """
     import os
+
     # Simulate sourcing machine-accounts.env: set BOT_ACCOUNTS in the environment
     os.environ["BOT_ACCOUNTS"] = "hos-worker-hos[bot] hos-overseer-hos[bot] copilot[bot]"
     try:
@@ -115,9 +126,7 @@ def test_copilot_bot_approved_is_not_human():
         ]
         # copilot[bot] is in BOT_ACCOUNTS → must be excluded → empty human list
         result = rha.human_approval_present(reviews, bot_accounts)
-        assert result == [], (
-            f"copilot[bot] APPROVED should not count as human; got {result}"
-        )
+        assert result == [], f"copilot[bot] APPROVED should not count as human; got {result}"
     finally:
         os.environ.pop("BOT_ACCOUNTS", None)
 
@@ -125,6 +134,7 @@ def test_copilot_bot_approved_is_not_human():
 def test_copilot_bot_approved_does_not_block_human_approval():
     """When both copilot[bot] and a human approve, the human approval stands."""
     import os
+
     os.environ["BOT_ACCOUNTS"] = "hos-worker-hos[bot] hos-overseer-hos[bot] copilot[bot]"
     try:
         bot_accounts = set(os.environ.get("BOT_ACCOUNTS", "").split())
@@ -133,9 +143,9 @@ def test_copilot_bot_approved_does_not_block_human_approval():
             {"state": "APPROVED", "user": {"login": "ScottThurlow"}},
         ]
         result = rha.human_approval_present(reviews, bot_accounts)
-        assert result == ["ScottThurlow"], (
-            f"Human approval alongside copilot should count; got {result}"
-        )
+        assert result == [
+            "ScottThurlow"
+        ], f"Human approval alongside copilot should count; got {result}"
     finally:
         os.environ.pop("BOT_ACCOUNTS", None)
 
@@ -168,15 +178,12 @@ def test_codeowners_has_no_fallback_owner_placeholder():
     without an explicit owner arg in a no-auth environment, the test fails
     before the broken file can be committed.
     """
-    codeowners = (
-        Path(__file__).resolve().parents[2] / ".github" / "CODEOWNERS"
-    )
+    codeowners = Path(__file__).resolve().parents[2] / ".github" / "CODEOWNERS"
     assert codeowners.exists(), ".github/CODEOWNERS does not exist"
     content = codeowners.read_text(encoding="utf-8")
     # Allow '@OWNER' only inside comment lines (the header explains the fallback).
     non_comment_lines = [
-        ln for ln in content.splitlines()
-        if ln.strip() and not ln.strip().startswith("#")
+        ln for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")
     ]
     for ln in non_comment_lines:
         assert "@OWNER" not in ln, (
@@ -197,9 +204,7 @@ def test_bracket_bot_suffix_excluded_even_when_not_in_bot_accounts():
     """copilot-pull-request-reviewer[bot] — the login GitHub's Copilot review
     actually submits as — is excluded by the [bot] suffix though machine-accounts
     only lists 'copilot[bot]' (#994)."""
-    reviews = [
-        {"state": "APPROVED", "user": {"login": "copilot-pull-request-reviewer[bot]"}}
-    ]
+    reviews = [{"state": "APPROVED", "user": {"login": "copilot-pull-request-reviewer[bot]"}}]
     assert rha.human_approval_present(reviews, {"copilot[bot]"}) == []
 
 
