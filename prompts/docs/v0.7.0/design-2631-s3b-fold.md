@@ -27,8 +27,15 @@ Worker cycle `worker-hos-261222090502-173486` cut the branch from `origin/main` 
    Result: APPROVED WITH CONDITIONS, AF1-AF17. Split accepted.
 3. **`technical-design`, apply.** Apply AF1-AF17 verbatim, record follow-up #2720, and remove text
    the split makes stale. No new design decisions.
-4. **Reviews.** Architect verification, then code-review, security, reliability and ops on the
-   folded text.
+4. **Reviews, round 1.** code-review, security, reliability and ops reviewed `a6ee6675e`. All four
+   returned CONDITIONAL.
+5. **`technical-design`, round-1 findings.** Apply every finding. The worker settled the overlaps:
+   the D13 streak is keyed by operator action (reliability M2), repeat comments are stopped by a
+   marker line looked up before posting (reliability M1), and the comment text is the architect's
+   (AF18).
+6. **`architect`, rounds 2 and 3.** AF18-AF24. The ADR's held-PR rule gained four qualifying tests,
+   and the overseer cron prompt joined S3b-1 so its reuse rule cannot drift from `overseer.md`.
+7. **Delta reviews.** All four lanes re-reviewed the changes.
 
 ## Open human question
 

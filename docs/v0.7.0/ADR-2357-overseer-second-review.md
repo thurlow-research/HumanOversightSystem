@@ -714,25 +714,47 @@ This amends S3-3, S3-4, S3-7 and S3-8. It comes from folding the #2631 S3b oblig
 
 | Reader | Change |
 |---|---|
-| `overseer_merge_cli.py` merge preflight (SR-B-H1, CWE-367) | When R7 matched a stamp that names a model, the preflight re-reads the default-branch pin before its PR-state re-reads and the merge PUT. An unreadable or different pin aborts with no PUT. A `codex=none` stamp needs no re-read. The state re-reads stay last, so a slow pin read cannot widen the `hos-halt`, label and base window. The seconds between the re-read and the PUT are an accepted residual, because GitHub's merge PUT can be conditioned only on the head SHA. |
-| `overseer_merge_cli.py` stall recorder (S3-OPS-M1) | Report-only, on a `NOT_ELIGIBLE` or `UNDETERMINABLE` outcome. It records a posted authorizing verdict that the stamp test refuses. At the third consecutive cycle it comments once on the PR. It never changes an outcome, an exit code or a label, and its failure never blocks. This narrows ADR-2213 AD-6/AD-7's "writes nothing" for those two outcomes. `DEFER` still posts and writes nothing. |
+| `overseer_merge_cli.py` merge preflight (SR-B-H1, CWE-367) | When R7 matched a stamp that names a model, the preflight re-reads the default-branch pin before its PR-state re-reads and the merge PUT. An unreadable or different pin aborts with no PUT. A `codex=none` stamp needs no re-read. The state re-reads stay last, so a slow pin read cannot widen the `hos-halt`, label and base window. Each R7 or preflight pin read has a total deadline of 90 s across its two API calls, and a read that passes it counts as unreadable. The deadline is opt-in, like AC29's `max_retry_after`, so other GitHub callers do not change. The seconds between the re-read and the PUT are an accepted residual, because GitHub's merge PUT can be conditioned only on the head SHA. |
+| `overseer_merge_cli.py` stall recorder (S3-OPS-M1) | Report-only, on a `NOT_ELIGIBLE` or `UNDETERMINABLE` outcome. It records a posted authorizing verdict that the stamp test refuses, and a failed read of the PR, the repository or its reviews (`read:pull`, `read:repo`, `read:reviews`). A streak is counted per operator action: `relabel`, `sync` or `check`. At a streak's third consecutive cycle it comments on the PR, at most once per head, action and trusted pin. It looks for its own `hos:stall-notice` marker line before posting, so a lost reply or a failed audit write cannot repeat the comment. A later stall with the same three values is recorded but not announced again. It never changes an outcome, an exit code or a label, and its failure never blocks. This narrows ADR-2213 AD-6/AD-7's "writes nothing" for those two outcomes. `DEFER` still posts and writes nothing. |
 
 **S3-4, corrected: the "one overseer cycle" cost is false for held PRs.**
 - **Fact.** A PR carrying `needs-human` is skipped by the second-review phase (AD-1: `bin/hos-cron` leaves it out of the run list, and the runner returns `skipped-held`). `overseer.md` step 4a then ends its handling. Every HUMAN_REQUIRED PR carries that label while it waits, except on the CRITICAL-tier path. That includes the PRs waiting for a CODEOWNER.
 - **Consequence.** The overseer never re-posts on such a PR by itself, at S3b-2's deploy or after a rollover. The check stays red and R7 refuses, even after the human approves, until someone removes the label. This fails closed, but it is not self-healing.
-- **Decision: a documented manual step, not a design change.** For each held PR whose latest overseer verdict on the head is authorizing and whose stamp is not `ok`, the operator removes `needs-human` once. The next overseer cycles review the PR in full, post a stamped verdict and re-apply the label if the PR still needs a human. A human approval of the same head still counts. The label stays on a PR held for any other reason (a second-review hold, a hold directive, `hos-halt`).
+- **Decision: a documented manual step, not a design change.** The operator removes `needs-human` once from each held PR that meets all of these:
+  - Its latest overseer verdict on the head is authorizing, and that verdict's stamp fails the stamp test. If the pin itself is unreadable or lagging, fix the checkout first.
+  - The overseer App applied `needs-human` last (the newest `labeled` event).
+  - It has no failed-merge comment for this head.
+  - It is waiting only for a human approval. No person has asked to hold it, and no second-review hold, bounce-cap or other escalation is open. The operator reads this from the PR, because the overseer App also applies the label for its own holds, so the actor test alone cannot show it.
+- **The label stays on every other held PR,** including any with `hos-halt`. Removing it there releases a real hold. After a failed merge, a designated human's removal also permits a new merge attempt (ADR-2213 rule 12).
+- **What follows a removal.** If no human has approved the head, the next overseer cycles review the PR in full, post a stamped verdict and re-apply the label if a human is still needed. If a human has already approved the head:
+  - Before S3b-2 is live, the next cycle can merge the PR at step 1a with no re-review, because R7 does not read stamps yet. On a qualifying PR the label was not preventing that merge (R8 accepts the overseer's own label).
+  - Once S3b-2 is live, R7 refuses until a stamped verdict is posted. The existing approval then counts, and the PR can merge with no further human action.
 - **Rejected alternatives.** Running the phase on held PRs would reverse AD-1's rule that a held PR belongs to a human, and would spend vendor runs on it. Removing the label in code would let the overseer override a human's hold.
 
 **S3-7, slices.** S3b is split. The order is S3b-1, S3b-2, S3c.
 - **S3b-1 (writer):** the stamp grammar, `stamp_tier`, the writer, the G3/G6 comparison, `stamp-status` and the reuse rule. No merge gate reads a stamp yet, so the gates behave as today and item 33 stays open. The overseer's posting behaviour does change: it re-posts unstamped verdicts and refuses what it cannot stamp.
-- **S3b-2 (readers):** CI, R7, the merge preflight and the stall recorder. It merges only after S3b-1 has merged and the held PRs have been re-stamped, so a prepared PR never goes red.
+- **S3b-2 (readers):** CI, R7, the merge preflight and the stall recorder. It merges only after S3b-1 has merged and the held PRs have been re-stamped, so only the PRs listed in the S3b-2 PR body as accepted red are expected to go red.
 - The `v=1` grammar is frozen once S3b-1 merges, because stamps posted in the interval must satisfy the S3b-2 readers.
 
-**S3-8 item 5 (added; needs ScottThurlow's clearance).** Item 2 said open PRs "briefly go red". For held PRs that is wrong: each one needs a manual label removal, before S3b-2 merges and after every later pin rollover, plus a full overseer re-review that may reach a different verdict. S3b-1 does not depend on this item. `coder` is not bound on S3b-2 until it is cleared.
+**S3-8 item 5 (added; needs ScottThurlow's clearance).** It corrects item 2, which said open PRs "briefly go red". S3b-1 does not depend on it. `coder` is not bound on S3b-2 until it is cleared. The text for the human is:
+
+> You accepted that open PRs go red until the overseer re-posts its approval. A PR carrying `needs-human` does not recover by itself, and that includes most PRs waiting for your CODEOWNER approval. Approving it does not help.
+>
+> **What someone must do.** Before S3b-2 merges, and after every later Codex pin rollover, remove `needs-human` once from each affected PR. A PR is affected only if the overseer applied the label, the PR is waiting only for a human approval, and the overseer's sign-off is unstamped or out of date. The label stays on a PR that a person asked to hold, that had a failed merge, or that the overseer escalated for another reason.
+>
+> **What happens next.** The overseer reviews the PR again in full and may reach a different verdict.
+>
+> **If you have already approved that commit, removing the label can lead straight to a merge:**
+> - Before S3b-2 is live, the overseer can merge the PR in its next cycle, without reviewing it again.
+> - After S3b-2 is live, it reviews and re-posts first. It can then merge on your existing approval without asking you again.
+>
+> If you no longer want such a PR merged, withdraw your approval or ask for a hold before the label is removed.
+>
+> Do you accept this manual step?
 
 **S3-OPS-S2 (rollover record): met without a new event.** Git history of the protected `codex-pin.conf` records when a rollover happened. The stamp on each posted verdict, with `pin_stamp` and `prior_stamp_status` on the sign-off audit event, records which PRs were re-evaluated and under which pin.
 
-**Startup-gap recovery.** The held-PR gap should have been caught in S3-4, because AD-1's skip predates it. It is recorded on #2631. S3a and S3a-0 sign-offs stand, because neither relies on S3-4. The design sign-offs on TD D7-D11 need re-review for the folded text only. TD-2213's sign-offs stand for the decision and the merge, and the two new `overseer_merge_cli.py` behaviours are reviewed fresh in S3b-2.
+**Startup-gap recovery.** The held-PR gap should have been caught in S3-4, because AD-1's skip predates it. It is recorded on #2631. S3a and S3a-0 sign-offs stand, because neither relies on S3-4. The design sign-offs on TD D6-D11 need re-review for the folded text only, and D13 is new. TD-2213's sign-offs stand for the decision and the merge, and the two new `overseer_merge_cli.py` behaviours are reviewed fresh in S3b-2.
 
 ## Amendment traceability
 
