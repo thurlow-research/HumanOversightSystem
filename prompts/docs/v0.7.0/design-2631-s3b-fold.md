@@ -35,7 +35,10 @@ Worker cycle `worker-hos-261222090502-173486` cut the branch from `origin/main` 
    (AF18).
 6. **`architect`, rounds 2 and 3.** AF18-AF24. The ADR's held-PR rule gained four qualifying tests,
    and the overseer cron prompt joined S3b-1 so its reuse rule cannot drift from `overseer.md`.
-7. **Delta reviews.** All four lanes re-reviewed the changes.
+7. **Delta reviews.** All four lanes approved `b9aed69a3`.
+8. **Cross-vendor second review of `b9aed69a3`** (agy and Codex): nine medium or low findings.
+   `technical-design` and `architect` applied all nine in one pass, followed by a last delta review.
+   The worker's stop line: later medium or low findings go to the ledger, not to another round.
 
 ## Open human question
 
