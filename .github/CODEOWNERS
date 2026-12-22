@@ -35,3 +35,9 @@
 /PROJECT/hos-halt                          @ScottThurlow
 /docs/releases/                            @ScottThurlow
 /.hos-release                              @ScottThurlow
+/scripts/oversight/lib/vendor_invoke.sh    @ScottThurlow
+/scripts/run_second_review.sh              @ScottThurlow
+/scripts/automation/lib/overseer_second_review.py @ScottThurlow
+/scripts/automation/pr_review_cli.py       @ScottThurlow
+/scripts/oversight/run_with_retry.sh       @ScottThurlow
+/scripts/oversight/lib/audit_log.sh        @ScottThurlow

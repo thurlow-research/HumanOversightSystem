@@ -529,12 +529,12 @@ def test_t5_63_tools_sorted_and_exactly_the_shipped_deterministic_tools():
     assert len(tools) == len(set(tools))
 
 
-def test_t5_63_gate_tools_are_protected_and_only_run_second_review_is_not():
+def test_t5_63_every_core_tool_is_protected():
     globs = rha.load_globs(REPO_ROOT / "scripts" / "framework" / "protected_surfaces.txt")
     tools = _core_tools()
     protected = {f for f, _ in rha.matched_surfaces(tools, globs)}
     gates = {t for t in tools if t.startswith("scripts/oversight/gates/")}
     assert gates <= protected
-    # Ratchet (TD-D42): fails once #1935 protects run_second_review.sh. Then delete
-    # the exemption; do not weaken this to a subset check.
-    assert set(tools) - protected == {"scripts/run_second_review.sh"}
+    # #2631 S3a-0 protects run_second_review.sh, retiring the TD-D42 exemption; every
+    # core tool is now protected. Do not weaken this to a subset check.
+    assert set(tools) - protected == set()
