@@ -415,7 +415,7 @@ Other `"APPROVED"` reads in `merge_authority*.py` concern human approvals, and t
 ### S3-4. Migration (fail closed)
 
 At S3b's deploy, every posted overseer approval and every interim APPROVE sign-off is unstamped, so it stops counting.
-- **Cost for each open PR that relies on one:** one overseer cycle in which G3/G6 re-post a stamped verdict. No vendor run is needed while the PR's record is pin-current, and S3a keeps the pin unchanged. No human re-approval is needed, because human approvals bind to the head, not the pin.
+- **Cost for each open PR that relies on one** *(not a PR carrying `needs-human`: see the S3b fold amendment, 2026-12-22)***:** one overseer cycle in which G3/G6 re-post a stamped verdict. No vendor run is needed while the PR's record is pin-current, and S3a keeps the pin unchanged. No human re-approval is needed, because human approvals bind to the head, not the pin.
 - **Until that cycle:** the PR's check goes red once re-evaluated (S3-5), and R7 refuses with `NOT_ELIGIBLE` and continues to the normal chain.
 - **Each later rollover:** each open PR whose merge relies on a codex-bound approval costs one fresh agy+codex review (S2's cost) plus one re-post.
 
@@ -705,6 +705,34 @@ None of these changes a slice boundary. With AC29, S3b is 14 files, S3a 12 (14 u
 **Loop.** Converged at iteration 5 of 5. Loop state deleted.
 
 **Affected sign-offs.** The round-2 design sign-offs at `df90a5900` stand for their findings. The design-review round on `6b5a5dbf4` plus the AC29 and AC30 fold is technical-design's final round. No code exists.
+
+### S3b fold amendment (architect, 2026-12-22): held PRs, the merge's pin binding, stall records, slices
+
+This amends S3-3, S3-4, S3-7 and S3-8. It comes from folding the #2631 S3b obligations (S3-OPS-*, S3-SR-*, SR-B-*, SR-C-H1) into TD-2631-S3. No S3b code exists.
+
+**S3-3, two new rows.**
+
+| Reader | Change |
+|---|---|
+| `overseer_merge_cli.py` merge preflight (SR-B-H1, CWE-367) | When R7 matched a stamp that names a model, the preflight re-reads the default-branch pin before its PR-state re-reads and the merge PUT. An unreadable or different pin aborts with no PUT. A `codex=none` stamp needs no re-read. The state re-reads stay last, so a slow pin read cannot widen the `hos-halt`, label and base window. The seconds between the re-read and the PUT are an accepted residual, because GitHub's merge PUT can be conditioned only on the head SHA. |
+| `overseer_merge_cli.py` stall recorder (S3-OPS-M1) | Report-only, on a `NOT_ELIGIBLE` or `UNDETERMINABLE` outcome. It records a posted authorizing verdict that the stamp test refuses. At the third consecutive cycle it comments once on the PR. It never changes an outcome, an exit code or a label, and its failure never blocks. This narrows ADR-2213 AD-6/AD-7's "writes nothing" for those two outcomes. `DEFER` still posts and writes nothing. |
+
+**S3-4, corrected: the "one overseer cycle" cost is false for held PRs.**
+- **Fact.** A PR carrying `needs-human` is skipped by the second-review phase (AD-1: `bin/hos-cron` leaves it out of the run list, and the runner returns `skipped-held`). `overseer.md` step 4a then ends its handling. Every HUMAN_REQUIRED PR carries that label while it waits, except on the CRITICAL-tier path. That includes the PRs waiting for a CODEOWNER.
+- **Consequence.** The overseer never re-posts on such a PR by itself, at S3b-2's deploy or after a rollover. The check stays red and R7 refuses, even after the human approves, until someone removes the label. This fails closed, but it is not self-healing.
+- **Decision: a documented manual step, not a design change.** For each held PR whose latest overseer verdict on the head is authorizing and whose stamp is not `ok`, the operator removes `needs-human` once. The next overseer cycles review the PR in full, post a stamped verdict and re-apply the label if the PR still needs a human. A human approval of the same head still counts. The label stays on a PR held for any other reason (a second-review hold, a hold directive, `hos-halt`).
+- **Rejected alternatives.** Running the phase on held PRs would reverse AD-1's rule that a held PR belongs to a human, and would spend vendor runs on it. Removing the label in code would let the overseer override a human's hold.
+
+**S3-7, slices.** S3b is split. The order is S3b-1, S3b-2, S3c.
+- **S3b-1 (writer):** the stamp grammar, `stamp_tier`, the writer, the G3/G6 comparison, `stamp-status` and the reuse rule. No merge gate reads a stamp yet, so the gates behave as today and item 33 stays open. The overseer's posting behaviour does change: it re-posts unstamped verdicts and refuses what it cannot stamp.
+- **S3b-2 (readers):** CI, R7, the merge preflight and the stall recorder. It merges only after S3b-1 has merged and the held PRs have been re-stamped, so a prepared PR never goes red.
+- The `v=1` grammar is frozen once S3b-1 merges, because stamps posted in the interval must satisfy the S3b-2 readers.
+
+**S3-8 item 5 (added; needs ScottThurlow's clearance).** Item 2 said open PRs "briefly go red". For held PRs that is wrong: each one needs a manual label removal, before S3b-2 merges and after every later pin rollover, plus a full overseer re-review that may reach a different verdict. S3b-1 does not depend on this item. `coder` is not bound on S3b-2 until it is cleared.
+
+**S3-OPS-S2 (rollover record): met without a new event.** Git history of the protected `codex-pin.conf` records when a rollover happened. The stamp on each posted verdict, with `pin_stamp` and `prior_stamp_status` on the sign-off audit event, records which PRs were re-evaluated and under which pin.
+
+**Startup-gap recovery.** The held-PR gap should have been caught in S3-4, because AD-1's skip predates it. It is recorded on #2631. S3a and S3a-0 sign-offs stand, because neither relies on S3-4. The design sign-offs on TD D7-D11 need re-review for the folded text only. TD-2213's sign-offs stand for the decision and the merge, and the two new `overseer_merge_cli.py` behaviours are reviewed fresh in S3b-2.
 
 ## Amendment traceability
 
