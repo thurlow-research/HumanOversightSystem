@@ -57,3 +57,10 @@ flake8 and mypy on both files; and scripts/oversight/gates/dependency_audit* on 
 environment, which must now pass. REPORT: files, results, and the AGENTS.md self-flag.
 Write the report to .claudetmp/2723/coder-report.md.
 ```
+
+## After review
+
+The coder made two follow-up edits from review findings:
+
+- The new record's reason text: how semgrep wraps patterns, the 2026-12-23 fetch of `p/django`, what a scan timeout really does, and the file-name gap tracked in #2728.
+- PR9c now refuses any `**` in a tracked ruleset's path patterns, as well as more than one star.

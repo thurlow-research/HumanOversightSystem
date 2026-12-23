@@ -1746,9 +1746,9 @@ def test_pr9c_semgrep_runs_only_tracked_or_django_rulesets_with_no_multi_star_pa
                 bad += [
                     (ruleset.name, rule.get("id"), p)
                     for p in _as_pattern_list(paths.get(key))
-                    if _star_count(str(p)) > 1
+                    if "**" in str(p) or _star_count(str(p)) > 1
                 ]
-    assert not bad, f"multi-star path patterns {bad}: {_PREMISE_WCMATCH}"
+    assert not bad, f"path patterns with `**` or multiple stars {bad}: {_PREMISE_WCMATCH}"
 
 
 # ── Gate (shell path, via the HOS_PIP_AUDIT_BIN stub seam) ──────────────────
