@@ -246,17 +246,64 @@ def _stale_summary(cwd: Path) -> Path:
     return summary
 
 
-def test_step_value_cannot_run_a_command(tmp_path):
-    # get_step_range only reaches its arithmetic when a step-head record exists.
-    if not list((_REPO / "audit" / "log").glob("*/*/*-step-head-*.json")):
-        pytest.skip("no step-head audit record")
-    init_repo(tmp_path)
-    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+def _tree_with_step_head(root: Path) -> Path:
+    """A copy of the scripts whose audit log holds a step-head record.
 
-    res = hermetic_run(tmp_path, "mod.py", "--step", "0||BASH_VERSINFO[$(touch PWNED)]")
+    get_step_range reaches its arithmetic only when such a record exists, and a
+    CI checkout has none.
+    """
+    tree = root / "scripts" / "oversight"
+    shutil.copytree(_SCRIPT.parent, tree, ignore=shutil.ignore_patterns(".venv", "__pycache__"))
+    python3 = tree / ".venv" / "bin" / "python3"
+    python3.parent.mkdir(parents=True)
+    python3.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n')
+    python3.chmod(0o755)
+    record = root / "audit" / "log" / "2026" / "01" / "x-step-head-0.json"
+    record.parent.mkdir(parents=True)
+    record.write_text('{"event":"step-head","step":1,"head_sha":"abc123"}\n')
+    return tree / _SCRIPT.name
 
-    assert not (tmp_path / "PWNED").exists()
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "0||BASH_VERSINFO[$(touch PWNED)]",
+        "0||BASH_VERSINFO[$(touch PWNED)]+0",  # ends in a digit
+    ],
+)
+def test_step_value_cannot_run_a_command(tmp_path, value):
+    script = _tree_with_step_head(tmp_path / "tree")
+    work = tmp_path / "work"
+    work.mkdir()
+    init_repo(work)
+
+    res = hermetic_run(work, "seed.txt", "--step", value, script=script)
+
+    assert not (work / "PWNED").exists()
     assert res.returncode == 2, res.stdout + res.stderr
+
+
+def test_refusal_creates_the_fail_closed_summary(tmp_path):
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--step", "x"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    summary = json.loads((tmp_path / OUT_REL / "summary.json").read_text())
+    assert (summary["tier"], summary["composite_score"]) == ("CRITICAL", 1.0)
+
+
+def test_double_dash_with_no_paths_is_accepted_after_diff(tmp_path):
+    _init_repo(tmp_path)
+    (tmp_path / "seed.txt").write_text("changed\n")
+
+    split = _run_filelist_names(tmp_path, "--diff", "HEAD", "--")
+
+    assert split["ALL_FILES"] == ["seed.txt"]
 
 
 @pytest.mark.parametrize(
@@ -356,3 +403,43 @@ def test_diff_ref_with_an_inner_dash_is_accepted(tmp_path):
     split = _run_filelist_names(tmp_path, "--diff", "my-base")
 
     assert split["ALL_FILES"] == ["seed.txt"]
+
+
+def _diff_size_argv(cwd: Path) -> list[str]:
+    res = hermetic_run(cwd, "seed.txt")
+    assert res.returncode == 0, res.stdout + res.stderr
+    (argv,) = [call for call in argv_fingerprint(cwd) if call[0] == "diff_size.py"]
+    return argv
+
+
+def test_diff_size_list_prefixes_a_dash_name(tmp_path):
+    init_repo(tmp_path)
+    (tmp_path / "-x.py").write_text("x = 1\n")
+    _git(tmp_path, "add", "--", "-x.py")
+    _git(tmp_path, "commit", "-q", "-m", "dash name")
+
+    argv = _diff_size_argv(tmp_path)
+
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["./-x.py"]
+
+
+def test_diff_ref_that_is_also_a_file_name_still_lists_changes(tmp_path):
+    _init_repo(tmp_path)
+    _git(tmp_path, "branch", "base")
+    commit_files(tmp_path, {"base": "x\n", "mod.py": "x = 1\n"})
+
+    split = _run_filelist(tmp_path, "base")
+
+    assert split["ALL_FILES"] == ["base", "mod.py"]
+
+
+def test_diff_size_base_ref_that_is_also_a_file_name(tmp_path):
+    # With no origin/main the base ref is the latest tag, by name.
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "base")
+    commit_files(tmp_path, {"base": "x\n", "mod.py": "x = 1\n"})
+
+    argv = _diff_size_argv(tmp_path)
+
+    assert argv[argv.index("--changed-lines") + 1] == "2"
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["base", "mod.py"]

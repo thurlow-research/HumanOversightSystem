@@ -191,6 +191,8 @@ def main() -> None:
     # A timeout must reach the callers as a failure (retry, SKIPPED line, audit
     # record; CI would otherwise print score=0.00). Other errors exit 0.
     if result["error"] == _TIMEOUT_ERROR:
+        # The CI lane logs only stderr for a failed validator.
+        print(result["error"], file=sys.stderr)
         sys.exit(1)
 
 

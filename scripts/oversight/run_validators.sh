@@ -71,14 +71,14 @@ DIFF_SEEN=""
 _refuse_args() {
     echo "run_validators: $1" >&2
     mkdir -p "$OUT_DIR"
-    PYTHONSAFEPATH=1 "$PYTHON" -c "
-import json; from pathlib import Path
-summary = {'composite_score': 1.0, 'tier': 'CRITICAL', 'validator_count': 0,
-           'successful_validators': 0,
-           'error': 'run_validators.sh refused its arguments (see stderr) — defaulting to CRITICAL (fail-closed)'}
-Path('$OUT_DIR/summary.json').write_text(json.dumps(summary, indent=2))
-print('CRITICAL summary written to $OUT_DIR/summary.json')
-" 2>/dev/null || true
+    PYTHONSAFEPATH=1 "$PYTHON" -c '
+import json, sys; from pathlib import Path
+summary = {"composite_score": 1.0, "tier": "CRITICAL", "validator_count": 0,
+           "successful_validators": 0,
+           "error": "run_validators.sh refused its arguments (see stderr) — defaulting to CRITICAL (fail-closed)"}
+Path(sys.argv[1]).write_text(json.dumps(summary, indent=2))
+print("CRITICAL summary written to " + sys.argv[1])
+' "$OUT_DIR/summary.json" 2>/dev/null || true
     exit 2
 }
 
@@ -113,7 +113,7 @@ while [[ $# -gt 0 ]]; do
             # matches no file and is never scored.
             while IFS= read -r -d '' _f; do
                 [[ -n "$_f" ]] && FILES+=("$_f")
-            done < <(git diff -z --name-only "$DIFF_REF" 2>/dev/null || true)
+            done < <(git diff -z --name-only "$DIFF_REF" -- 2>/dev/null || true)
             ;;
         --)
             shift
@@ -411,12 +411,15 @@ DS_CHANGED_FILES=0
 DS_FILE_LIST=()
 if [[ -n "$DS_BASE_REF" ]]; then
     # changed_lines = sum of added + deleted (numstat cols 1+2); binary "-" skipped.
-    DS_CHANGED_LINES="$(git diff --numstat "$DS_BASE_REF" 2>/dev/null \
+    DS_CHANGED_LINES="$(git diff --numstat "$DS_BASE_REF" -- 2>/dev/null \
         | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { s += $1 + $2 } END { print s + 0 }' \
         || echo 0)"
     while IFS= read -r -d '' _df; do
+        # Same spelling as ALL_FILES. Consistency only: diff_size.py reads every
+        # argument after --changed-file-list as a path.
+        [[ "$_df" == -* ]] && _df="./$_df"
         [[ -n "$_df" ]] && DS_FILE_LIST+=("$_df")
-    done < <(git diff -z --name-only "$DS_BASE_REF" 2>/dev/null || true)
+    done < <(git diff -z --name-only "$DS_BASE_REF" -- 2>/dev/null || true)
     DS_CHANGED_FILES=${#DS_FILE_LIST[@]}
 fi
 # Guard against non-numeric awk output.

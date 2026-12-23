@@ -299,7 +299,9 @@ def test_cli_exits_1_on_timeout_and_still_prints_json(tmp_path, monkeypatch, cap
     with pytest.raises(SystemExit) as exit_info:
         _cli(tmp_path, monkeypatch, subprocess.TimeoutExpired("semgrep", 90))
     assert exit_info.value.code == 1
-    assert "timed out" in json.loads(capsys.readouterr().out)["error"]
+    captured = capsys.readouterr()
+    assert "timed out" in json.loads(captured.out)["error"]
+    assert "timed out" in captured.err
 
 
 def test_cli_exits_0_when_semgrep_is_missing(tmp_path, monkeypatch, capsys):
