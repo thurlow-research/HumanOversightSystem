@@ -56,6 +56,9 @@ THE RULINGS
     03-31" (https://github.com/thurlow-research/HumanOversightSystem/issues/2120#issuecomment-7858599679)
     renews all 11 records to 2027-03-31. For this renewal only it supersedes the
     2026-11-20 direction to stop extending exemptions.
+  * 2026-12-23 (#2723): wcmatch CVE-2026-141598 (multi-globstar path pattern
+    ReDoS) is exempted until 2027-03-31, tracked in #2120; ScottThurlow ruled "A"
+    (https://github.com/thurlow-research/HumanOversightSystem/issues/2723#issuecomment-7978389177).
 
 WHY ADVISORY-LEVEL, NOT A pip-audit SKIP
 ----------------------------------------
@@ -496,6 +499,34 @@ SUPPRESSIONS: tuple[Exemption, ...] = (
             "PR9c. Human ruling #2425, 2026-11-21."
             " Renewed to 2027-03-31 by #2704 under the ScottThurlow ruling on "
             "#2120 (2026-12-19, option 1)."
+        ),
+    ),
+    Exemption(
+        package="wcmatch",
+        advisory_id="CVE-2026-141598",
+        fixed_in="13.0.0",
+        expires=datetime.date(2027, 3, 31),
+        tracking_issue=2120,
+        # What: a glob pattern with three or more `**` separated by other text,
+        # matched against a long path, takes polynomial time; CPU exhaustion only.
+        reason=(
+            "A pattern with three or more `**` separated by other text, matched "
+            "against a long path, takes polynomial time; the impact is CPU exhaustion "
+            "only. HOS never imports wcmatch; semgrep's one glob.globmatch call "
+            "enables GLOBSTAR and wraps an unanchored rule path pattern as `**/<p>` "
+            "and `**/<p>/**`, an anchored one as `/<p>` and `/<p>/**`, adding at most "
+            "two `**` (wrapping shape checked by hand in semgrep 1.179.0, not by PR9b). "
+            "HOS's own arguments pass no --include/--exclude (a changed file "
+            "whose name starts with `--` can still be read as a semgrep option, a "
+            "pre-existing gap tracked in #2728), and its rulesets (p/django, fetched "
+            "2026-12-23: 28 rules, the only path pattern `*.html`; and the tracked JS "
+            "ruleset, which has none) stay below three; wrapped matching measured at "
+            "most 0.5 ms on 4 KB paths. p/django is a remote ruleset; for a future "
+            "pattern there, the 60 s timeout on the Python scan ends it and is recorded "
+            "as semgrep_status=error with a checklist warning; it does not raise the "
+            "score. semgrep 1.190.0 still pins wcmatch~=8.3, so no fixed combination "
+            "is installable; tracked in #2120. The premise is enforced by tests PR9, "
+            "PR9b and PR9c. Human ruling #2723, 2026-12-23."
         ),
     ),
 )
