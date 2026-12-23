@@ -7,15 +7,19 @@ External tools (radon, bandit, etc.) are available in the oversight venv.
 """
 
 import os
+import shutil
 import textwrap
+from pathlib import Path
 
 import pytest
+from complexity_metrics import _radon_cc, _radon_mi
 from complexity_metrics import analyse_files as cm_analyse
 from hallucination_surface import analyse_files as hs_analyse
 from ip_check import analyse_files as ip_analyse
 from issue_query import analyse_files as iq_analyse
 from migration_scorer import analyse_files as mig_analyse
 from prompt_audit_risk import analyse_files as par_analyse
+from static_analysis import _run_bandit
 from static_analysis import analyse_files as sa_analyse
 
 from tests.tmp_hygiene import named_temp
@@ -323,3 +327,35 @@ class TestMigrationScorer:
         finally:
             os.unlink(good)
             os.unlink(bad)
+
+
+# ── option-shaped file names against the real tools (#2728) ───────────────────
+
+
+def _need_tool(monkeypatch, tool: str) -> None:
+    """Put the oversight venv first on PATH, as run_validators.sh does."""
+    venv_bin = Path(__file__).resolve().parents[2] / "scripts" / "oversight" / ".venv" / "bin"
+    path = f"{venv_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+    if shutil.which(tool, path=path) is None:
+        pytest.skip(f"{tool} not installed")
+    monkeypatch.setenv("PATH", path)
+
+
+class TestOptionShapedNamesRealTools:
+    def test_bandit_reports_finding_in_option_named_file(self, tmp_path, monkeypatch):
+        _need_tool(monkeypatch, "bandit")
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "--zz.py").write_text("result = eval(user_input)\n")
+        results, error = _run_bandit(["--zz.py"])
+        assert error is None
+        # bandit adds its own "./" in front of ours.
+        assert [Path(r["filename"]).name for r in results] == ["--zz.py"]
+
+    def test_radon_scores_option_named_file(self, tmp_path, monkeypatch):
+        _need_tool(monkeypatch, "radon")
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "--zz.py").write_text("def f(a):\n    if a:\n        return 1\n    return 0\n")
+        functions, errors = _radon_cc(["--zz.py"])
+        assert errors == []
+        assert [f["cyclomatic"] for f in functions] == [2]
+        assert list(_radon_mi(["--zz.py"])) == ["./--zz.py"]

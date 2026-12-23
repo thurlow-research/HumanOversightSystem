@@ -26,7 +26,7 @@ import sys as _hos_sys
 from pathlib import Path
 
 _hos_sys.path.insert(0, str(_hos_pl.Path(__file__).resolve().parent))
-from schema import WEIGHTS, make_finding, make_result, normalize  # noqa: E402
+from schema import WEIGHTS, make_finding, make_result, normalize, tool_path_args  # noqa: E402
 
 # Thresholds for score normalization
 _CC_HIGH = 15  # cyclomatic complexity ≥15 → score 1.0
@@ -42,7 +42,7 @@ def _radon_cc(files: list[str]) -> tuple[list[dict], list[dict]]:
     for files it cannot parse; that per-file value is a dict, not a list, so we
     record it as a parse error instead of iterating it as entries (which raised
     AttributeError on dict keys and crashed the whole validator). (#979)"""
-    stdout, _, rc = _run(["radon", "cc", "-j", "-s"] + files)
+    stdout, _, rc = _run(["radon", "cc", "-j", "-s"] + tool_path_args(files))
     if rc != 0 or not stdout.strip():
         return [], []
     try:
@@ -75,7 +75,7 @@ def _radon_cc(files: list[str]) -> tuple[list[dict], list[dict]]:
 
 def _radon_mi(files: list[str]) -> dict[str, float]:
     """Maintainability index per file (0–100; lower = worse)."""
-    stdout, _, rc = _run(["radon", "mi", "-j"] + files)
+    stdout, _, rc = _run(["radon", "mi", "-j"] + tool_path_args(files))
     if rc != 0 or not stdout.strip():
         return {}
     try:

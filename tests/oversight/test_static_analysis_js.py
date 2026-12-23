@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -220,3 +223,43 @@ class TestStaticAnalysisJsIntegration:
     def test_no_files(self):
         result = saj_analyse([])
         assert result["score"] == pytest.approx(0.0)
+
+
+# ── option-shaped file names and timeout (#2728) ──────────────────────────────
+
+
+class TestOptionShapedNames:
+    def test_argv_and_timeout_kwarg(self):
+        mock = MagicMock(stdout=_semgrep_json([]), returncode=0)
+        with patch("static_analysis_js.subprocess.run", return_value=mock) as run:
+            _run_semgrep(["--output=v.js", "@a.ts", "ok.js"])
+        argv = run.call_args.args[0]
+        assert argv[argv.index("--") :] == ["--", "./--output=v.js", "./@a.ts", "ok.js"]
+        assert run.call_args.kwargs["timeout"] == 90
+
+    def test_timeout_excludes_dimension(self):
+        timeout = subprocess.TimeoutExpired("semgrep", 90)
+        with patch("static_analysis_js.subprocess.run", side_effect=timeout):
+            result = saj_analyse(["test.ts"])
+        assert "timed out after 90s" in result["error"]
+        assert result["score"] == pytest.approx(0.0)
+
+    def test_output_option_name_is_scanned_and_victim_untouched(self, tmp_path, monkeypatch):
+        venv_bin = Path(__file__).resolve().parents[2] / "scripts/oversight/.venv/bin"
+        path = f"{venv_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+        if shutil.which("semgrep", path=path) is None:
+            pytest.skip("semgrep not installed")
+        monkeypatch.setenv("PATH", path)
+        monkeypatch.setenv("SEMGREP_ENABLE_VERSION_CHECK", "0")
+        monkeypatch.setenv("SEMGREP_SEND_METRICS", "off")
+        # semgrep leaves a "semgrep-mcp" dir in TMPDIR and writes under $HOME.
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
+        monkeypatch.setenv("SEMGREP_SETTINGS_FILE", str(tmp_path / "settings.yml"))
+        monkeypatch.setenv("SEMGREP_LOG_FILE", str(tmp_path / "semgrep.log"))
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "v.js").write_text("const keep = 1;\n")
+        (tmp_path / "--output=v.js").write_text("const r = eval(userInput);\n")
+        result = saj_analyse(["--output=v.js"])
+        assert (tmp_path / "v.js").read_text() == "const keep = 1;\n"
+        assert result["error"] is None
+        assert [e["file"] for e in result["evidence"]] == ["--output=v.js"]

@@ -125,6 +125,9 @@ PKG_JSON_FILES=()
 # code in front of tested Python — a directional signal, not a security check.
 SH_FILES=()
 for f in ${FILES[@]+"${FILES[@]}"}; do  # bash 3.2: unguarded expansion crashes on empty array
+    # A changed name starting with '-' would be read as an option by basename and
+    # by the validators' parsers, some of which drop it silently (#2728).
+    [[ "$f" == -* ]] && f="./$f"
     ALL_FILES+=("$f")
     [[ "$f" == *.py && -f "$f" ]] && PY_FILES+=("$f")
     [[ "$f" =~ $JS_EXTS_RE && -f "$f" ]] && JS_FILES+=("$f")

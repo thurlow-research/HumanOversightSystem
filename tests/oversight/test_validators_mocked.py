@@ -17,6 +17,8 @@ from complexity_metrics import _radon_cc, _radon_mi
 from complexity_metrics import analyse_files as cm_analyse
 from hallucination_surface import _HallucinationVisitor
 from hallucination_surface import analyse_files as hs_analyse
+from ip_check import _scancode_license
+from schema import tool_path_args
 from static_analysis import _run_bandit
 from static_analysis import analyse_files as sa_analyse
 
@@ -534,3 +536,78 @@ class TestHallucinationSurfaceMocked:
             assert 0.0 <= result["score"] <= 1.0
         finally:
             os.unlink(path)
+
+
+# ── option-shaped file names and timeouts (#2728) ─────────────────────────────
+
+_NAMES = ["--zz.py", "@a.py", "ok.py"]
+_TAIL = ["--", "./--zz.py", "./@a.py", "ok.py"]
+
+
+@pytest.mark.parametrize(
+    "files,expected",
+    [
+        ([], ["--"]),
+        (["a.py", "d/b.py"], ["--", "a.py", "d/b.py"]),
+        (["-a.py"], ["--", "./-a.py"]),
+        (["--config=x.py"], ["--", "./--config=x.py"]),
+        (["--"], ["--", "./--"]),
+        (["@a.py"], ["--", "./@a.py"]),
+        (["a/-b.py", "a/@c.py"], ["--", "a/-b.py", "a/@c.py"]),
+    ],
+)
+def test_tool_path_args(files, expected):
+    before = list(files)
+    assert tool_path_args(files) == expected
+    assert files == before
+
+
+class TestOptionShapedNamesMocked:
+    @pytest.mark.parametrize(
+        "name,expected", [("--requirements.txt", "./--requirements.txt"), ("r.txt", "r.txt")]
+    )
+    def test_scancode_argv(self, name, expected):
+        # Only the argv is pinned: no working scancode was available to run.
+        mock = MagicMock(stdout='{"files": []}', returncode=0)
+        with patch("ip_check.subprocess.run", return_value=mock) as run:
+            _scancode_license(name)
+        assert run.call_args.args[0] == ["scancode", "--license", "--json-pp", "-", "--", expected]
+
+    def test_bandit_argv(self):
+        mock = MagicMock(stdout='{"results": []}', returncode=0)
+        with patch("static_analysis.subprocess.run", return_value=mock) as run:
+            _run_bandit(_NAMES)
+        assert run.call_args.args[0] == ["bandit", "-q", "-f", "json", "-ll", "-ii", *_TAIL]
+
+    def test_semgrep_argv_and_version_probe_timeout(self):
+        from static_analysis import _run_semgrep
+
+        mock = MagicMock(stdout='{"results": [], "errors": []}', returncode=0)
+        with patch("static_analysis.subprocess.run", return_value=mock) as run:
+            _run_semgrep(_NAMES)
+        probe, scan = run.call_args_list
+        assert probe.kwargs["timeout"] == 15
+        assert scan.args[0] == ["semgrep", "--config", "p/django", "--json", "--quiet", *_TAIL]
+
+    def test_semgrep_version_probe_timeout_is_an_error_not_missing(self):
+        import subprocess as sp
+
+        from static_analysis import _run_semgrep
+
+        with patch(
+            "static_analysis.subprocess.run", side_effect=sp.TimeoutExpired("semgrep", 15)
+        ) as run:
+            results, status, error = _run_semgrep(["ok.py"])
+        assert (results, status) == ([], "error")
+        assert "--version timed out" in error and "installed but hung" in error
+        assert run.call_count == 1
+
+    @pytest.mark.parametrize(
+        "func,head",
+        [(_radon_cc, ["radon", "cc", "-j", "-s"]), (_radon_mi, ["radon", "mi", "-j"])],
+    )
+    def test_radon_argv(self, func, head):
+        mock = MagicMock(stdout="{}", stderr="", returncode=0)
+        with patch("complexity_metrics.subprocess.run", return_value=mock) as run:
+            func(_NAMES)
+        assert run.call_args.args[0] == [*head, *_TAIL]

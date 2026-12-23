@@ -39,7 +39,7 @@ import sys as _hos_sys
 from pathlib import Path
 
 _hos_sys.path.insert(0, str(_hos_pl.Path(__file__).resolve().parent))
-from schema import WEIGHTS, make_finding, make_result, normalize  # noqa: E402
+from schema import WEIGHTS, make_finding, make_result, normalize, tool_path_args  # noqa: E402
 
 _JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".astro", ".mjs", ".cjs")
 
@@ -66,12 +66,15 @@ def _run_semgrep(files: list[str]) -> tuple[list[dict], str | None]:
         return [], f"vendored semgrep ruleset missing: {_RULESET}"
     try:
         result = subprocess.run(
-            ["semgrep", "--config", str(_RULESET), "--json", "--quiet"] + files,
+            ["semgrep", "--config", str(_RULESET), "--json", "--quiet"] + tool_path_args(files),
             capture_output=True,
             text=True,
+            timeout=90,  # below run_validators' 120 s wrapper
         )
     except FileNotFoundError:
         return [], "semgrep not installed — run: pip install semgrep"
+    except subprocess.TimeoutExpired:
+        return [], "semgrep scan timed out after 90s — cannot assess security risk"
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError:

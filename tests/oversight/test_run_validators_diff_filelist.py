@@ -19,9 +19,11 @@ directly, deterministically, and without external tooling.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -143,3 +145,64 @@ def test_diff_package_json_only_routes_to_pkg_json_files(tmp_path):
     assert split["PKG_JSON_FILES"] == ["package.json"]
     assert split["JS_FILES"] == []
     assert "package.json" in split["ALL_FILES"]
+
+
+# ── option-shaped names (#2728) ───────────────────────────────────────────────
+
+
+def _run_filelist_names(cwd: Path, *names: str) -> dict[str, list[str]]:
+    env = {**os.environ, "RUN_VALIDATORS_FILELIST_ONLY": "1"}
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), *names],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+    assert res.returncode == 0, res.stderr
+    split: dict[str, list[str]] = {}
+    for line in res.stdout.splitlines():
+        key, tab, val = line.partition("\t")
+        if tab:
+            split.setdefault(key, []).append(val)
+    return split
+
+
+def test_option_shaped_names_are_prefixed_in_every_list(tmp_path):
+    names = ["--zz.py", "--output=v.js", "-run.sh", "@a.py", "ok.py", "d/-b.py", "-gone.py"]
+    (tmp_path / "d").mkdir()
+    for name in names[:-1]:
+        (tmp_path / name).write_text("x = 1\n")
+
+    split = _run_filelist_names(tmp_path, *names)
+
+    assert split["ALL_FILES"] == [
+        "./--zz.py",
+        "./--output=v.js",
+        "./-run.sh",
+        "@a.py",
+        "ok.py",
+        "d/-b.py",
+        "./-gone.py",
+    ]
+    assert split["PY_FILES"] == ["./--zz.py", "@a.py", "ok.py", "d/-b.py"]
+    assert split["JS_FILES"] == ["./--output=v.js"]
+
+
+def test_rn_calculator_scores_the_prefixed_name(tmp_path):
+    """Unprefixed, parse_known_args drops '--zz.py' and nothing is scored."""
+    (tmp_path / "--zz.py").write_text(
+        "def f(a):\n    for x in a:\n        for y in x:\n            print(y)\n"
+    )
+    py_files = _run_filelist_names(tmp_path, "--zz.py")["PY_FILES"]
+    res = subprocess.run(
+        [sys.executable, str(_REPO / "scripts/oversight/validators/rn_calculator.py"), *py_files],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+        check=True,
+    )
+    result = json.loads(res.stdout)
+    assert result["error"] is None, result
+    assert "./--zz.py" in res.stdout
