@@ -2,18 +2,18 @@
 
 | Field | Value |
 |---|---|
-| Issue | #2631 item 33 (Codex HIGH, CWE-863), plus items 34-39. Slices S3a, S3b, S3c. S1 (`6c95caabe`) and S2 (`8deae58db`) are merged. |
+| Issue | #2631 item 33 (Codex HIGH, CWE-863), plus items 34-39. Slices S3a-0, S3a, S3b-1, S3b-2, S3c. S1 (`6c95caabe`) and S2 (`8deae58db`) are merged. |
 | ADR | `docs/v0.7.0/ADR-2357-overseer-second-review.md`, amendment "#2631 S3" (S3-1 to S3-9, `aee4108d4`). |
 | Predecessor TDs | `TD-2631-S2-approval-model-binding.md` (D1, D2, D2a, D2b, D6, D9), `TECHNICAL-DESIGN-2174-overseer-interim-signoff.md`, TD-2213 (R7), `TD-2357-S1b` / `TD-2357-S1c` (G1c, AD-4 marker). |
-| Status | **Iteration 5b (final).** Architect iteration 5 (`a1b6f0319`) **APPROVED**, AC29-AC30 folded verbatim. Review rounds 2-4 folded; every ID is tagged inline and indexed in §11. No design re-opened. Ruling 2631 A (2026-12-19): agy H1, H2 fixed, no design change. Ruling 2631 B: OSR-B1..B3 (raised at `1262fd362`) fixed at `cee2f12db`; architect r6 **APPROVED**. S3-8 ruled (ScottThurlow, 2026-12-19, PR #2706): items 1-3 accepted, item 4 (A). This TD binds `coder` *(CR-N16)*. S3a code-PR obligations (#2631, rulings B/C) are folded inline. |
-| Change classification | **additive**, relative to ADR-2357's S3 amendment. The one structural decision (a protected pin file, and a stamp-and-verify predicate on the required check) is the ADR's own, and the human decides it at S3-8. This TD adds no new product decision. Q1-Q6 (§8) are ruled. The product consequences became ADR S3-8 items 3 and 4 (AC3, AC9). |
-| Line numbers | Against `aee4108d4`, whose code lines equal `067392179`. The design commits after it change only docs. |
+| Status | **Iteration 5b (final).** Architect iteration 5 (`a1b6f0319`) **APPROVED**, AC29-AC30 folded verbatim. Review rounds 2-4 folded; every ID is tagged inline and indexed in §11. No design re-opened. Ruling 2631 A (2026-12-19): agy H1, H2 fixed, no design change. Ruling 2631 B: OSR-B1..B3 (raised at `1262fd362`) fixed at `cee2f12db`; architect r6 **APPROVED**. S3-8 ruled (ScottThurlow, 2026-12-19, PR #2706): items 1-3 accepted, item 4 (A). This TD binds `coder` *(CR-N16)*. S3a code-PR obligations (#2631, rulings B/C) are folded inline. S3a merged (#2711, `5e1830523`); S3a-0 merged (#2718, `47074426f`). **S3b obligations folded 2026-12-22** (§11); ops-reviewer re-reviews the fold before S3b-1 is coded (the S3-OPS gate). Architect S3b-fold round 1: APPROVED WITH CONDITIONS (AF1-AF17); S3b split into S3b-1 and S3b-2. Round 2: APPROVED WITH CONDITIONS (AF18-AF20). **S3b fold iteration 2 (2026-12-22):** AF18-AF20 and design-review round 1 (code-review `CR1-*`, security `SEC1-*`, reliability `REL1-*`, ops `OPS1-*`) folded; §11 indexes them. Architect S3b-fold round 3: APPROVED WITH CONDITIONS (AF21-AF24), folded verbatim. **S3b fold iteration 3 (2026-12-22):** second review 1 at `b9aed69a3` (agy `SR1-A1..A6`, Codex `SR1-C1..C3`) and the round-2 wording NITs folded; the architect makes the matching ADR edits. |
+| Change classification | **additive**, relative to ADR-2357's S3 amendment. The one structural decision (a protected pin file, and a stamp-and-verify predicate on the required check) is the ADR's own, and the human decides it at S3-8. This TD adds no new product decision. The S3b fold is also **additive**: D13 adds records and one PR comment, never an authority input. Q1-Q6 (§8) are ruled. The product consequences became ADR S3-8 items 3 and 4 (AC3, AC9). |
+| Line numbers | §3 and §6: against `aee4108d4`. §1, §4, §5 (S3b-1, S3b-2): re-read at `47074426f`. |
 
 ```
 RISK: HIGH
 CONFIDENCE: MEDIUM
 BLAST RADIUS: the require-overseer-approval required check (every PR into main and
-  release/v*); approval_merge R7 (merge on human approval); pr_review_cli submit-verdict
+  release/v*); approval_merge R7 and overseer_merge_cli (merge on human approval); pr_review_cli submit-verdict
   (G3, G6, body assembly, D-4); the overseer second-review runner, G1c and the pin
   resolver; vendor_invoke.sh's codex defaults (every codex launch, worker and authority);
   run_second_review.sh --authority; one new workflow holding `actions: write`.
@@ -23,10 +23,10 @@ BLAST RADIUS: the require-overseer-approval required check (every PR into main a
 
 - **S3-8 ruled (ScottThurlow, 2026-12-19, PR #2706).** Items 1-3 accepted:
   - (1) Rolling the authority Codex pin becomes a CODEOWNER-approved PR to `scripts/framework/codex-pin.conf`; `HOS_CODEX_*` no longer steer authority runs. The file protects the declared pin only; the code around it is protected only as item 4 decides.
-  - (2) At S3b's deploy and each rollover, open PRs relying on an overseer approval go red until the overseer re-posts a stamped verdict.
+  - (2) At S3b-2's deploy and each rollover, open PRs relying on an overseer approval go red until the overseer re-posts a stamped verdict. **Incomplete as accepted:** a PR carrying `needs-human` does not recover by itself. ADR S3-8 item 5 asks ScottThurlow to clear the manual step in §7 before S3b-2 is coded.
 - **Consumers.** HOS-owned (S3-8 item 3). The conf is as protected as the consumer makes `scripts/framework/**`. *(AC3, AC9)*
 - **S3-8 item 4 ruled (A).** S3a-0 protects the second-review chain, plus `run_with_retry.sh` and `audit_log.sh` (SR-B-H2): §3.1 rows 13-14, Contingency. *(AC9)*
-- **Reruns run the old gate script (Q1, (B)+(C)).** A PR whose last gate event predates S3b keeps the old predicate until a fresh event; S3c's straggler report names it and §7 step 0 removes it (AC1, R5).
+- **Reruns run the old gate script (Q1, (B)+(C)).** A PR whose last gate event predates S3b-2 keeps the old predicate until a fresh event; S3c's straggler report names it and §7 step 0 removes it (AC1, R5).
 - **Operator obligation (AC1):** §7 step 0.
 
 ## 1. Problem
@@ -36,7 +36,7 @@ After S2 a record is bound to the Codex pin, but nothing binds an approval **alr
 The list (ADR S3-3) is exhaustive for authority readers. *(AC17)* `bin/hos-cron` (~`:1559`) counts APPROVED reviews only to route a PR to `awaiting-merge`: it authorizes nothing (a stale approval causes at most a stall), is out of S3, and is listed in the R2 follow-up (AC7).
 
 So an approval under a retired pin keeps authorizing (item 33), and the pin comes from the caller's environment (item 34). The ADR's fix:
-**S3a** one protected pin file for every authority context, no environment override (surrounding code protected only under S3-8 item 4 (A), AC9); **S3b** a stamp on every authorizing verdict, verified by every reader; **S3c** reruns of stale check runs on a pin change.
+**S3a** one protected pin file for every authority context, no environment override (surrounding code protected only under S3-8 item 4 (A), AC9); **S3b-1** a stamp on every authorizing verdict; **S3b-2** its verification by every reader; **S3c** reruns of stale check runs on a pin change.
 
 ## 2. Slice map
 
@@ -44,14 +44,15 @@ So an approval under a retired pin keeps authorizing (item 33), and the pin come
 |---|---|---|---|---|
 | S3a-0 | S3-8 item 4 (A) | none (protection) | none; lands before or after S3a | `scripts/framework/**`, `.github/CODEOWNERS` |
 | S3a | S3-2 (source), S3-6 | 34, 35, 36, 37, 38, 39 | none | `scripts/framework/**` |
-| S3b | S3-1, S3-3, S3-4 | 33 (with S3c for check runs already green) | S3a merged | `scripts/framework/**`, `bootstrap/**`, `.claude/agents/**` (and the chain under item 4 (A)) |
-| S3c | S3-5 | 33 (the stale-green half), bounded per Q1 ruling (AC1) | S3b merged | `.github/workflows/**`, `scripts/framework/**` |
+| S3b-1 | S3-1, S3-3 (G3/G6 and `stamp-status`) | none | S3a merged | `scripts/framework/**`, `bootstrap/**`, `.claude/agents/**`, `pr_review_cli.py`, `overseer_second_review.py` |
+| S3b-2 | S3-3 (CI, R7 and merge), S3-4 | 33 (with S3c for check runs already green) | S3b-1 merged; ADR S3-8 item 5 cleared | `scripts/framework/**`, `.claude/agents/**`, `pr_review_cli.py` |
+| S3c | S3-5 | 33 (the stale-green half), bounded per Q1 ruling (AC1) | S3b-2 merged | `.github/workflows/**`, `scripts/framework/**` |
 
-All three are **HIGH** (ADR S3-7). None auto-merges. S3b and S3c cannot share a PR: together they come to 21 files (§5.1, §6.1; CR-N14), over the 15-file limit. Counts after iteration 5 *(CR-N17)*: S3a-0 4 (rows 13-14 + two ratchet tests, Contingency); S3a 13 (row 10 dropped); S3b up to 14 (row 15, REL-S5); S3c 7. All are at or under 15, optional rows included.
+All are **HIGH** (ADR S3-7). None auto-merges. S3b-2 and S3c cannot share a PR: 18 files, over the 15-file limit. Counts *(CR-N17)*: S3a-0 merged at 5 files (rows 13-14, two ratchet tests, prompt artifact); S3a merged at 12 (prompt artifact included; this TD went to #2715); S3b-1 10, S3b-2 11 (§5.1); S3c 7. All are at or under 15.
 
 ## 3. Slice S3a — the pin source and items 34-39
 
-### 3.1 Files (S3a 13: row 10 dropped, rows 13-14 to S3a-0) *(AC4: rows 11-12; AC9: rows 13-14)*
+### 3.1 Files (S3a merged at 12: row 10 dropped, `tests/framework/test_self_review_scripts_1828.py` added, rows 13-14 to S3a-0) *(AC4: rows 11-12; AC9: rows 13-14)*
 
 | # | File | Change |
 |---|---|---|
@@ -81,7 +82,7 @@ All three are **HIGH** (ADR S3-7). None auto-merges. S3b and S3c cannot share a 
 - Tests A1-A44 and B40-B41 pass.
 - Prompt artifact written before the risk-assessor runs.
 
-**Contingency.** A test sourcing a copied `vendor_invoke.sh` without the conf now gets empty defaults (`model_config_invalid`). Before coding, the coder greps `tests/` for copies of `vendor_invoke.sh` and `scripts/oversight/lib`; each gains a conf fixture or sets `HOS_CODEX_*` (worker mode). If `tests/framework/install_refs/**` snapshots the consumer ship-set, it is regenerated with `scripts/framework/regen_all.sh` (+1 or 2 files). *(CR-N6)* **Re-sliced (applied).** Protecting `scripts/run_second_review.sh` trips two ratchet tests (`tests/automation/test_dimension_registry_data.py` t5_63 exemption, `tests/framework/test_require_human_approval.py` near-misses), taking S3a to 16. So rows 13-14 plus those two test updates are the precursor PR **S3a-0 (protection)**, 4 files; it lands before or after S3a, neither depends on the other. S3a = 11 code/test files + prompt artifact + this TD = 13. No S3a PR exceeds 15.
+**Contingency.** A test sourcing a copied `vendor_invoke.sh` without the conf now gets empty defaults (`model_config_invalid`). Before coding, the coder greps `tests/` for copies of `vendor_invoke.sh` and `scripts/oversight/lib`; each gains a conf fixture or sets `HOS_CODEX_*` (worker mode). If `tests/framework/install_refs/**` snapshots the consumer ship-set, it is regenerated with `scripts/framework/regen_all.sh` (+1 or 2 files). *(CR-N6)* **Re-sliced (applied).** Protecting `scripts/run_second_review.sh` trips two ratchet tests (`tests/automation/test_dimension_registry_data.py` t5_63 exemption, `tests/framework/test_require_human_approval.py` near-misses), taking S3a to 16. So rows 13-14 plus those two test updates are the separate PR **S3a-0 (protection)**; it lands before or after S3a, neither depends on the other. As merged: S3a-0 5 files, S3a 12 (§2).
 
 ### D1. `codex-pin.conf`: content and grammar (one grammar, two parsers)
 
@@ -112,7 +113,7 @@ effort=high
 The value patterns are the #2616 charset (`vendor_invoke.sh` MODEL PIN, and the Python `_PIN_MODEL_RE`/`_PIN_EFFORT_RE` at `overseer_second_review.py:168-169`). The credential-shape check is **not** grammar: it stays bash-only in `_vendor_invoke_codex_config_valid` (S2 D1, ADR S3-2). Such a value is grammar-valid; bash refuses it as a pin and CI accepts a value no stamp can name (D7). Both fail closed.
 
 **The parsers.**
-Bash (D2) is the overseer-side reader. Python (`require_overseer_approval.parse_codex_pin_conf`, S3a) is CI's reader (S3b) and the resolver's cross-check (D3 item 5). *(AC4)* Both implement the rules exactly; B40 runs both over A33's `CORPUS`.
+Bash (D2) is the overseer-side reader. Python (`require_overseer_approval.parse_codex_pin_conf`, S3a) is CI's reader (S3b-2) and the resolver's cross-check (D3 item 5). *(AC4)* Both implement the rules exactly; B40 runs both over A33's `CORPUS`.
 
 ### D2. `vendor_invoke.sh`: the defaults come from the conf
 
@@ -243,7 +244,7 @@ Every test names its catalogue ID in its docstring. Fixtures:
 | A21 | `_pin_env({...})` with F-ENV plus `PATH=/evil`/`TMPDIR`/`HOME`: returns exactly `{"LC_ALL","PATH","TMPDIR"}` keys, and `PATH == "/usr/bin:/bin"`. *(OSR-B3)* |
 | A22 | `_pin_env({})`: `PATH == "/usr/bin:/bin"`, no `TMPDIR` key. *(OSR-B3)* |
 | A23 | `resolve_codex_pin(F-CONF(valid))` under F-ENV: returns `CodexPin("gpt-6.2-sol","high")`, and the `BASH_ENV` sentinel file does **not** exist (item 37). |
-| A24 | A real-bash spy (the fake `vendor_invoke_codex_pin` prints `$HOS_CODEX_MODEL|$BASH_ENV|$SHELLOPTS`, each `${X-unset}`, as one token): the reply shows all three unset. |
+| A24 | A real-bash spy (the fake `vendor_invoke_codex_pin` prints `$HOS_CODEX_MODEL\|$BASH_ENV\|$SHELLOPTS`, each `${X-unset}`, as one token): the reply shows all three unset. |
 | A25 | argv captured by a `Popen` monkeypatch contains `--noprofile` and `--norc` before `-c`. |
 | A26 | `communicate` raises `OSError` (monkeypatched): result `None`, token `malformed`, and both pipe objects' `.closed` is True (item 36). |
 | A27 | `os.killpg` raises `PermissionError` on the timeout path: result `None`, token `timeout`, `proc.kill` called, and no exception escapes (item 38). |
@@ -267,7 +268,7 @@ Every test names its catalogue ID in its docstring. Fixtures:
 
 ## 4. Shared definitions (in `scripts/framework/require_overseer_approval.py`)
 
-*(AC4)* `CODEX_PIN_CONF_MAX_BYTES`, `CODEX_PIN_CONF_REL` and `parse_codex_pin_conf` land in **S3a**, the rest of D6 in S3b. ADR S3-1 puts these here (protected). CI loads the file as a plain script, so it imports nothing from `scripts/automation`. A pin is a `tuple[str, str]` `(model, effort)`; `CodexPin` (a `NamedTuple`) compares equal to one.
+*(AC4)* `CODEX_PIN_CONF_MAX_BYTES`, `CODEX_PIN_CONF_REL` and `parse_codex_pin_conf` land in **S3a**, the rest of D6 in S3b-1. ADR S3-1 puts these here (protected). CI loads the file as a plain script, so it imports nothing from `scripts/automation`. A pin is a `tuple[str, str]` `(model, effort)`; `CodexPin` (a `NamedTuple`) compares equal to one.
 
 ### D6. Stamp grammar, renderer, parser, predicate
 
@@ -276,7 +277,7 @@ PIN_STAMP_PREFIX = "<!-- hos:overseer-pin"
 PIN_STAMP_NEEDLE = "hos:overseer-pin"
 PIN_STAMP_RE = re.compile(
     r"<!-- hos:overseer-pin v=1 head=(?P<head>[0-9a-f]{40}) "
-    r"codex=(?:(?P<none>none)|(?P<model>[A-Za-z0-9][A-Za-z0-9._:-]{0,127})/(?P<effort>[a-z]{1,32})) -->"
+    r"codex=(?:(?P<none>none)|(?P<model>(?!none/)[A-Za-z0-9][A-Za-z0-9._:-]{0,127})/(?P<effort>[a-z]{1,32})) -->"   # S3-SR-M1
 )
 STAMP_STATUSES = ("ok", "unstamped", "duplicate", "malformed", "head_mismatch", "stale", "pin_unavailable")
 
@@ -289,7 +290,7 @@ def check_pin_stamp(body: object, head: str,
 def parse_codex_pin_conf(text: str) -> tuple[str, str] | None             # D1, Python side
 ```
 
-**Rendering.** `render_pin_stamp`, the one writer of the line, raises `ValueError` unless `head` fullmatches `[0-9a-f]{40}` and a non-`None` `codex` is a tuple of exactly two `str` fullmatching the D1 value patterns. It returns `f"{PIN_STAMP_PREFIX} v=1 head={head} codex={'none' if codex is None else codex[0] + '/' + codex[1]} -->"`.
+**Rendering.** `render_pin_stamp`, the one writer of the line, raises `ValueError` unless `head` fullmatches `[0-9a-f]{40}` and a non-`None` `codex` is a tuple of exactly two `str` fullmatching the D1 value patterns, the first not equal to `none` *(S3-SR-M1: a conf saying `model=none` parses, but can never be stamped; the writer refuses)*. It returns `f"{PIN_STAMP_PREFIX} v=1 head={head} codex={'none' if codex is None else codex[0] + '/' + codex[1]} -->"`.
 Every rendered line fullmatches `PIN_STAMP_RE` (B1).
 
 **Parsing (`parse_pin_stamp`).** All failures fail closed.
@@ -310,39 +311,61 @@ Use `fullmatch` with no `^`/`$` (S2 D9.2), and ASCII classes only.
 
 **Conf parser (`parse_codex_pin_conf`).** It implements D1 exactly on a `str`. The caller has already decoded the bytes as strict ASCII. It returns `(model, effort)`, or `None` for an invalid conf. It never raises on any `str` input.
 
-## 5. Slice S3b — writer and readers
+## 5. Slices S3b-1 (writer) and S3b-2 (readers)
 
-### 5.1 Files (up to 14, ≤ 6 tests; rows 8, 12 conditional; row 10 to S3a, AC4; rows 13-14 AC11; row 15 REL-S5)
+### 5.1 Files: S3b-1 (10), then S3b-2 (11)
 
-| # | File | Change |
-|---|---|---|
-| 1 | `scripts/framework/require_overseer_approval.py` | M. D6 (stamp parts; the conf parser is already in from S3a), D7. |
-| 2 | `scripts/automation/pr_review_cli.py` | M. D8, D9, D11. |
-| 3 | `scripts/automation/lib/approval_merge.py` | M. D10. |
-| 4 | `bootstrap/pr_review.sh` | M. D11: `stamp-status` in the token-minting subcommand enum and the header usage. |
-| 5 | `.claude/agents/overseer.md` | M. D11: one reuse condition. Optionally one sentence on re-posting. |
-| 6 | `tests/framework/test_require_overseer_approval.py` | M. B1-B22, B44, B48 (CI half). *(SR-B-L3)* |
-| 7 | `tests/automation/test_pr_review_wrapper.py` | M. B23-B33, B43, B45-B47, B51 (wrapper, end to end). *(SR-B-L3)* |
-| 8 | `tests/automation/test_pr_review_resolution.py` | M. Only if an existing G1c/G6 test anchors the body layout. Otherwise drop it. |
-| 9 | `tests/automation/test_approval_merge.py` | M. B34-B39, B42, B48 (R7 half), B49, B50. |
-| 10 | *(moved to S3a, row 12, AC4)* | none |
-| 11 | `prompts/scripts/automation/pr_review_cli.v2631s3b.md` | A. Prompt artifact. |
-| 12 | `tests/automation/test_route_pr.py` | M. Only if the overseer.md edit moves an anchor it pins. |
-| 13 | `scripts/automation/lib/overseer_second_review.py` | M. `stamp_tier`, factored out of `approval_gate` (D8 item 1). *(AC11)* |
-| 14 | `tests/automation/test_overseer_second_review.py` | M. `stamp_tier` equals G1c's tier (B43's unit half). *(AC11)* |
-| 15 | `scripts/automation/lib/github.py` | M. *(AC29, narrowing REL-S5)* `_run_gh` gains the opt-in keyword-only `max_retry_after` (D10 item 2, AC29 text); `get_branch` and `get_contents` pass it through, and so does `get_ref`, which `get_branch` wraps *(CR-N15)*. Default `None` keeps every existing caller unchanged. Test B50, in row 9's file. |
+**S3b-1 (writer).**
+1. `scripts/framework/require_overseer_approval.py` (D6 only)
+2. `scripts/automation/pr_review_cli.py` (D8, D9, D11 without `trusted_pin` and `pin_lag`)
+3. `scripts/automation/lib/overseer_second_review.py` (`stamp_tier`, `_gate_tier`)
+4. `bootstrap/pr_review.sh` (D11 item 2)
+5. `.claude/agents/overseer.md` (D11 item 3)
+6. `tests/framework/test_require_overseer_approval.py`: B1-B10, B53
+7. `tests/automation/test_pr_review_wrapper.py`: B23, B24, B26-B33, B45, B47, B51, B67, and the §5.3 updates
+8. `tests/automation/test_pr_review_resolution.py`: B25, B43, B46, B52, B54-B56, and the §5.3 updates
+9. `prompts/scripts/automation/pr_review_cli.v2631s3b1.md`
+10. `bootstrap/overseer-cron-prompt.md` (D11 item 3, the same reuse condition)
 
-**S3b checklist.** Every item must hold before the S3b PR opens.
-- D6-D11 are implemented, including:
+**S3b-2 (readers).** Depends on S3b-1 merged and ADR S3-8 item 5 cleared.
+1. `scripts/framework/require_overseer_approval.py` (D7)
+2. `scripts/automation/lib/approval_merge.py` (D10, D13)
+3. `scripts/automation/lib/github.py` (AC29; D10's `deadline`; D13's `post_comment` `retries`)
+4. `scripts/automation/overseer_merge_cli.py` (D10 item 6, D13)
+5. `scripts/automation/pr_review_cli.py` (D11 `trusted_pin`, `pin_lag`)
+6. `.claude/agents/overseer.md` (D13 item 6)
+7. `tests/framework/test_require_overseer_approval.py`: B11-B22, B44, B48 (CI half), B63, B66
+8. `tests/automation/test_approval_merge.py`: B34-B39, B42, B48 (R7 half), B49, B50, B58, B59
+9. `tests/automation/test_overseer_merge_cli.py`: B57, B60-B62
+10. `tests/automation/test_pr_review_wrapper.py`: B64, and B33's update (§5.3)
+11. `prompts/scripts/framework/require_overseer_approval.v2631s3b2.md`
+
+This TD and the ADR amendment land first, in their own docs-only PR. **Budget rule, per slice:** at most 15 files, 10 commits, and `git diff origin/main...HEAD | wc -c` below 160,000, measured before any review runs. If a count would be exceeded, move work to its own PR; never drop a test or an obligation.
+
+**S3b-1 checklist.** Every item must hold before the S3b-1 PR opens.
+- ops-reviewer has re-reviewed the whole fold (S3b-1 and S3b-2), before coding.
+- D6, D8, D9 and D11 (without `trusted_pin` and `pin_lag`) are implemented, including:
   - D8 item 1's `stamp_tier` *(AC2, AC11)*;
   - D8's role scope *(AC20)*;
-  - D10's tip-read pin *(AC10)*, read at the resolved tip sha *(SEC-Sd)* with the capped Retry-After *(REL-S5)*;
-  - D7's retry *(AC15)*;
-  - D11's `stamp-status` wiring and `overseer.md` text *(AC16, AC23, AC24)*.
-- Tests B1-B51 pass. B29 is three cases *(AC2)*.
-- *(AC7)* The R2 follow-up issue (§9 R2) is filed and linked in the S3b PR body.
+  - D8's tier coverage, error scope, refusal audit and `lock_stuck` bound *(SR-C-H1, S3-SR-M2, SR-B-L1, S3-OPS-N3, REL1-S1)*;
+  - D11's `stamp-status` wiring, and the `overseer.md` and cron-prompt text *(AC16, AC23, AC24, AF23)*.
+- The slice's listed tests pass. B29 is three cases *(AC2)*.
+- *(AC7)* The R2 follow-up issue (§9 R2) is filed as #2720 and linked in the S3b-1 PR body. It cross-links SR-C-H1.
 - *(AC8)* The ADR-1935 classification follow-up is superseded by S3-8 item 4. *(AC9)*
-- The PR body carries the §7 step 0 operator obligation *(AC1)*.
+- The PR body lists SR-C-H1.
+
+**S3b-2 checklist.** Every item must hold before the S3b-2 PR opens, except where it says "before merge".
+- ADR S3-8 item 5 is cleared by ScottThurlow before coding.
+- D7, D10, D13 and D11's `trusted_pin` and `pin_lag` are implemented, including:
+  - D10's tip-read pin *(AC10)*, read at the resolved tip sha *(SEC-Sd)* with the capped Retry-After *(REL-S5)* and the 90 s deadline *(REL1-S3)*;
+  - D7's retry *(AC15)*, pin values and `::error::` line *(S3-OPS-S1, S3-OPS-N1)*;
+  - D10 item 6's pin re-read *(SR-B-H1)* and 180 s pin age limit *(SR1-C3)*;
+  - D13's stall records *(S3-OPS-M1)*.
+- The slice's listed tests pass.
+- The PR body carries the §7 step 0 operator obligation *(AC1)*, §7's held-PR step, SR-B-H1/H2 and R12.
+- Before merge, every open PR relying on an overseer verdict shows `stamp-status` `ok`, or is listed in the PR body as accepted red.
+
+**Between S3b-1 and S3b-2.** No merge gate reads a stamp, so the gates behave as today and item 33 stays open. The overseer does behave differently: it re-posts unstamped verdicts and refuses what it cannot stamp. D11's skip on `pin_unavailable` or a failed call leaves a verdict that still authorizes, so it is not a stall and D13 is not needed yet. The `v=1` grammar is frozen once S3b-1 merges. Use the interval to re-stamp held PRs (§7).
 
 ### D7. CI: `require_overseer_approval.py main()` (ADR S3-3 rows 1 and 2)
 
@@ -352,15 +375,17 @@ Use `fullmatch` with no `^`/`$` (S2 D9.2), and ASCII classes only.
 CODEX_PIN_CONF_REL = "scripts/framework/codex-pin.conf"
 def _gh_api_include(path: str) -> tuple[int, str]   # CR-N3: (status, body); 0 on a timeout or no status
                                                      # line, -1 when gh is missing; never raises or exits
-def read_trusted_pin(repo: str) -> tuple[str, str] | None
+class PinRead(NamedTuple): pin: tuple[str, str] | None; failure: str   # "", "transient (retries exhausted)" or "permanent"
+def read_trusted_pin(repo: str) -> PinRead                               # S3-OPS-N1
 def trusted_pin_from_contents(reply: object) -> tuple[str, str] | None   # AC10: shared with R7
 def overseer_approvals_on_head(reviews: list[dict], overseer_login: str, head_sha: str) -> list[dict]
-def stamped_approval_status(reviews, overseer_login, head_sha, get_pin) -> str
+def stamped_approval_status(reviews, overseer_login, head_sha, get_pin) -> tuple[str, dict | None]   # (status, deciding review)
+def stale_detail(body: object, pin: tuple[str, str]) -> str              # S3-OPS-S1
 ```
 
 `overseer_has_approved` is **removed** (only `main()` calls it); `require_tier_ceiling.py`'s same-named function is unchanged (ADR S3-3).
 
-**`read_trusted_pin(repo)`.** Every failure returns `None` with one fixed stderr line naming the step, never any content.
+**`read_trusted_pin(repo)`.** Every failure returns `pin=None` and its `failure` class, with one fixed stderr line naming the step, never any content.
 1. `_gh_api_include(f"repos/{repo}/contents/{CODEX_PIN_CONF_REL}")`, which runs `["gh", "api", "--include", path]` with `check=False` and the existing `GH_SUBPROCESS_TIMEOUT_SECONDS`. `_gh` is unchanged. *(CR-N3)*
    - **No `ref`**: the contents API resolves an omitted `ref` to the default branch's live tip. `repo` is `--repo` or `GITHUB_REPOSITORY` (the workflow passes no `--repo`). The path is a constant; no PR, event or environment value reaches the request.
 2. *(CR-N3)* **Split.** Partition stdout on the first `"\r\n\r\n"` (else `"\n\n"`), as `rerun_gate_checks._gh_api` does. The header block's first line must match `HTTP/\S+\s+(\d{3})` (the status), else the status is 0; headers are otherwise unused. On 200, `json.loads` the body and call `trusted_pin_from_contents(reply)`, the one implementation of steps 3-5, shared with R7 (AC10). Any other status goes to item 6. Nothing of the status line, headers or body is logged: stderr names the step and status code only.
@@ -372,27 +397,29 @@ def stamped_approval_status(reviews, overseer_login, head_sha, get_pin) -> str
 
 The default-branch tip serves every base, `release/v*` included (ADR S3-2). *(AC26)*
 
-**Auth.** The step already exports `GH_TOKEN: ${{ github.token }}`, and the workflow already grants `contents: read`. No workflow change is needed in S3b.
+**Auth.** The step already exports `GH_TOKEN: ${{ github.token }}`, and the workflow already grants `contents: read`. No workflow change is needed in S3b-2.
 
 **`overseer_approvals_on_head`** returns the reviews with `state` `APPROVED` (upper-cased), `user.login` equal to the overseer login case-insensitively, `user.type == "Bot"` (new, stricter, as `latest_overseer_verdict_on_head`), and `commit_id == head_sha`.
 
 **`stamped_approval_status`.**
-`check_pin_stamp(r["body"], head, get_pin)` on each candidate. Any `"ok"` returns `"ok"` (today's "any APPROVED" set semantics). No candidates returns `"no_approval"`. Otherwise the highest-precedence status present: `pin_unavailable`, `stale`, `head_mismatch`, `duplicate`, `malformed`, `unstamped`.
+`check_pin_stamp(r["body"], head, get_pin)` on each candidate. Any `"ok"` returns `"ok"` (today's "any APPROVED" set semantics). No candidates returns `"no_approval"`. Otherwise the highest-precedence status present: `pin_unavailable`, `stale`, `head_mismatch`, `duplicate`, `malformed`, `unstamped`, with the newest review (`(submitted_at, id)`) that has it.
+
+**`stale_detail`** *(S3-OPS-S1)* returns `: stamp codex=<m/e>, trusted pin <m/e>`. Both values have passed the D1 patterns, so they are safe to print; the pin is public config. No other part of a body is ever printed.
 
 **`main()` order.**
 1. Resolve `repo`, the env and the overseer login (unchanged), then `reviews`.
 2. **`head = resolve_head(...)` moves here**, before any approval test (ADR S3-3); an `int` is returned as is.
-3. `get_pin`: a closure calling `read_trusted_pin(repo)` at most once, caching the result (`None` included).
-4. `s = stamped_approval_status(...)`.
+3. `get_pin`: a closure calling `read_trusted_pin(repo)` at most once, caching the `PinRead` and returning its `pin`.
+4. `s, r = stamped_approval_status(...)`.
    - `"ok"` prints `✔ require-overseer-approval: <login> approved commit <sha12>; the approval carries a valid pin stamp — gate satisfied.` and returns 0. *(AC26)*
-   - `"pin_unavailable"` prints `require_overseer_approval: could not read the trusted Codex pin (scripts/framework/codex-pin.conf on the default branch); failing closed.` and returns **2**.
+   - `"pin_unavailable"` prints, on stdout, `::error::require-overseer-approval: could not read the trusted Codex pin (scripts/framework/codex-pin.conf on the default branch): <failure>; failing closed.` and returns **2**. For `transient` it adds ` Re-run this check once GitHub responds.` One helper serves this and item 8. *(S3-OPS-N1)*
    - Anything else continues to the interim path, keeping `s` for the message.
 5. `verdict = latest_overseer_verdict_on_head(...)`. If it is `None`, use today's message and return 1.
-6. If `verdict` is APPROVED and `s` is a stamp failure, return 1 with: `✘ require-overseer-approval: The overseer's approval of commit <sha12> does not carry a current Codex pin stamp (<s>). No action is needed: the overseer re-reviews and re-posts on its next cycle.` (Today it would reach the misleading "is not a sign-off".)
+6. If `verdict` is APPROVED and `s` is a stamp failure, return 1 with: `✘ require-overseer-approval: The overseer's approval of commit <sha12> does not carry a current Codex pin stamp (<s>). The overseer re-reviews and re-posts on its next cycle; if this PR carries needs-human, it does not do so until that label is removed.` For `stale`, `<s>` is `stale` plus `stale_detail(r["body"], pin)`: `r` is item 4's deciding review, which can be older than `verdict`, and `pin` is the cached one. *(SR1-A6; S3-OPS-S1; §7 for the label)* (Today it would reach the misleading "is not a sign-off".)
 7. `signoff = valid_interim_signoff(...)`. If it is `None`, use today's message and return 1.
 8. **New.** If `signoff[1] == "APPROVE"`, run `t = check_pin_stamp(verdict["body"], head, get_pin)`.
    - `"pin_unavailable"` returns 2.
-   - Any other non-`"ok"` value returns 1, with `✘ require-overseer-approval: The overseer's sign-off on commit <sha12> does not carry a current Codex pin stamp (<t>). No action is needed: the overseer re-posts it on its next cycle.`
+   - Any other non-`"ok"` value returns 1, with `✘ require-overseer-approval: The overseer's sign-off on commit <sha12> does not carry a current Codex pin stamp (<t>).` and the same closing sentence as item 6; for `stale`, the detail is `stale_detail(verdict["body"], pin)`. *(SR1-A6)*
    - Other actions are unchanged (ADR S3-3 row 2).
 9. The rest of the path (code owners, designated humans, human approvals) is unchanged.
 
@@ -403,48 +430,54 @@ The default-branch tip serves every base, `release/v*` included (ADR S3-2). *(AC
 New helper (module-level, pure):
 
 ```
-def _pin_stamp_for(record: dict | None, head_sha: str, tier: str, *, interim: bool, roa) -> str   # raises ValueError
+class _StampUnavailable(ValueError): reason: str     # hold_record | no_record | vendor_shortfall | invalid_record
+def _pin_stamp_for(record: dict | None, head_sha: str, tier: str, *, interim: bool, roa, osr) -> str   # raises _StampUnavailable
 ```
 
-1. **Stamp source.** *(AC2)* For an interim APPROVE, `tier` is `osr.stamp_tier(...)`, a new public function in `overseer_second_review.py`. It returns exactly G1c's verdict-test tier, `max(argv --tier, current raise via read_raise, _record_floor_tiers)` (an invalid raise counts as HIGH), factored out of `approval_gate` so one computation serves both. It reads under `head_lock` with G1c's 10 s timeout; a lock or IO failure raises (`pin_stamp_unavailable`). *(AC11)* For `approve`, `tier` is `args.tier`, passed only to satisfy the signature: it is never read, because an `approve` record is never `None` (item 4a refuses first). *(CR-N5)*
+1. **Stamp source.** *(AC2)* For an interim APPROVE, `tier` is `osr.stamp_tier(...)`, a new public function in `overseer_second_review.py`. It returns exactly G1c's verdict-test tier, `max(argv --tier, current raise via read_raise, _record_floor_tiers)` (an invalid raise counts as HIGH), factored out of `approval_gate` so one computation serves both. It reads under `head_lock` with G1c's 10 s timeout; a lock or IO failure raises (`pin_stamp_unavailable`). *(AC11)* For `approve`, `tier` is `gate.diag["required_tier"]`, the tier G1c just accepted the record at, so rule (c)'s coverage test always holds there. *(CR-N5, SR-C-H1)*
    - **Signature.** `stamp_tier(repo_root: Path, *, repo: str, pr: int, head_sha: str, base_tip: Optional[str], argv_tier: str, lock_timeout: float = 10.0) -> str`.
    - **Shared code.** `approval_gate` calls the same private `_gate_tier(argv, raised, raise_invalid, floor_pairs) -> str` on the values it already reads under its lock.
-   - **Errors.** An unpinnable base raises `ValueError`.
-   - **Tier names.** "Below MEDIUM" means `SAFE` or `LOW`.
-   - **Where `tier` matters.** *(CR-N9)* Only in rule (b) below, when `record is None`. A non-`None` final record is stamped from the record alone: a final agy-only record stamps `codex=none` even after a HIGH raise (tier coverage is S1d's job, D9).
+   - **Errors.** An unpinnable base raises `ValueError`; a lock or IO failure raises `KeyedLockTimeout`, `KeyedLockUnavailable` or `OSError`. Item 7 handles all four. *(SR-B-L1)*
+   - **Tier names.** It returns a member of `osr.TIERS`: argv `SAFE` is mapped to `LOW` first, as `approval_gate` does (`:2109`).
+   - **Where `tier` matters.** *(CR-N9, revised by ruling 2631 C: SR-C-H1, S3-SR-M2)* For every record, `None` or final. `needed = osr.vendors_list(osr.required_vendorset(tier))`. That pair is the existing single source of the vendor-per-tier rule (`second_review_logic.select_reviewers`, also G1c's); never restate the rule here.
 
    **`_pin_stamp_for` rules, in order:** *(CR-N5: now a list of their own)*
-   - (a) A record that is not `final` (a hold) raises: a hold never backs an APPROVE.
-   - (b) `record is None` raises, except for an interim APPROVE (`interim=True`) at a `tier` below MEDIUM, which is stamped `codex=none`. That keeps step 4a's `reason=not-installed` LOW path working (`overseer.md:417`, `:432`). For `approve` (`interim=False`), `None` always raises.
-   - (c) For a final record: if `"codex" in record["vendors_run"]`, then `codex = (record["codex_model"], record["codex_effort"])`. Both must be `str` (`render_pin_stamp` validates them). Otherwise `codex = None`. Return `roa.render_pin_stamp(head_sha, codex)`, **never** reading the environment or calling the resolver. The record's values are the current pin: G1c and `find_records` accept a codex-bound record only when bound to the pin just resolved (S2 D4).
+   - (a) A record that is not `final` (a hold) raises `hold_record`: a hold never backs an APPROVE.
+   - (b) `record is None` raises `no_record`, except for an interim APPROVE (`interim=True`) whose `needed` is empty (LOW), which is stamped `codex=none`. That keeps step 4a's `reason=not-installed` LOW path working (`overseer.md:417`, `:432`). For `approve` (`interim=False`), `None` always raises.
+   - (c) *(SR-C-H1)* For a final record: `ran = record.get("vendors_run")` must be a `list` or `tuple` whose items are all `str`, else raise `invalid_record`, before any other test here *(SR1-A5)*. If any vendor in `needed` is missing from `ran`, raise `vendor_shortfall`. So a final agy-only record after a same-head raise to HIGH is refused, never stamped `codex=none`. Otherwise, if `"codex"` is in `ran`, `codex = (record.get("codex_model"), record.get("codex_effort"))`; `render_pin_stamp` validates the pair (a missing field is `None`), and its `ValueError` becomes `invalid_record` (refused, never `codex=none`). Only when `"codex"` is not in `ran` is `codex = None`. A record that ran codex is never stamped `codex=none`. *(AF20)* Return `roa.render_pin_stamp(head_sha, codex)`, **never** reading the environment or calling the resolver. The record's values are the current pin: G1c and `find_records` accept a codex-bound record only when bound to the pin just resolved (S2 D4).
 2. **`needs_stamp`:** `args.event == "approve"`, or `marker_appended and action == "APPROVE"`. Nothing else is stamped.
 3. **Which record.** For `approve`, `gate.record` (G1c accepted it, so it is final; item 4a covers `None`). For an interim APPROVE, `_marker_record(osr, ctx, pre, args.pr)` under D9's rules *(AC2)*; `stamp_tier` is called only here.
-4. **Where.** For `approve`, right after G1c (`:982`), **before G3** (G3 needs it). For an interim APPROVE, at the check-marker step (`:1075-1078`), computing `record` once for the stamp and `osr.check_marker`.
+4. **Where.** For `approve`, right after G1c (`:982`), **before G3** (G3 needs it). For an interim APPROVE, at the check-marker step (`:1075-1078`), computing `record` once for the stamp and `osr.check_marker`. `roa` is loaded once, before the G3 stamp; the load at `:1040` moves up.
 4a. **Scope.** *(AC20)* Stamping, `_pin_stamp_for` and `pin_stamp_unavailable` apply only when `ctx.app_role == "overseer"`; other roles' approvals count for no reader and stay unstamped. An overseer `approve` with `gate is None` or `gate.record is None` refuses `pin_stamp_unavailable`, never `AttributeError`.
 5. **D-4 extension.** `_body_has_marker` also returns True when `PIN_STAMP_NEEDLE in unicodedata.normalize("NFKC", body_text).casefold()`, anywhere in the body (the AR27 rule). The error string is unchanged.
 6. **Body order:** agent body; interim sentence and marker (when `marker_appended`); **the stamp line** (when `needs_stamp`); the AD-4 check marker, still the final line. Blocks are joined by `"\n\n"`. `_with_interim_signoff` is unchanged; the stamp follows its return value.
-7. **Refusal.** If `_pin_stamp_for` raises, nothing is posted. The outcome is exit **1**, `payload={}`, `error="pin_stamp_unavailable: could not build the Codex pin stamp; refusing to post an unstamped authorizing verdict"`. It mirrors `check_marker_unavailable` (`:1080-1091`) and takes `overseer.md`'s handling of it (escalate, `needs-human`; D11 item 3).
-8. **G3 (`:984-1010`).** *(R-A H2)* The one review compared is `roa.latest_overseer_verdict_on_head(pre.reviews, ctx.config.overseer_handle, pre.head_sha)` (`require_overseer_approval.py:188-216`, max by `(submitted_at, id)`): the call R7 reads (`approval_merge.py:430`) and G6 already uses (`pr_review_cli.py:1133`). Skip only when that verdict exists, its state is `APPROVED`, and `roa.parse_pin_stamp(verdict["body"]) == roa.parse_pin_stamp(stamp_line)` (same head, same `codex`); otherwise post. An older matching APPROVED never suppresses a post when the latest verdict differs (an A→B→A rollover, or several same-head approvals after migration), so G3 cannot skip on a verdict R7 does not read. Stricter than the ADR's "passes the stamp test against the current pin": an existing `codex=none` approval no longer suppresses a codex-bound one after a raise (§9 R2). A tightening, recorded here. The skip payload is unchanged.
+7. **Refusal.** One handler wraps both `osr.stamp_tier(...)` and `_pin_stamp_for(...)`. It catches `_StampUnavailable`, then `osr.KeyedLockTimeout`, `osr.KeyedLockUnavailable`, `OSError` and `ValueError`, most specific first *(SR-B-L1)*, and nothing is posted. Outcome: exit **1**, `payload={"audit_record": <path or null>}`, `error="pin_stamp_unavailable: <reason>: could not build the Codex pin stamp; refusing to post an unstamped authorizing verdict"`. `<reason>` is the `_StampUnavailable` reason, or `base_unpinned` (any `ValueError` from `stamp_tier`; argparse already limits `--tier`, so in practice the base), `lock_timeout`, `lock_stuck`, `lock_unavailable`, `io_error`. D11 item 3 gives the handling, by reason.
+   - **`lock_stuck`.** *(REL1-S1)* On `KeyedLockTimeout`, a new private helper in `pr_review_cli.py` counts the prior consecutive timeouts. It walks `audit_log.read_stream(<ctx.repo_root>)` (chronological), keeps records whose `repo`, `pr` and `head_sha` match and whose `event` is `overseer-pin-stamp-unavailable` or `overseer-interim-signoff`, and counts back from the newest while the record is the former with `reason` `lock_timeout`. Any other kept record ends the run, `lock_stuck` included, so a PR a human releases gets a fresh count. When that count + 1 reaches `osr.PENDING_STUCK_AT` (3), the reason is `lock_stuck`, else `lock_timeout`. If the read raises, the count is 0 and the failure goes to `not_verified`: the refusal, its audit event and exit 1 never depend on the read. No `approval_merge` import.
+   - **Audit.** *(S3-OPS-N3)* Unlike `check_marker_unavailable`, it also emits `overseer-pin-stamp-unavailable` through `_write_audit`: `pr`, `repo`, `head_sha`, `head12`, `reason`, `event_requested`, `expected_action`, `tier` (the effective one, or `null`), `vendors_run` (or `null`), `actor`, `timestamp`. A failed audit write goes to `not_verified`; the exit code stays 1.
+   - Item 4a's `approve` refusal uses reason `no_record` and the same handler.
+8. **G3 (`:984-1010`).** *(R-A H2)* The one review compared is `roa.latest_overseer_verdict_on_head(pre.reviews, ctx.config.overseer_handle, pre.head_sha)` (`require_overseer_approval.py:221-249`, max by `(submitted_at, id)`): the call R7 reads (`approval_merge.py:430`) and G6 already uses (`pr_review_cli.py:1133`). Skip only when that verdict exists, its state is `APPROVED`, and `roa.parse_pin_stamp(verdict["body"]) == roa.parse_pin_stamp(stamp_line)` (same head, same `codex`); otherwise post. An older matching APPROVED never suppresses a post when the latest verdict differs (an A→B→A rollover, or several same-head approvals after migration), so G3 cannot skip on a verdict R7 does not read. Stricter than the ADR's "passes the stamp test against the current pin": an existing `codex=none` approval no longer suppresses a codex-bound one after a raise (§9 R2). A tightening, recorded here. The skip payload is unchanged.
 9. **G6 (`:1128-1151`).** Already selects by `latest_overseer_verdict_on_head`, the same selection as item 8 *(R-A H2)*. When `action == "APPROVE"`, the skip additionally requires `roa.parse_pin_stamp(verdict["body"]) == roa.parse_pin_stamp(stamp_line)`. Other actions are unchanged.
 10. **Payload (additive).**
     - `pin_stamp`: the rendered `codex=` value (`"none"` or `"<model>/<effort>"`) on a posted or skipped stamped verdict, else `null`.
-    - `prior_stamp_status`: `null`, unless the verdict items 8 and 9 select (the latest, never an older one; *R-A H2*) is one G3 or G6 would have skipped before S3b. Then that verdict's `check_pin_stamp` status with `get_pin` returning the record pin (`unstamped`, `stale`, `duplicate`, `malformed`, `head_mismatch`), or `mismatch` when that status is `ok` but the parsed stamp differs from the new one (e.g. `codex=none` against a codex-bound record).
-    - The `overseer-interim-signoff` audit event gains `pin_stamp`; tests pinning its key set are updated in the same PR.
+    - `prior_stamp_status`: `null` when G3 or G6 skips, and when there was nothing to compare. Otherwise, when the verdict items 8 and 9 select (the latest, never an older one; *R-A H2*) is one G3 or G6 would have skipped before S3b-1, it is that verdict's status against the new stamp: `unstamped`, `duplicate`, `malformed` or `head_mismatch` as `check_pin_stamp` gives them; `stale` when both stamps name a model and the pins differ; `mismatch` when exactly one is `codex=none`. **Never `pin_unavailable`** *(S3-SR-L1, SR-B-M2)*: a new `codex=none` record replacing a model-stamped verdict is `mismatch`.
+    - The `overseer-interim-signoff` audit event gains `pin_stamp` and `prior_stamp_status`; tests pinning its key set are updated in the same PR.
 
 ### D9. The interim APPROVE stamp source until S1d (#2428)
 
 Until S1d (ADR AR30) merges, an interim APPROVE stamp's record is `_marker_record`: the newest pin-valid record for the head on G1c's pinned base, or a tierless hold.
 > **Record and tier rules for an interim APPROVE stamp.**
 > - If `_marker_record` returns a hold, refuse with `pin_stamp_unavailable` (a hold never backs an APPROVE).
-> - If it returns `None`: when `--tier` is MEDIUM or above, refuse with `pin_stamp_unavailable`. When `--tier` is below MEDIUM, stamp `codex=none`. This keeps step 4a's `reason=not-installed` LOW path working.
-> - A final record that is not codex-bound is stamped `codex=none`.
-> - Tier coverage is S1d's job (#2428).
+> - `tier` is `stamp_tier(...)` (`max(--tier, raise, record floors)`), never `--tier` alone. *(SR-B-L2)*
+> - If it returns `None`: at MEDIUM or above, refuse with `pin_stamp_unavailable`; below MEDIUM, stamp `codex=none`. This keeps step 4a's `reason=not-installed` LOW path working.
+> - A final record that did not run every vendor `tier` requires (HIGH and above: `codex`) is refused with `pin_stamp_unavailable`. *(SR-C-H1)*
+> - A final record that covers the tier and is not codex-bound is stamped `codex=none`.
+> - The record's **verdict** and finding counts are still not tested here: that is S1d's record test (#2428). Until then `overseer.md` step 4a's rule is the control.
 
 *(AC2, Q2.)* A `codex=none` stamp is unaffected by a rollover (no codex result backs it). When S1d lands, its accepted record becomes the source.
 
 ### D10. R7: `approval_merge.py` (ADR S3-3 row 3)
 
-1. **Snapshot.** `ApprovalMergeSnapshot` gains a last field `codex_pin: Optional[tuple[str, str]] = None`.
+1. **Snapshot.** `ApprovalMergeSnapshot` gains one last field, `codex_pin: Optional[tuple[str, str]] = None`. `ApprovalMergeDecision` gains `codex_pin` (default `None`): the pin R7 matched, set only for a model stamp.
 2. *(AC10)* **`fetch_snapshot`** gains the keyword-only argument `resolve_pin`. Its default reads `scripts/framework/codex-pin.conf` at the **default-branch tip through the GitHub contents API**, as CI does: same path constant, same `type`/`path`/`encoding`/`size`/base64 checks, same `roa.parse_codex_pin_conf`. It goes through `scripts/automation/lib/github.py`'s retry/backoff read (with the REL-S5 cap below), never the local working tree.
 
    A failed read stores `None` (R7: `_und(7, "missing:codex_pin")`). Validation is `roa.trusted_pin_from_contents`, shared with `read_trusted_pin`, so the readers cannot drift.
@@ -455,48 +488,129 @@ Until S1d (ADR AR30) merges, an interim APPROVE stamp's record is `_marker_recor
      > A capped retry that is still rate-limited raises `RateLimitError`, which fails closed (`_und(7, "missing:codex_pin")`).
      - *(REL-N6)* The 60 is `approval_merge.PIN_READ_MAX_RETRY_AFTER_SECONDS = 60`, commented "same value as `rerun_gate_checks.RATE_LIMIT_SLEEP_CAP_SECONDS` (AC12(b)); that plain script cannot import this module". That constant carries the reverse comment.
      - *(CR-N15)* `get_ref` (`github.py:307`), which `get_branch` wraps, also forwards `max_retry_after`.
-     - *(REL-N8; SEC-r4-N2)* The pin read is bounded (R7's other reads keep today's Retry-After): two calls, each ≤ 4 attempts at the 30 s `gh` timeout plus 3 sleeps ≤ 60 s, about 10-11 min worst case, failing closed. `retries` stays default (AC29 fixes the call shape).
-   - `GitHubError` and `RateLimitError` store `None`. Type: `resolve_pin: Optional[Callable[[], Optional[tuple[str, str]]]] = None`. It runs once, after the reviews and before the gate read. The two callers are unchanged.
+     - **Total deadline.** *(REL1-S3, replacing REL-N8's 10-11 min bound)* `read_tip_pin` finishes within `PIN_READ_DEADLINE_SECONDS = 90` across both calls, or returns `None`. It computes one `deadline = time.monotonic() + 90` and passes it to both. `_run_gh`, `get_ref`, `get_branch` and `get_contents` gain the keyword-only `deadline: Optional[float] = None`; `None` keeps today's behaviour. Because `_run_gh` blocks in only three places, it enforces the deadline at each:
+       - **Attempt:** none starts at or after the deadline (`GitHubError`), and `subprocess.run` gets `timeout=min(30, remaining)`.
+       - **Sleep:** a backoff or Retry-After sleep that would reach the deadline is not taken; the loop raises the error it raises when retries run out.
+       - **401:** no token re-mint (it alone may take 90 s). The command's earlier reads have already re-minted an expired token. Raises the existing `GitHubError(status_code=401)`.
+     - No thread or signal is used. R7's other reads keep today's waits.
+   - `GitHubError` and `RateLimitError` store `None`. Type: `resolve_pin: Optional[Callable[[], Optional[tuple[str, str]]]] = None`. It runs once, **immediately before the gate read** (`:276`), after the mergeability polls. The default is the public `read_tip_pin(owner, repo, default_branch) -> Optional[tuple[str, str]]`, which D11 and item 6 also call and which never raises.
 3. **R7 (`:429-440`).** After the existing `verdict_kind` check, run `status = roa.check_pin_stamp(verdict["body"], head, lambda: snapshot.codex_pin)`.
    - `"pin_unavailable"` returns `_und(7, "missing:codex_pin", head)`.
    - Any other non-`"ok"` value returns `_ne(7, f"pin_stamp_{status}", head)`. The new reasons are `pin_stamp_unstamped`, `pin_stamp_duplicate`, `pin_stamp_malformed`, `pin_stamp_head_mismatch` and `pin_stamp_stale`.
    - `NOT_ELIGIBLE` continues to the normal chain (ADR S3-4). The early-stop snapshot never reaches R7.
-4. **`to_dict`** is unchanged; the reason carries the status.
+4. **`to_dict`** is unchanged (the new decision field is not in it); the reason carries the status.
 5. *(AC25)* CI uses set semantics (any stamp-`ok` overseer APPROVED on the head), R7 the latest verdict. Intentional; both fail closed.
+6. *(SR-B-H1, CWE-367)* **The merge is bound to the pin R7 matched.** `overseer_merge_cli._Merger._preflight` runs just before the PUT. **First**, and only when `decision.codex_pin is not None`, it calls `am.read_tip_pin(...)` again; its existing PR-state and activity re-reads follow and stay last. The pin read can take up to 90 s, so running it last would widen the `hos-halt`, label and base window. A `None`, or a pin different from `decision.codex_pin`, takes the existing `MERGE_ABORTED_STATE_CHANGED` path with reason `the trusted Codex pin changed or could not be re-read`: no PUT, no failure record, re-evaluated next cycle (then `pin_stamp_stale`). A `codex=none` stamp needs no re-read.
+   - **Age limit.** *(SR1-C3)* Immediately before that pin read, `_preflight` takes `t = time.monotonic()`. Its last step, after every other re-read and with only the PUT to follow, aborts the same way when `time.monotonic() - t > MERGE_PIN_MAX_AGE_SECONDS` (180, in `overseer_merge_cli.py`), with reason `the trusted Codex pin was read more than 180 s ago`. The later re-reads page and back off without a cap, so without this the pin's age at the PUT has no bound. What remains is R12.
 
 ### D11. Keeping the "reuse the record" path honest: `stamp-status`
 
-`overseer.md`'s "Unchanged head awaiting the human: reuse the record" path (`:497-524`) posts nothing while its conditions hold, so after a rollover or S3b's deploy an unstamped or stale interim APPROVE would never be re-posted (G6 never runs; the model cannot compare a stamp with the pin). So:
+`overseer.md`'s "Unchanged head awaiting the human: reuse the record" path (`:496-524`) posts nothing while its conditions hold, so after a rollover or S3b-1's deploy an unstamped or stale interim APPROVE would never be re-posted (G6 never runs; the model cannot compare a stamp with the pin). So:
 
 1. **New read-only subcommand.** `pr_review_cli.py stamp-status --app overseer --pr <N> [--repo o/r]`, with its own parser (no `--tier`, no body).
    - It runs `_resolve_preamble`, takes `roa.latest_overseer_verdict_on_head(pre.reviews, overseer_handle, pre.head_sha)`, and classifies it:
      - `no_verdict` when there is none;
      - `not_authorizing` when it is neither APPROVED nor a valid interim sign-off with action APPROVE;
-     - otherwise `roa.check_pin_stamp(body, head, lambda: osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT))`.
-   - Payload: `{"stamp_status": <one of STAMP_STATUSES, or no_verdict / not_authorizing>, "head_sha", "review_id"}`.
-   - Exit 0 whenever a status was computed; preamble failures keep their codes. It never posts, labels or writes audit.
+     - otherwise `roa.check_pin_stamp(body, head, lambda: local)`, with `local = osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)`, resolved once, only after a verdict is classified as authorizing.
+   - *(S3-OPS-S1)* **S3b-1** reads no tip pin. Its payload is `{"stamp_status": <one of STAMP_STATUSES, or no_verdict / not_authorizing>, "head_sha", "review_id", "stamp_pin", "local_pin"}`, with no `trusted_pin` or `pin_lag` key.
+   - **S3b-2** adds those two keys. When the stamp names a model it also reads `am.read_tip_pin(...)` (`approval_merge` imported inside the handler), with the default branch from the PR object's `base.repo.default_branch`. That read is reporting only: it never changes `stamp_status` or the exit code. A missing or non-`str` `default_branch` (or a missing or non-dict parent), or any import or read error, gives `trusted_pin` `null` and `pin_lag` `null`, still exit 0. *(SR1-A4)*
+   - A pin is `"<model>/<effort>"`, `"none"` (`stamp_pin` only) or `null` (unreadable or not read). `pin_lag` is `true` when `local_pin` and `trusted_pin` are both known and differ, `false` when equal, else `null`. So `ok` with `pin_lag: true` reads "the overseer thinks it is fine, CI will call it stale".
+   - Exit 0 whenever a status was computed; preamble failures keep their codes. *(S3-OPS-N2)* It stays strictly read-only: it never posts, labels or writes audit. A skip writes no audit record. Only a skip on a verdict CI would refuse is recorded, by D13 from S3b-2 on. *(OPS1-F5)*
    - *(AC24)* It registers in `_HANDLERS` with envelope `subcommand: "stamp-status"`, through `main()`'s generic context.
 2. **`bootstrap/pr_review.sh`.** Add `stamp-status` to the token-minting `case` (`:142-148`) and the header usage. Nothing else.
-3. **`overseer.md`.** One condition is added to the reuse list. "If `recorded`'s body carries `Expected action: **APPROVE**`, run `bash bootstrap/pr_review.sh stamp-status --app overseer --pr <n>`. The condition holds when it exits 0 with `stamp_status` `ok`. On `pin_unavailable`, or a failed call, skip the PR this cycle, posting nothing. On any other status, end the reuse." *(AC16)* Also: "Never quote stamp or marker text (`hos:overseer-pin`, `hos-overseer-check`, `hos:overseer-interim-signoff`) in a verdict body; paraphrase it, because the wrapper refuses those strings." *(AC23)* `pin_stamp_unavailable` joins `check_marker_unavailable`'s handling.
+3. **`overseer.md`.** One condition is added to the reuse list. "If `recorded`'s body carries `Expected action: **APPROVE**`, run `bash bootstrap/pr_review.sh stamp-status --app overseer --pr <n>`. The condition holds when it exits 0 with `stamp_status` `ok`. Evaluate it **last**, only when every other reuse condition holds, so a `pin_unavailable` or failed call never skips a PR that would otherwise be reviewed; if another condition fails, review in full. On `pin_unavailable`, or a failed call, skip the PR this cycle, posting nothing: this is the one failed read that does not mean a full review. Log one stdout line `STAMP-SKIP: PR #<n> head <sha8> — <pin_unavailable|call_failed>` and name it in the cycle report. On any other status, end the reuse." *(AC16, REL1-S2, OPS1-F3)* `bootstrap/overseer-cron-prompt.md` restates the reuse list, so it carries the same condition. *(AF23)* It gains this last bullet: "- Checked last, only when every condition above holds: if that review's expected action is `APPROVE`, `bash bootstrap/pr_review.sh stamp-status --app overseer --pr <n>` exits 0 with `stamp_status` `ok`. On `pin_unavailable` or a failed call, skip the PR this cycle, post nothing, log `STAMP-SKIP: PR #<n> head <sha8> — <pin_unavailable|call_failed>` instead of the `LENS-REUSE` line, and name it in the cycle report. On any other status, review in full." Its sentence "Any failed read, or any condition not holding, means a full review" becomes "Except for that `stamp-status` skip, any failed read, or any condition not holding, means a full review". Also: "Never quote stamp or marker text (`hos:overseer-pin`, `hos-overseer-check`, `hos:overseer-interim-signoff`) in a verdict body; paraphrase it, because the wrapper refuses those strings." *(AC23)*
+
+   Step 4a gains the handling of `pin_stamp_unavailable`, by its reason. Never retry it in the same cycle.
+   - `vendor_shortfall`: take step 4a's `second review tier shortfall` path (Expected action `OTHER`).
+   - `lock_timeout`: post nothing, change no label, re-evaluate next cycle, as for a G1c refusal. A label would hold the PR for a human over a transient fault.
+   - Any other reason, `lock_stuck` included: `check_marker_unavailable`'s handling (escalate, `needs-human`).
+
+   The step 6 paragraph beginning "If `submit-verdict` exits 1 or 2" gains: "The one exception is an exit 1 whose `error` begins `pin_stamp_unavailable:`. Handle it by reason, as step 4a says; do not halt the cycle, and record no disposition for the refused call. For a PR continuing under step 4a's `reason=not-installed` LOW rule, the not-installed fallback applies instead." *(CR1-M5, REL1-N1)*
+
+   In step 4a's "Never ask for approval without it" rule, the last sentence becomes: "The wrapper refuses an interim `APPROVE` whose record lacks a vendor the tier requires (`pin_stamp_unavailable`). It does not check the record's verdict, so until #2357 S1d (#2428) this rule is the only control on that." *(SR-C-H1)*
 
 Ruled accepted. ADR S3-3 gains the `stamp-status` row (S3 review iteration 1). *(AC6)*
 
-### 5.2 S3b telemetry and audit
+### D13. Stall records (S3-OPS-M1)
 
-- **CI.** Fixed stdout/stderr lines per D7. CI writes no audit log.
-- **Wrapper.** `pin_stamp` and `prior_stamp_status` in the envelope. `pin_stamp` on `overseer-interim-signoff`. The refusal `pin_stamp_unavailable`.
-- **R7.** Five new `NOT_ELIGIBLE` reasons and one `UNDETERMINABLE` reason. They flow into the existing `merge-on-human-approval-*` payload's `decision.reason`.
+**Where, and why there.** In `overseer_merge_cli._run_with_config`, right after the decision, when the outcome is `NOT_ELIGIBLE` or `UNDETERMINABLE` (`DEFER` still writes nothing, ADR-2213 AD-7). **On `MERGE`, only the clearing half runs** *(SR1-A1)*: a re-stamped PR that a human has already approved goes straight from a stall to `MERGE`, and its streak must close. It runs after `_Merger.merge()` returns, whatever that result is, so it cannot delay the PUT. It calls `stall_streak(snapshot.audit_events, ..., action=None)` and writes one `-cleared` event if `open`. It classifies nothing (R7 has just passed the stamp), resolves no pin and never comments; `stamp_stall` is `null`. Its own `try` sends any failure to `not_verified` only: the outcome, exit code and merge never change. `overseer.md` step 1a and the cron prompt make this command the literal first call for **every** actionable PR, every cycle, before any path that can end the PR's handling: `skipped-held`, a pending second review, the CI deferral, the lens reuse, a skip on `stamp-status`. The snapshot already holds the reviews, the trusted pin and this PR's audit events. So the detector is code, needs no new model call and no new state file, and D11 stays read-only. The read-only twin (`approval-merge`) records nothing.
 
-### 5.3 S3b test catalogue
+**The rule.** A PR is stalled when the overseer's posted authorizing verdict on the current head is one CI would refuse, or when its state could not be read. That covers `stamp-status` `pin_unavailable`, a failed call and the R4 lag. If `stamp-status` alone fails while the posted stamp is good, nothing needs re-posting and there is no stall.
+
+```
+# approval_merge.py (pure, except read_tip_pin)
+EVENT_STAMP_STALL = "overseer-stamp-stall"; EVENT_STAMP_CLEARED = "overseer-stamp-stall-cleared"
+class StampStall(NamedTuple): reason: str; stamp_pin: str | None; verdict_id: int | None
+class StallStreak(NamedTuple): count: int; escalated: bool; same_cycle: bool; open: bool; reason: str | None
+def classify_stamp_stall(snapshot, config, local_pin: tuple[str, str] | None) -> StampStall | None
+def stall_action(reason: str, held: bool | None) -> str                  # "relabel" | "sync" | "check"
+def stall_streak(audit_events, repo: str, head: str | None, action: str | None, cycle_id: str | None) -> StallStreak
+```
+
+1. **`classify_stamp_stall`.** Take the verdict R7 reads; not authorizing (R7's `verdict_kind` rule) gives `None`. Then `status = roa.check_pin_stamp(body, head, lambda: snapshot.codex_pin)`. `ok` gives `None`: CI accepts the verdict, so nothing is stalled. Only when `status` is `pin_unavailable` or `stale` *(SR1-A2)*, first match wins: `trusted_pin_unavailable` (`snapshot.codex_pin` is `None`), `local_pin_unavailable` (`local_pin` is `None`), `clone_lag` (`local_pin` differs from `snapshot.codex_pin`). Otherwise `stamp_<status>`; so `head_mismatch`, decided without the pin, is always `stamp_head_mismatch`. **`clone_lag` is the R4 detector**: it puts the local pin next to the pin CI trusts.
+2. **Inputs.** `local_pin` is `osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)`, called only when the stamp names a model. A `SnapshotReadError` whose `what` is `pull`, `repo` or `reviews` (the reads `stamp-status` also needs) gives reason `read:<what>`, and the PR's events come from `am.read_audit_events`. *(CR1-S3)* `SnapshotReadError` gains `pull: Optional[dict] = None`; `fetch_snapshot` sets it on every error raised after its first PR read. With it (always for `repo` and `reviews`), the head (`null` unless 40-hex), `held` and the `hos-halt` exclusion come from that PR object, with no further read. Without it (the first `pull` read failed), the head and `held` are `null` and `hos-halt` cannot be checked, so the stall is recorded. The pins and `verdict_id` are `null` on every `read:*`. Nothing is recorded for an early-stop snapshot (closed, merged, draft) or a PR carrying `hos-halt` (a deliberate hold). Any other `what` records nothing. `osr` is imported inside the recorder's own `try`, so an import failure cannot break the merge command.
+3. **`stall_streak`.** *(REL1-M2, OPS1-F1, CR1-S1, SEC1-N2)* Read the newest `overseer-stamp-stall` or `-cleared` event (the last in `read_audit_events` order) for the PR whose `repo` also equals this one. Each reason has one **action**, the one item 5's comment asks for: `relabel` (`held` and a `stamp_*` reason), `sync` (`clone_lag`, `local_pin_unavailable`), `check` (anything else). The count is that event's `consecutive` + 1 when it is a stall with the same `action` whose `head_sha` equals the current one or either is `null`; else 1, not `escalated`. So a change of action starts a new streak, which gets its own comment at its third cycle. A `consecutive` that is not a positive `int` counts as 0. The audit log is the counter: `_AUDIT_EVENTS` gains the two names. Fields:
+   - `same_cycle`: the event is a stall with an equal, non-null `cycle_id`, whatever its action. This cycle is already recorded: write and post nothing; `count` and `escalated` are that event's.
+   - `escalated`: the event continues this streak and has `escalated: true`. `count` is then that event's own `consecutive`, because no event is written.
+   - `count`: otherwise, the value this cycle's event carries.
+   - `open`: the event is a stall, of any head or action. `reason` is its reason, else `null`. When the PR is not stalled the caller passes `action=None` and uses only `open`, `reason` and `count` (that event's `consecutive`) for `-cleared`.
+4. **Event `overseer-stamp-stall`,** one per stalled PR per cycle **until the streak is `escalated`, then none**, so a held PR normally writes three per action, not one every cycle for days: `repo`, `pr`, `head_sha`, `head12`, `reason`, `action`, `consecutive`, `held` (the PR carries `needs-human`), `verdict_id`, `stamp_pin`, `local_pin`, `trusted_pin`, `escalated`, `actor`, `cycle_id`, `timestamp`. When a PR with an open streak is no longer stalled, one `overseer-stamp-stall-cleared` (`consecutive`, last `reason`) closes it.
+5. **Escalation at N = `osr.PENDING_STUCK_AT` (3) cycles,** the existing stuck bound. When `consecutive >= 3` and the streak is not yet `escalated`, post **at most one** PR comment, then write the event with `escalated: true`, which is sticky for the streak. After that, only `-cleared` or a new action's streak can follow. The payload still reports the stall every cycle, with the escalated event's count. The comment's last line is `<!-- hos:stall-notice head=<40-hex or none> action=<action> pin=<trusted pin m/e or none> -->`. It is not stamp or marker text. **Before posting**, look for that exact line in a comment by the overseer login with `user.type == "Bot"`, using a fresh `github.list_issue_comments(..., max_pages=10)`, never `snapshot.issue_comments`: with `max_pages`, a partial read raises, and so counts as unreadable. If it is there, post nothing and write the event with `escalated: true`. If the comments cannot be read, post nothing and leave `false`. The post is `github.post_comment(..., retries=0)`; `post_comment` gains that keyword, with a default that keeps today's behaviour. A failed post leaves `false`, and the next cycle looks for the line again before retrying. So a failed event write or a lost POST reply never posts a second comment. *(REL1-M1)*
+   - **`post_comment`.** `retries` is keyword-only, defaults to `_run_gh`'s own (`3`), and goes to the POST and its read-back. The four existing callers (`overseer_merge_cli.py` twice, `merge_authority.py` twice) do not pass it, so they do not change. With `retries=0` nothing sleeps, so the post takes at most two 30 s calls, plus a token re-mint after a 401.
+   - **The marker line** matches after trailing whitespace and CR are stripped. It contains none of the strings the existing detectors look for: `hos:overseer-pin` (stamp and D-4), `hos-overseer-check` (D-4, AD-4), `<!-- hos:overseer-interim-signoff`, `hos:merge-on-human-approval-failed` (R12), `<!-- hos-bounce`, `<!-- hos-escalation`. The stamp and sign-off parsers read reviews, not comments.
+
+   The comment has the executive-summary shape of `_failure_comment`: the reason, the count, the three pins, and the action. First, by reason: *(AF18)*
+   - `clone_lag` or `local_pin_unavailable`: the operator syncs or repairs the overseer's checkout (§7 step 3).
+   - `trusted_pin_unavailable` or `read:*`: the operator checks the overseer's cycle log and GitHub's status.
+   - `stamp_*`, not `held`: the operator checks the overseer's cycle log for why it has not re-posted.
+   - `stamp_*`, `held`: no first step; the text below is the action.
+
+   Then, whenever `held` is true and the reason is neither `read:*` nor `trusted_pin_unavailable`, this fixed text. (Those two do not show that the stamp is bad, so they never ask for the label's removal. *(SR1-A3)*) A held PR still needs it after the first step, and the `relabel` streak's own comment would come only three cycles later:
+
+   "While `needs-human` is on this PR, the overseer does not re-review it, so this check stays red even after you approve. If the label is there only because the PR is waiting for a human approval, remove it once, after any step above is done. The overseer then reviews this commit again in full, which may change its verdict, and puts the label back if a human is still needed. An existing human approval of this commit still counts, so the PR can then merge on it without asking again. If the PR is held for any other reason, such as a failed merge, a second-review hold, another escalation or a person's request to hold it, leave the label on."
+
+   The code does not decide which kind of hold it is; the human does.
+
+   **No label is applied, deliberately.** `needs-human` makes the second-review phase skip the PR (`skipped-held`), which would prevent the very re-post that clears the stall. The comment names no `@login` and no stamp or marker text.
+6. **Never a gate.** The recorder changes no outcome and no exit code. Everything in it is caught; a failed write or post goes to `not_verified` and stderr. The non-`MERGE` return in `_run_with_config` passes no `not_verified` today; it must. The payload gains `stamp_stall`: `null`, or `{reason, consecutive, escalated, held, stamp_pin, local_pin, trusted_pin}`. `overseer.md` step 1a gains one sentence: "When `stamp_stall` is not null, name its `reason` and `consecutive` in this cycle's report and continue as `outcome` says; the command has already recorded it, and has commented if it was due." The module docstring's "only on MERGE" sentence is corrected.
+
+### 5.2 S3b-1 and S3b-2 telemetry and audit
+
+- **CI** (S3b-2)**.** Fixed stdout/stderr lines per D7; exit 2 is an `::error::`. CI writes no audit log.
+- **New audit events.** `overseer-stamp-stall`, `overseer-stamp-stall-cleared` (D13, S3b-2), `overseer-pin-stamp-unavailable` (D8 item 7, S3b-1).
+- **Wrapper** (S3b-1)**.** `pin_stamp` and `prior_stamp_status` in the envelope and on `overseer-interim-signoff`. The refusal `pin_stamp_unavailable`. `overseer.md`'s `STAMP-SKIP` stdout line.
+- **R7** (S3b-2)**.** Five new `NOT_ELIGIBLE` reasons and one `UNDETERMINABLE` reason. They flow into the existing `merge-on-human-approval-*` payload's `decision.reason`.
+
+### 5.3 S3b-1 and S3b-2 test catalogue
+
+§5.1 gives each ID's slice; B40-B41 landed in S3a. Existing tests that change:
+- `test_pr_review_resolution.py` (S3b-1): an interim APPROVE with no covering record, a hold or an unpinnable base is now refused. *(CR1-M1)*
+  - `mk_02`, `mk_03b` (its `comment` dict), `mk_12` and `g1c_16` switch to `disposition="HUMAN_REQUIRED", expected_action="OTHER"`, which is never stamped.
+  - `mk_03` and `mk_11` do the same; their assertions about the check marker are unchanged.
+  - `mk_04` keeps APPROVE and first calls `kit.write("agy")`.
+- `test_pr_review_wrapper.py` (S3b-1):
+  - `test_w18_ambiguous_post_response_recovers_without_duplicate_post`: the rebuilt recheck body gains the stamp block before the check marker. `AMBIGUOUS_SUBMIT_GH_STUB`'s PR object has no `base`, which would refuse all three `test_w18_*` cases as `base_unpinned`; it gains `base.sha`, as `GH_STUB` has.
+  - `test_w_idem_2`, `_4`, `_7` and `test_eh_06b`: the prior sign-off body gains the matching stamp.
+  - `test_eh_06a`: the prior APPROVED review's body gains the matching stamp (it already has `user.type: "Bot"` and `submitted_at`).
+- `test_require_overseer_approval.py` (S3b-2): *(CR1-S4, SR-B-L3)*
+  - the `overseer_has_approved` tests (`:65-91`) are replaced by B13;
+  - `test_main_exits_0_when_overseer_approved` and `test_main_uses_github_repository_env_when_repo_flag_absent`: the review gains `user.type: "Bot"`, `commit_id: HEAD` and an `S(HEAD, None)` body;
+  - the `_ovs` helper appends `S(head, None)` when `marker=True`. That covers every interim test that expects 0, 2 or a human-approval message (`g_hr_1`, `g_merge_1`, `g_desig_*`, `g_cfg_*`, `g_head_*`, `eligible_*`, the code-owner error cases). `test_g_po_1_propose_only_passes` builds its own marker and appends the stamp itself. The `g_621_*`, `g_forge_*`, `g_revoke_1` and `g_dismiss_1` results do not change.
+- `test_pr_review_wrapper.py` (S3b-2): B33 now asserts that `trusted_pin` and `pin_lag` are present, and `null`: `GH_STUB`'s PR object has no `base.repo`. *(SR1-A4)*
+- `test_approval_merge.py` (S3b-2): `overseer_marker_body` gains `S(HEAD, None)`, so the replay fixtures stay authorizing; `test_replay_7_unmarked_overseer_approval` sets its own body and appends the same stamp.
+- `test_overseer_merge_cli.py` (S3b-2): `World` must stub `get_branch` and `get_contents`, because the default `resolve_pin` calls them. Its reviews come from `make_reviews()`, so with that stamp no existing case is a stall, and `test_cli_nowrite_defer_not_eligible_undeterminable` and `test_cli_idem_2_unapproved_reruns_write_nothing` keep `writes == []`.
+- `test_github.py` and `test_route_pr.py` need no change: the new keywords have today's defaults.
 
 Fixtures: **F-REV(state, login, type, commit, body, submitted_at, id)** a review dict; **S(head, codex)** `render_pin_stamp(head, codex)`; **H**, **H2** distinct 40-hex heads; **P** `("gpt-6.2-sol", "high")`, **P2** `("gpt-7", "high")`; **GP(v)** a `get_pin` returning `v` and counting calls.
 
-`tests/framework/test_require_overseer_approval.py`:
+`test_pr_review_wrapper.py`'s `Harness` (S3b-1) also copies `scripts/oversight/lib/vendor_invoke.sh`, `scripts/oversight/run_with_retry.sh`, `scripts/oversight/lib/audit_log.sh` and `scripts/framework/codex-pin.conf`. Without them the CLI resolves no pin. B33's `pin_unavailable` case removes the copied conf. S3b-2 also copies `scripts/automation/lib/approval_merge.py` and anything it imports that is not yet copied (B64). *(CR1-M2)*
+
+`tests/framework/test_require_overseer_approval.py` (B1-B10 in S3b-1, B11-B22 in S3b-2):
 
 | ID | Asserts |
 |---|---|
 | B1 | `render_pin_stamp(H, P)` and `(H, None)` both fullmatch `PIN_STAMP_RE`, and their exact strings are pinned. |
-| B2 | `render_pin_stamp` raises `ValueError` for each: a 39-hex head; an upper-case head; model `a b`; model `a/b`; effort `High`; a 129-char model; `codex=("m",)`; `codex=["m","e"]` (a list, not a tuple); `codex=("m", 1)`. |
+| B2 | `render_pin_stamp` raises `ValueError` for each: a 39-hex head; an upper-case head; model `a b`; model `a/b`; effort `High`; a 129-char model; model `none` *(S3-SR-M1)*; `codex=("m",)`; `codex=["m","e"]` (a list, not a tuple); `codex=("m", 1)`. |
 | B3 | parse: body without a stamp is `unstamped`; `None` and `123` are `unstamped`. |
 | B4 | parse: two identical valid stamps is `duplicate`. One valid plus one `<!-- HOS:Overseer-Pin junk -->` is `duplicate`. One valid plus the needle mid-line in prose is `duplicate`. |
 | B5 | parse: a stamp with a trailing space, a leading space, `v=2`, `codex=none/x`, `codex=m/`, or a full-width `ｈos:overseer-pin` (NFKC → needle) is `malformed`. |
@@ -506,7 +620,7 @@ Fixtures: **F-REV(state, login, type, commit, body, submitted_at, id)** a review
 | B9 | check: P stamp with `GP(P)` is `ok`; with `GP(P2)` is `stale`; with `GP(None)` is `pin_unavailable`. Each calls `get_pin` exactly once. |
 | B10 | `parse_codex_pin_conf` on the shipped conf is P. Every A3-A14 invalid case is `None`. It never raises on 200 random ASCII strings (seeded). |
 | B11 | `read_trusted_pin`: the `subprocess.run` stub asserts the exact argv `["gh","api","--include","repos/o/r/contents/scripts/framework/codex-pin.conf"]`, with no `ref` and no `-f`. A reply of `HTTP/2.0 200 OK\r\n<headers>\r\n\r\n<valid JSON>` returns P. Stderr carries no header or body text. *(CR-N3)* |
-| B12 | `read_trusted_pin` returns `None` for each: a 404; an unparseable status line; non-JSON; `type:"symlink"`; `path` differing; `encoding:"none"`; `size` 0, 4097, or a `str`; bad base64; a decoded length ≠ `size`; non-ASCII content; an invalid conf; *(AC15)* `TimeoutExpired` or `FileNotFoundError` from `gh` (neither escapes). Each: one stderr line, no content. A 404: one call, `permanent`. |
+| B12 | `read_trusted_pin` returns `pin=None` for each: a 404; an unparseable status line; non-JSON; `type:"symlink"`; `path` differing; `encoding:"none"`; `size` 0, 4097, or a `str`; bad base64; a decoded length ≠ `size`; non-ASCII content; an invalid conf; *(AC15)* `TimeoutExpired` or `FileNotFoundError` from `gh` (neither escapes). Each: one stderr line, no content. A 404: one call, `failure` `permanent`. |
 | B13 | `overseer_approvals_on_head` excludes: another login; `type` missing or `"User"`; `commit_id` H2; state COMMENTED. It includes upper/lower-case login variants. |
 | B14 | main: a stamped P approval on H with conf P exits 0. |
 | B15 | main: a stamped P approval with conf P2 exits 1, and stderr names `stale`. |
@@ -518,23 +632,23 @@ Fixtures: **F-REV(state, login, type, commit, body, submitted_at, id)** a review
 | B21 | main, interim APPROVE plus a human approval: stale 1, current 0, unstamped 1, pin read failure with a model stamp 2. |
 | B22 | main, interim path: action DECIDE, no stamp, plus a human approval exits 0 (unchanged). |
 
-`tests/automation/test_pr_review_wrapper.py` (real `pr_review.sh` → real CLI, stubbed `gh`/osr as the file already does):
+`tests/automation/test_pr_review_wrapper.py`, S3b-1 (real `pr_review.sh` → real CLI, stubbed `gh`/osr as the file already does; B25 is in `test_pr_review_resolution.py`):
 
 | ID | Asserts |
 |---|---|
 | B23 | approve posts a body whose last three blocks are agent text, `S(H, P)` from G1c's record, and the check marker (final line); `parse_check_marker` still parses it. |
 | B24 | approve with an accepted `agy`-only record (MEDIUM) stamps `codex=none`. |
-| B25 | approve with a record whose `codex_model` is not a str: exit 1, `pin_stamp_unavailable`, **no POST**. |
+| B25 | *(file `test_pr_review_resolution.py`, CR1-M3)* approve with a record whose `codex_model` is not a str: exit 1, `pin_stamp_unavailable: invalid_record`, **no POST**, no `codex=none`. *(SR1-A5)* The same for no `codex_effort` key, no `vendors_run` key, and `vendors_run` `None`, `"codex"` or `["codex", 1]`. `osr.approval_gate` is monkeypatched to return `ok` with this record and `diag["required_tier"]` `HIGH`. |
 | B26 | G3: an existing APPROVED on H carrying `S(H,P)`, record P: skip `already_approved_on_head`, `prior_stamp_status` null. |
 | B27 | G3: an existing APPROVED on H unstamped, or stamped P2, or stamped `none` while the record is P: **posts**, with `prior_stamp_status` `unstamped` / `stale` / `mismatch` respectively. |
 | B28 | interim APPROVE (PROPOSE_ONLY) posts the order agent text, sentence, interim marker, stamp, check marker. `valid_interim_signoff` still parses it. |
-| B29 | *(AC2)* Three cases, interim APPROVE. (a) `marker_record` returns `None` at `--tier MEDIUM`: refused, `pin_stamp_unavailable`, no POST. (b) `None` at `--tier LOW`: stamped `codex=none` and posted. (c) A hold record at `--tier LOW`: refused, `pin_stamp_unavailable`, no POST. |
+| B29 | *(AC2)* Three cases, interim APPROVE. (a) `marker_record` returns `None` at `--tier MEDIUM`: refused, `pin_stamp_unavailable`, no POST. (b) `None` at `--tier LOW`: stamped `codex=none` and posted. (c) A hold record at `--tier LOW`: refused, `pin_stamp_unavailable`, no POST. Reasons `no_record`, none, `hold_record`. |
 | B30 | G6: the latest interim APPROVE on H with the same stamp skips. With an unstamped or different stamp, it posts. Interim REQUEST_CHANGES with no stamp still skips (unchanged). |
 | B31 | interim REQUEST_CHANGES, DECIDE and OTHER bodies carry **no** stamp line. |
 | B32 | D-4: an agent body containing `hos:overseer-pin`, or `HOS:OVERSEER-PIN`, or the full-width form, mid-line: exit 2 `body_contains_marker`. |
-| B33 | `stamp-status`: each of `no_verdict`, `not_authorizing`, `ok`, `stale`, `unstamped`, `pin_unavailable` (resolver `None`) yields that `stamp_status`, exit 0, no POST. |
+| B33 | `stamp-status`: each of `no_verdict`, `not_authorizing`, `ok`, `stale`, `unstamped`, `pin_unavailable` (resolver `None`) yields that `stamp_status`, exit 0, with `stamp_pin` and `local_pin` asserted, no `trusted_pin` or `pin_lag` key (until S3b-2), no POST and no audit file. |
 
-`tests/automation/test_approval_merge.py`:
+`tests/automation/test_approval_merge.py`, S3b-2:
 
 | ID | Asserts |
 |---|---|
@@ -552,20 +666,43 @@ Fixtures: **F-REV(state, login, type, commit, body, submitted_at, id)** a review
 | B40 | For every A33 case, `parse_codex_pin_conf` and the bash loader agree (both `None` or the same pair). The bash side reads `_VENDOR_INVOKE_DEFAULT_CODEX_*`, **not** `vendor_invoke_codex_pin`, keeping the credential check out. |
 | B41 | Credential-shaped case: Python returns the value, `vendor_invoke_codex_pin` rc 1. The divergence is pinned as intended (D1). |
 
-Added by AC9-AC27 and round 2 (S3b):
+Added by AC9-AC27 and round 2:
 
-| ID | File | Asserts |
-|---|---|---|
-| B42 | `test_approval_merge.py` | *(AC10)* The local conf is P and the tip conf, via the stubbed `get_contents`, is P2. R7 on a P-stamped APPROVED gives `NOT_ELIGIBLE`, rule 7, `pin_stamp_stale`. |
-| B43 | `test_pr_review_wrapper.py`, `test_overseer_second_review.py` | *(AC11)* Interim APPROVE with `--tier LOW`, a HIGH raise file present and `marker_record` `None`: refused, `pin_stamp_unavailable`, no POST. Unit half: `stamp_tier` equals `approval_gate`'s `diag["required_tier"]` across argv/raise/floor permutations; an invalid raise gives HIGH; a lock timeout raises. |
-| B44 | `test_require_overseer_approval.py` | *(AC15)* `read_trusted_pin`: 5xx, 5xx, success gives P with `_sleep` 2 then 4; 429 then success gives P; three 5xx give `None`, `transient (retries exhausted)`. |
-| B45 | `test_pr_review_wrapper.py` | *(AC20)* `--app worker` approve (allowed today): unchanged, unstamped. |
-| B46 | `test_pr_review_wrapper.py` | *(AC20)* Overseer approve where `gate.record is None` (stubbed G1c `ok` with `record=None`): exit 1, `pin_stamp_unavailable`, no POST, no `AttributeError`. |
-| B47 | `test_pr_review_wrapper.py` | *(AC24)* `stamp-status --tier LOW` and `stamp-status --event approve`: exit 2 usage envelope. A valid call's envelope has `subcommand: "stamp-status"`. |
-| B48 | `test_require_overseer_approval.py`, `test_approval_merge.py` | *(AC25)* An older stamp-`ok` overseer APPROVED, plus a newer unstamped APPROVED verdict on H: CI exits 0, and R7 gives `pin_stamp_unstamped`. |
-| B49 | `test_approval_merge.py` | *(SEC-Sd)* Default `resolve_pin`: `get_branch` gives `object.sha` T; `get_contents` gets `ref=T`, never the branch name. `get_branch` `None`, or `object.sha` `"main"`: `None` stored, no `get_contents`, R7 on a P stamp `UNDETERMINABLE` `missing:codex_pin`. |
-| B50 | `test_approval_merge.py` | *(REL-S5, AC29)* A `subprocess.run` stub answers every call with 429. (a) The default `resolve_pin` with `Retry-After: 3600`: the patched `time.sleep` gets exactly 60 each time, `RateLimitError`, the snapshot stores `None`, R7 gives `UNDETERMINABLE` `missing:codex_pin`. (b) *(AC29)* A default caller (`github.get_ref`, no kwarg) with `Retry-After: 3600`: the sleep is 3600, uncapped as before. (c) With `max_retry_after=60`, `nan` and `-5` sleep the backoff value. (d) *(REL-N7)* `Retry-After: 0` and no Retry-After header sleep the backoff value, with and without `max_retry_after`. |
-| B51 | `test_pr_review_wrapper.py` | *(R-A H2)* Overseer approve, record P, on H: an older APPROVED carrying `S(H,P)` plus a newer APPROVED carrying `S(H,P2)` (A→B→A): **posts**, `prior_stamp_status` `stale`. Newer APPROVED `S(H,P)` over an older `S(H,P2)`: skips. |
+| ID | Slice | File | Asserts |
+|---|---|---|---|
+| B42 | S3b-2 | `test_approval_merge.py` | *(AC10)* The local conf is P and the tip conf, via the stubbed `get_contents`, is P2. R7 on a P-stamped APPROVED gives `NOT_ELIGIBLE`, rule 7, `pin_stamp_stale`. |
+| B43 | S3b-1 | `test_pr_review_resolution.py` | *(AC11)* Interim APPROVE with `--tier LOW`, a HIGH raise file present and `marker_record` `None`: refused, `pin_stamp_unavailable`, no POST. Unit half: `stamp_tier` equals `approval_gate`'s `diag["required_tier"]` across argv/raise/floor permutations; an invalid raise gives HIGH; a lock timeout raises. |
+| B44 | S3b-2 | `test_require_overseer_approval.py` | *(AC15)* `read_trusted_pin`: 5xx, 5xx, success gives P with `_sleep` 2 then 4; 429 then success gives P; three 5xx give `None`, `transient (retries exhausted)`. |
+| B45 | S3b-1 | `test_pr_review_wrapper.py` | *(AC20)* `--app worker`: an approve is still refused by G0 (exit 3, `approve_requires_overseer_identity`, unchanged), not by the stamp; a comment posts unstamped. |
+| B46 | S3b-1 | `test_pr_review_resolution.py` | *(AC20, CR1-M3)* Overseer approve where `gate.record is None`: exit 1, `pin_stamp_unavailable`, no POST, no `AttributeError`. `osr.approval_gate` is monkeypatched to return `ok` with `record=None` and `diag["required_tier"]` `HIGH`. |
+| B47 | S3b-1 | `test_pr_review_wrapper.py` | *(AC24)* `stamp-status --tier LOW` and `stamp-status --event approve`: exit 2 usage envelope. A valid call's envelope has `subcommand: "stamp-status"`. |
+| B48 | S3b-2 | `test_require_overseer_approval.py`, `test_approval_merge.py` | *(AC25)* An older stamp-`ok` overseer APPROVED, plus a newer unstamped APPROVED verdict on H: CI exits 0, and R7 gives `pin_stamp_unstamped`. |
+| B49 | S3b-2 | `test_approval_merge.py` | *(SEC-Sd)* Default `resolve_pin`: `get_branch` gives `object.sha` T; `get_contents` gets `ref=T`, never the branch name. `get_branch` `None`, or `object.sha` `"main"`: `None` stored, no `get_contents`, R7 on a P stamp `UNDETERMINABLE` `missing:codex_pin`. |
+| B50 | S3b-2 | `test_approval_merge.py` | *(REL-S5, AC29, REL1-S3)* A `subprocess.run` stub answers every call with 429; the patched `time.sleep` advances the patched `time.monotonic`. (a) The default `resolve_pin` with `Retry-After: 3600`: exactly one sleep, of 60 (a second would pass the deadline), `RateLimitError`, `get_contents` not called, the snapshot stores `None`, R7 gives `UNDETERMINABLE` `missing:codex_pin`. (b) *(AC29)* A default caller (`github.get_ref`, no kwarg) with `Retry-After: 3600`: the sleep is 3600, uncapped as before. (c) With `max_retry_after=60`, `nan` and `-5` sleep the backoff value. (d) *(REL-N7)* `Retry-After: 0` and no Retry-After header sleep the backoff value, with and without `max_retry_after`. (e) *(REL1-S3)* `gh` hanging on every call (each attempt advances the clock by its `timeout`): `read_tip_pin` returns `None`, the clock advances at most 90 s in all, no `timeout` exceeds the time left. A 401 under a deadline: `None`, `_remint_token` not called. (f) With no `deadline`, every `timeout` is 30. |
+| B51 | S3b-1 | `test_pr_review_wrapper.py` | *(R-A H2)* Overseer approve, record P, on H: an older APPROVED carrying `S(H,P)` plus a newer APPROVED carrying `S(H,P2)` (A→B→A): **posts**, `prior_stamp_status` `stale`. Newer APPROVED `S(H,P)` over an older `S(H,P2)`: skips. |
+
+Added by the S3b fold (rulings 2631 B and C, S3-OPS-*). Files: **R** `test_pr_review_resolution.py`, **W** `test_pr_review_wrapper.py`, **C** `test_require_overseer_approval.py`, **A** `test_approval_merge.py`, **M** `test_overseer_merge_cli.py`.
+
+| ID | Slice | File | Asserts |
+|---|---|---|---|
+| B52 | S3b-1 | R | *(SR-C-H1, S3-SR-M2)* Interim APPROVE, final agy-only record. (a) A HIGH raise on the same head, `--tier MEDIUM`: exit 1, `pin_stamp_unavailable: vendor_shortfall`, no POST, no `codex=none` anywhere. (b) No raise, `--tier HIGH`: the same. (c) `--tier MEDIUM`, no raise: posts `S(H, None)`. (d) A `not-required` record at `--tier MEDIUM`: `vendor_shortfall`. (e) An `agy+codex` record at HIGH: posts `S(H, P)`. Patching `second_review_logic.select_reviewers` changes the result: the rule is not restated. |
+| B53 | S3b-1 | C | *(S3-SR-M1)* `codex=none/x` and `codex=none/high` are `malformed`; `codex=none` and `codex=nonesuch/high` parse. |
+| B54 | S3b-1 | R | *(S3-SR-L1, SR-B-M2)* A model-stamped verdict on H and a new `codex=none` record: **posts**, `prior_stamp_status` `mismatch` (never `pin_unavailable`). A G3 skip and a G6 skip: `null`. |
+| B55 | S3b-1 | R | *(SR-B-L1)* `stamp_tier` raising `KeyedLockTimeout`, `KeyedLockUnavailable`, `OSError`, and an unpinnable base: each exit 1, its reason token, no POST, no unhandled exception. *(REL1-S1)* `KeyedLockTimeout` in three successive runs on one head: `lock_timeout`, `lock_timeout`, `lock_stuck`; a fourth is `lock_timeout` again. An `overseer-interim-signoff` between them restarts the count; timeouts on another head, PR or repo are not counted. `audit_log.read_stream` raising: `lock_timeout`, exit 1, the event still written, the failure in `not_verified`. |
+| B56 | S3b-1 | R | *(S3-OPS-N3)* A refusal writes exactly one `overseer-pin-stamp-unavailable` event with D8 item 7's keys, and `audit_record` names it. With the audit write failing: still exit 1, `audit_record` `null`, the failure in `not_verified`. |
+| B57 | S3b-2 | M | *(SR-B-H1)* P-stamped verdict, snapshot pin P, all rules pass. The pre-PUT read gives (a) P2, (b) `None`: `MERGE_ABORTED_STATE_CHANGED`, `merge_pull` never called, no failure event. (c) P again: merges. (d) A `codex=none` verdict: merges with no second pin read. (e) `hos-halt` applied while the pin is being re-read: aborted, no PUT. (f) *(SR1-C3)* The patched `time.monotonic` advances 181 s during the comment re-read: `MERGE_ABORTED_STATE_CHANGED`, `merge_pull` never called, no failure event. At 180 s: merges. At 181 s with `codex=none`: merges. |
+| B58 | S3b-2 | A | *(S3-OPS-M1)* `classify_stamp_stall`: stamp P, trusted P2, local P is `clone_lag`; stamp P2, trusted P2, local P is `None`; stamp P, trusted P, local `None` is `None`; trusted `None` is `trusted_pin_unavailable`; stamp P, trusted P2, local `None` is `local_pin_unavailable`; stamp P, trusted and local P2 is `stamp_stale`; no stamp is `stamp_unstamped`; `codex=none` with both pins `None`, stamp P with all three equal, and a non-authorizing verdict are `None`. *(SR1-A2)* A P stamp for H2 is `stamp_head_mismatch` with trusted `None`, with local `None`, and with trusted P2 and local P. |
+| B59 | S3b-2 | A | *(S3-OPS-M1, REL1-M2, SEC1-N2)* `stall_streak`: none gives 1; a stall with `consecutive` 2 gives 3; after `-cleared`, or another head, 1; another action on the same head gives 1 with `escalated` false; an event for another `repo` is ignored; a `null` head on either side continues; the same `cycle_id` is not counted twice; `consecutive` `"2"`, `true` or -1 restarts at 1; `escalated` is carried and keeps the event's `consecutive`; `action=None` returns the open stall's `reason` and `consecutive`. `stall_action` for each reason, `held` true, false and `null`. |
+| B60 | S3b-2 | M | *(S3-OPS-M1)* Three cycles with an unstamped sign-off and `needs-human`: three events (`consecutive` 1, 2, 3; `head12`; `held: true`), one comment, at the third, containing AF18's fixed held text, including "leave the label on". The same with `clone_lag`: the comment has the checkout step and then the held text. Not held: the held text is absent. *(AF19)* A fourth posts none. The fourth cycle writes no event. No label call in any cycle. A stamped verdict then writes one `-cleared`. (b) The comment posts and the `escalated` event write fails for three further cycles: exactly one comment in total. (c) `post_comment` raises after the comment landed: the next cycle posts none and writes `escalated: true`. (d) The POST is attempted once per cycle, and a 429 with `Retry-After: 3600` causes no sleep. (e) *(REL1-M2, OPS1-F1)* Three `clone_lag` cycles, then three `stamp_stale` cycles on the same head with `needs-human`: two comments, the second naming the label removal; a seventh cycle writes and posts nothing. (f) The marker line by another login, or by the overseer login with type `User`, does not suppress the post. (g) `_body_has_marker` and `parse_pin_stamp` find nothing in the comment. (h) A default `post_comment` call reaches `_run_gh` with `retries` 3. (i) *(SR1-A1)* An open streak, then a stamped verdict and a human approval: `MERGED`, exit 0, one `-cleared`, written after `merge_pull`; no comment by the recorder. The same with a pre-PUT abort: one `-cleared`. With no open streak: none. With the `-cleared` write or `stall_streak` raising: still `MERGED`, exit 0, the failure in `not_verified`. (j) *(SR1-A3)* `trusted_pin_unavailable`, held, third cycle: the comment has its first step and no held text. |
+| B61 | S3b-2 | M | *(S3-OPS-M1)* `get_pull` raising in three cycles: events `read:pull`, `head_sha` `null`, `held` `null`, `consecutive` 1-3. *(CR1-S3)* `list_pull_reviews` raising: `read:reviews` with the PR's head and `held`; with `hos-halt` on it, no event. Comments unreadable, or a partial listing (`ListTruncatedError`), at the third cycle: no post, `escalated: false`. A closed PR and an `hos-halt` PR: no event. `read:files`: no event. A `DEFER` outcome: no event. A failed comment leaves `escalated: false`, and the next cycle looks for the line, then retries. |
+| B62 | S3b-2 | M | *(S3-OPS-M1)* The audit write failing, or the recorder raising: `outcome` and exit code as without it, one JSON line, the failure in `not_verified`. |
+| B63 | S3b-2 | C | *(S3-OPS-S1)* A stale approval and a stale interim sign-off: the line contains `stamp codex=gpt-6.2-sol/high, trusted pin gpt-7/high` and no other body text. *(SR1-A6)* An older stale approval under a newer unstamped one: exit 1 with the same detail, from the older body. |
+| B64 | S3b-2 | W | *(S3-OPS-S1, S3-OPS-N2)* `stamp-status` with stamp and local pin P and tip P2: `ok`, the three pins, `pin_lag: true`. Tip read failing, `approval_merge` failing to import, or `default_branch` absent or `7` *(SR1-A4)*: `trusted_pin` and `pin_lag` `null`, status and exit unchanged. No POST and no audit file in any case. |
+| B66 | S3b-2 | C | *(S3-OPS-N1)* Exit 2 prints one stdout line that starts `::error::` and contains `permanent` (404) or `transient (retries exhausted)` (three 5xx), on both the approval and the interim path. |
+| B67 | S3b-1 | W | *(AF23)* `.claude/agents/overseer.md` and `bootstrap/overseer-cron-prompt.md` each contain the literal `stamp-status` command and `STAMP-SKIP:` inside their reuse section. |
+
+**Pending, S3c only:** S3-OPS-S3, S3-OPS-S4, S3-OPS-S5, S3-SR-M3 to S3-SR-M6, OPS-O3, ARCH-O2.
+
 
 ## 6. Slice S3c — re-evaluate on rollover
 
@@ -671,7 +808,7 @@ def straggler_report(repo: str, gate: str, current_sha: str) -> StragglerResult 
    - **(c) Exit status.** `--open-prs` exits 1 when attempted ≠ succeeded, the listing failed or was truncated, the deadline hit or the breaker tripped. Review mode keeps exit 0. *(AC12)*
    - **(AC28, replaces the AC19 tip check)** `--open-prs` and `--straggler-report` exit 2 unless `GITHUB_SHA` is the default-branch tip or an ancestor of it. The check is `GET /repos/{repo}/compare/{GITHUB_SHA}...{default_branch}` with `status` `identical` or `ahead`, read through `_gh_api` with AC12's retry rules. Any other status (`behind`, `diverged`) or a failed read exits 2 before any POST. This keeps the branch-writer guard, since a branch-only commit is never an ancestor of the tip, and an unrelated push to main no longer cancels a sweep. The checked-out script is then a merged main revision, and the pin is read live (D7) regardless.
      - **Implementation.** `default_branch_contains` reads `repos/{repo}` for `default_branch`, then the compare. A 429 or rate-limit 403 is retried with AC12(b)'s capped sleep, at most 3 attempts. *(CR-N13)* AC28's "through `_gh_api`" means this layer: the call is `_gh_api_full`, which `_gh_api` wraps (item 2), because the retry needs `Retry-After` (architect iteration 5, ruling 1). Any other non-200, a missing `status` or a non-40-hex `GITHUB_SHA` is a failed read.
-6. **The S3-5 property.** For an event raised after S3b, the rerun's old-`base.sha` copy of `require_overseer_approval.py` reads the pin live from the tip (D7), so a rerun after a conf push uses the new pin. The `require_overseer_approval.py` path trigger stays: it is the event on which the straggler report names PRs still running a pre-change script (Q1, AC1).
+6. **The S3-5 property.** For an event raised after S3b-2, the rerun's old-`base.sha` copy of `require_overseer_approval.py` reads the pin live from the tip (D7), so a rerun after a conf push uses the new pin. The `require_overseer_approval.py` path trigger stays: it is the event on which the straggler report names PRs still running a pre-change script (Q1, AC1).
 
 ### 6.2 S3c telemetry
 
@@ -728,13 +865,46 @@ def straggler_report(repo: str, gate: str, current_sha: str) -> StragglerResult 
 | Moment | Required check | R7 | Overseer |
 |---|---|---|---|
 | S3a deploy | Unchanged. The pin value is identical. | Unchanged | Same pin from the conf. Records stay valid, no re-review. |
-| S3b deploy | A PR whose **next** gate evaluation runs the S3b script: unstamped approvals fail (1). Older-event PRs keep the old predicate on reruns (R5; step 0 clears them). | `NOT_ELIGIBLE pin_stamp_unstamped`, continues. | Next cycle: G3/G6 re-post stamped (no vendor run); `stamp-status` ends the reuse path (D11). |
-| Pin rollover (after S3c) | S3c reruns every open PR's overseer gate. Codex stamps go `stale` (1); `codex=none` stays green. | `pin_stamp_stale` (AC10) | Synced clone: records miss (S2), one fresh agy+codex review, re-post with the new stamp. Lagging clone: R4 (a stall). |
+| S3b-1 deploy | Unchanged | Unchanged | PRs that are not held are re-posted stamped on the next cycle, with no vendor run. |
+| S3b-2 deploy | A PR whose **next** gate evaluation runs the S3b-2 script: unstamped approvals fail (1). Older-event PRs keep the old predicate on reruns (R5; step 0 clears them). | `NOT_ELIGIBLE pin_stamp_unstamped`, continues. | Not held: the next cycle's G3/G6 re-post stamped (no vendor run); `stamp-status` ends the reuse path (D11). Carrying `needs-human`: see "Held PRs". |
+| Pin rollover (after S3c) | S3c reruns every open PR's overseer gate. Codex stamps go `stale` (1); `codex=none` stays green. | `pin_stamp_stale` (AC10) | Synced clone, PR not held: records miss (S2), one fresh agy+codex review, re-post with the new stamp. Held: see "Held PRs". Lagging clone: R4 (a stall, recorded by D13). |
 
-**Rolling the pin** (in the conf header and the S3b PR body):
+**Held PRs** *(found in the S3b fold)*. The second-review phase skips a PR carrying `needs-human` (`overseer_second_review._run`, ADR-2357 AD-1), and `overseer.md` step 4a then ends its handling. `HUMAN_REQUIRED` PRs, which include every protected-surface PR, carry that label while they wait (only the CRITICAL-tier path applies none). So the overseer does **not** re-post on them, at S3b-2's deploy or after a rollover: they stay red and R7 refuses.
 
-0. **Before merging the first `codex-pin.conf` change after S3b,** run the workflow by `workflow_dispatch`. Close and reopen every PR it names. Do not merge the conf change while any named PR remains open. *(AC1)*
-1. Open a PR changing `codex-pin.conf` (CODEOWNER-gated). 2. Merge it; S3c fires. 3. Sync the overseer's trusted checkout; the next cycle re-reviews and re-stamps.
+A held PR qualifies only when all of these are true:
+
+- Its latest overseer verdict on the head is authorizing, and its stamp fails: `stamp-status` says `unstamped`, `stale`, `malformed`, `duplicate` or `head_mismatch`, not `not_authorizing` or `no_verdict`.
+- The newest `labeled` event for `needs-human` has the overseer App as actor.
+- No failed merge is recorded for this head, by R12's own evidence: the audit log, or a marker comment by the overseer App. Anyone else's comment does not count. *(SR1-C1, SR1-C2)*
+- It is waiting only for a human approval. No person has asked to hold it, and no second-review hold, bounce-cap or other escalation is open. The operator reads this from the PR, because the overseer App also applies the label for its own holds.
+
+For each qualifying PR the operator removes `needs-human` once, before S3b-2 merges and after each rollover's checkout sync. The label stays on every other held PR, including any with `hos-halt`. Removing it there releases a real hold, and after a failed merge a designated human's removal also permits a new attempt (R12 of the merge rules). *(SEC1-M1, AF21)*
+
+**How** *(OPS1-F4, CR1-S5)*. Find them with the PR filter `is:pr is:open label:needs-human`. For each, in the overseer's checkout, run in turn:
+
+```
+bash bootstrap/pr_review.sh stamp-status --app overseer --pr <n>
+gh api --paginate "repos/{owner}/{repo}/issues/<n>/events?per_page=100" --jq '.[] | select(.event == "labeled" and .label.name == "needs-human") | .created_at + " " + .actor.login'
+python3 -c 'import sys
+from scripts.automation.lib import approval_merge as am, github, merge_config as mc
+n = int(sys.argv[1]); slug = mc.resolve_repo_slug(".").split("/")
+head = github.get_pull(*slug, n)["head"]["sha"]
+snap = am.ApprovalMergeSnapshot(n, {}, None, issue_events=(), audit_events=am.read_audit_events(".", n),
+    issue_comments=tuple(github.list_issue_comments(*slug, n, max_pages=40)))
+found = am._failure_evidence_decision(snap, mc.resolve_config("."), frozenset(), head)
+print(head, found.reason if found else "no failed merge")' <n>
+```
+
+The first gives the status and `head_sha`. The last line of the second must name the overseer App (`BOT_OVERSEER_USERNAME` in `machine-accounts.env`). The third is read-only and runs R12's own function, with every label removal ignored. It must exit 0 and print the first command's `head_sha` followed by `no failed merge`; anything else, an error included, means the PR does not qualify. It needs the overseer's checkout, where the audit records of its merges are. Existing tests `test_r12_failure_evidence_in_audit` and `test_r12_failure_marker_comment` pin that evidence, including that another user's copy of the marker is ignored. *(SR1-C1, SR1-C2)* Then read the PR's conversation for the fourth test. On `pin_unavailable`, or `pin_lag: true` (reported from S3b-2 on), repair or sync the overseer's checkout first and run it again. Done when each qualifying PR reports `ok` or has merged.
+
+If no human has approved the head, the overseer then reviews the PR in full, which may change its verdict, posts a stamped one and re-applies the label if a human is still needed. If a human has already approved the head: before S3b-2 is live, step 1a can merge the PR in the next cycle with no re-review; once S3b-2 is live, R7 refuses until a stamped verdict is posted, and the PR can then merge on the existing approval. D13 comments on the PR at the third stalled cycle. ADR S3-4 is corrected (S3b fold amendment, 2026-12-22).
+
+**Rolling the pin** (in the conf header and the S3b-2 PR body):
+
+0. **Before merging the first `codex-pin.conf` change after S3b-2,** run the workflow by `workflow_dispatch`. Close and reopen every PR it names. Do not merge the conf change while any named PR remains open. *(AC1)*
+1. Open a PR changing `codex-pin.conf` (CODEOWNER-gated). 2. Merge it; S3c fires. 3. Sync the overseer's trusted checkout; the next cycle re-reviews and re-stamps. Then remove `needs-human` from the held PRs that qualify (Held PRs, above).
+
+**Reconstructing a rollover** *(S3-OPS-S2)*. When: `git log -- scripts/framework/codex-pin.conf` on main. Which PRs: the stamp on each overseer review, and the `overseer-interim-signoff` events whose `prior_stamp_status` is `stale`, with their new `pin_stamp`. PRs not yet re-evaluated appear in `overseer-stamp-stall`.
 
 After a GitHub outage, run the sweep by `workflow_dispatch` *(AC15)*. The worker's `HOS_CODEX_*` remain for non-authority runs.
 
@@ -745,10 +915,10 @@ Q1 (reruns run the old gate script): (B)+(C), in D12's straggler report and §7 
 ## 9. Residuals (accepted, fail closed unless stated)
 
 - **R1 (D2b, carried; narrowed by OSR-B2).** A conf change between the pin prime and the runner's `source` now gives no record (D5 item 3, a stall), never a mislabelled one, so A→B→A (R6) cannot revalidate a B run. Remaining: the pin is the runner's `requested_*` claim; a lying runner is R7's class.
-- **R2 (`codex=none` after a tier raise on the same head).** A MEDIUM `codex=none` approval stays valid in CI after a same-head raise to HIGH; CI does not know the tier. D8's strict G3 adds a codex-stamped approval, but the earlier one still counts ("any APPROVED"). Pre-S3 and pin-independent; ruled a follow-up. Before the S3b PR opens, the worker files "Overseer retracts its approval when a same-head tier raise outgrows the approval's stamp" (also listing `bin/hos-cron`'s APPROVED count, AC17) and links it in the S3b PR body. *(AC7; on the S3b checklist, §5.1)*
+- **R2 (`codex=none` after a tier raise on the same head).** A MEDIUM `codex=none` approval stays valid in CI after a same-head raise to HIGH; CI does not know the tier. D8's strict G3 adds a codex-stamped approval, but the earlier one still counts ("any APPROVED"). The writer half is closed: after a raise, no new `codex=none` APPROVE can be posted from an agy-only record *(SR-C-H1, D8 rule (c))*. What stays open is the verdict posted **before** the raise. A raise written after `stamp_tier` reads and before the POST is the same case. *(SEC1-N1)* Pre-S3 and pin-independent; ruled a follow-up. Filed as **#2720**, "Overseer retracts its approval when a same-head tier raise outgrows the approval's stamp" (also listing `bin/hos-cron`'s APPROVED count, AC17) and linked in the S3b-1 PR body. *(AC7; on the S3b-1 checklist, §5.1)*
 - **R3 (forks).** S3c skips fork-headed PRs (the dispatcher's rule); their greens can go stale after a rollover. This repo uses branch PRs.
-- **R4 (overseer clone lag).** G1c, the writer and `stamp-status` read the local checkout. A lagging tree can only produce a stamp CI and R7 refuse: a stall. *(AC10)*
-- **R5 (bounded by AC1).** A PR whose last gate event predates S3b keeps the old predicate until a fresh event; harmless until the first rollover, and §7 step 0 removes it first.
+- **R4 (overseer clone lag).** G1c, the writer and `stamp-status` read the local checkout. A lagging tree can only produce a stamp CI and R7 refuse: a stall, recorded and escalated by D13 as `clone_lag`. *(AC10, S3-OPS-M1)*
+- **R5 (bounded by AC1).** A PR whose last gate event predates S3b-2 keeps the old predicate until a fresh event; harmless until the first rollover, and §7 step 0 removes it first.
 - **R6 (pin A→B→A).** A pin rolled A→B→A revalidates A-stamped approvals on the same head. This is intended. *(AC26)*
 - **R7 (S3-8 item 4 (B) only; moot, item 4 ruled (A)).** Under (B) the AD-9 residual applies: a merged change to the unprotected chain can forge a stamp, as it can forge G1c's verdict today. The control is the overseer's review plus that PR's HIGH second review. *(AC9)*
 - **R8 (`stamp_tier` trusts `--tier`; AD-9 note).** *(SEC-NIT-N1)* With no raise file and no record floors for the head, `stamp_tier` returns the overseer's own `--tier`. At LOW with `marker_record` `None` that gives a `codex=none` interim APPROVE stamp (the `reason=not-installed` path). This is AD-9's existing trust in the overseer's argv, not a new one, and a designated human's approval is still required on that path. Recorded here; the ADR is not edited.
@@ -756,32 +926,41 @@ Q1 (reruns run the old gate script): (B)+(C), in D12's straggler report and §7 
 - **R10 (runner source chain trusts `PATH`/`CDPATH`).** *(CR-N11, SEC-NIT-N3)* Beyond D2 items 1 and 7, `vendor_invoke.sh:188` → `run_with_retry.sh` and `run_with_retry.sh:52` → `audit_log.sh` still use `dirname` and `cd`, so the caller's `PATH`/`CDPATH` can choose code that runs before the conf loader. Such a caller can already shim `codex`. The resolver's environment is scrubbed (D3); the runner's is not. *(OSR-B3)* D3 is now closed against `PATH`; R10 for the runner is unchanged. *(ARCH-O3, SEC-N1, done in S3a)* The phase's own `bash` launches (authority runner, review_worktree, `--cleanup`) use `_PIN_BASH` and the inherited env minus `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `CDPATH` and every `BASH_FUNC_*` exported-function variable (CWE-94). Remaining: the runner's vendor executables and its source chain (`vendor_invoke.sh` → `run_with_retry.sh` → `audit_log.sh`) still resolve through the inherited `PATH` (Codex HIGH CWE-426, step 2631-S3a second review, `filed:#2631`); closed by AR26's call-site provenance follow-up. S3a-0 protects the chain files (§3.1 row 13, SR-B-H2), narrowing R10.
 - **R11 (FHS host).** *(REL-R2)* D3 assumes `/bin/bash` and GNU `sed -z`. Elsewhere `Popen` of the fixed `_PIN_BASH` (`/bin/bash`) raises `OSError`; that path emits the fixed stderr line `pin resolver: interpreter unavailable` *(OPS-O2)* and returns `None`. A42 asserts it.
 
+- **R12 (CWE-367, rollover window; accepted, narrowed by SR-B-H1).** GitHub's merge PUT pins only the head sha, so it cannot be conditioned on the conf. A rollover landing between D10 item 6's re-read and the PUT is not seen. That window is at most 180 s *(SR1-C3)*. One exception: a PUT that GitHub answers with 401 is re-sent once after a token re-mint, which adds at most 120 s (one 30 s call, one 90 s re-mint). The result equals merging just before the rollover, and it needs a human approval of that head either way. The overseer's AUTO_MERGE path has the same window after G1c. §7 step 0 closes the older-event half procedurally.
+- **R13 (stall recorder scope).** D13 runs only for PRs `bin/hos-cron` lists as actionable, so a conflicting or draft PR is not counted. An overseer that never runs, or a merge command that dies before its handler, records nothing here; cycle-level monitoring owns that. If the audit store cannot be written, the count cannot advance: the failure shows on stderr and in `not_verified` every cycle. A persistent read failure outside `pull`, `repo` and `reviews` is reported only as `UNDETERMINABLE read:<what>` in the cycle report. *(Added by round 1:)*
+  - A reason that alternates between two actions more often than every third cycle never escalates; it shows only in the cycle report. *(REL1-M2)*
+  - A later stall with the same head, action and trusted pin finds the earlier comment and posts none; its events are still written. With `head=none pin=none` that covers any later first-read outage on the PR.
+  - The counter trusts committed `audit/log` records for this `repo` and PR. A merged, forged `escalated: true` record could silence the comment and later events, never change a merge outcome. *(SEC1-N2)*
+  - The command's other reads keep their uncapped waits. If the overseer's Bash call times out first, nothing merges, but no JSON and no stall record appear. *(REL1-S3)*
+- **R14 (transient errnos in `pin_stamp_unavailable`).** *(REL1-N2)* A transient `lock_unavailable` or `io_error` (`ENOSPC`, `EMFILE`) applies `needs-human` at once. `overseer.md` cannot tell it apart, because the refusal carries no errno. Fails closed to a human. Later fix: `KeyedLockUnavailable.classification` already separates the two. An audit store that cannot be read or written never reaches `lock_stuck`: each cycle refuses with `lock_timeout`, shown only in `not_verified`.
+
 ## 10. Startup-gap recovery and affected sign-offs
 
-**Should this have been settled in the initial technical design?** No. The pin (#2616) post-dates TD-2357-S1b and TD-2174; S2 deferred item 33 on record (ruling A, 2026-12-14). AC9-AC28 and the round-2 findings correct an unbuilt TD. No `startup-artifact-gap` issue.
+**Should this have been settled in the initial technical design?** No. The pin (#2616) post-dates TD-2357-S1b and TD-2174; S2 deferred item 33 on record (ruling A, 2026-12-14). AC9-AC28 and the round-2 findings correct an unbuilt TD. No `startup-artifact-gap` issue. *(S3b fold)* The held-PR gap (§7) **should** have been caught in S3-4: the phase's held skip predates it. No S3b-1 or S3b-2 code exists, so no built work is orphaned; the worker records it on #2631.
 
 **Affected sign-offs:**
 - **Superseded by S3a** (its own HIGH chain, ADR S3-9): S2's sign-offs on the D2a restore (`run_second_review.sh:511-604`) and `resolve_codex_pin`'s inherited environment.
-- **Stand:** TD-2174's G6 and TD-2213's R7 (S3b adds a conjunct for authorizing verdicts only; B22, B30, B31); TD-2357-S1b/S1c on G1c and the AD-4 marker (B23).
+- **Stand:** TD-2174's G6 (S3b-1) and TD-2213's R7 (S3b-2) (each adds a conjunct for authorizing verdicts only; B22, B30, B31); TD-2357-S1b/S1c on G1c and the AD-4 marker (B23).
 - **Superseded.** The round-1 design sign-offs (`63b39df1a`) were superseded by round 2 (`df90a5900`). Round 2's are superseded in turn by any round 3 on this head: CR-N1..N9, SEC-Sa..Sd and REL-S5 change the contract. No code exists, so no built work is orphaned.
+- **S3b fold (additive).** S3a and S3a-0 sign-offs stand: no line they reviewed changes contract. TD-2213's sign-offs stand for the decision and the merge; `overseer_merge_cli.py` now also writes on a `NOT_ELIGIBLE` or `UNDETERMINABLE` outcome (D13) and has two more abort reasons (D10 item 6), both reviewed fresh in S3b-2. The design sign-offs on D6-D11 need re-review for the folded text only. Iteration 2 also changes D13, §7 and D10's bound: ops, security, reliability and code-review confirm their own round-1 findings. Iteration 3 changes D7 item 6, D8 rule (c), D10 item 6, D11 item 1, D13 items 1 and 5 and its MERGE clearing, and §7's third test; those sign-offs need a delta check on that text only.
 
 ## 11. Review traceability (AC27: compressed)
 
-Architect: 1 `33df16364` (AC1-AC8), 2 `932c708c1`, 3 `f415d2235` (AC9-AC27), 4 `dcce1d3f3` (AC28), 5 `a1b6f0319` (APPROVED; AC29-AC30), 6 `cee2f12db` (APPROVED; OSR-B1..B3). Design review rounds 2 (`df90a5900`), 3 (`6b5a5dbf4`) and 4 (`962ae6b80`): `.claudetmp/signoffs/step2631-S3-design-*-r{2,3,4}.md`.
+Architect: 1 `33df16364` (AC1-AC8), 2 `932c708c1`, 3 `f415d2235` (AC9-AC27), 4 `dcce1d3f3` (AC28), 5 `a1b6f0319` (APPROVED; AC29-AC30), 6 `cee2f12db` (APPROVED; OSR-B1..B3), S3b fold rounds 1 (AF1-AF17), 2 (AF18-AF20) and 3 (AF21-AF24). Design review rounds 2 (`df90a5900`), 3 (`6b5a5dbf4`) and 4 (`962ae6b80`): `.claudetmp/signoffs/step2631-S3-design-*-r{2,3,4}.md`. S3b fold review round 1 (`a6ee6675e`) and 2 (`b9aed69a3`, no MUST_FIX or SHOULD_FIX): `step2631-S3b-design-*.md`. Second review 1: `.claudetmp/second-review/step2631-S3b-design-20261222T095639.md`.
 
 | ID | Where it landed |
 |---|---|
 | AC1 | D12 straggler; §7 step 0; §8 Q1; §9 R5; Human Review; checklists |
 | AC2 | D8 items 1, 3; D9 rules; B29 |
 | AC3 | Human Review consumer bullet; §8 Q3 |
-| AC4 | D3 item 5; D1 parsers; §4; §3.1 rows 11-12; §5.1 row 10; A34 |
+| AC4 | D3 item 5; D1 parsers; §4; §3.1 rows 11-12; A34 |
 | AC5 | D2 item 1 (superseded by AC18); A35 |
 | AC6 | D11 closing line; §8 Q5 |
-| AC7 | §9 R2; S3b checklist |
-| AC8 | §8 Q6; S3b checklist (superseded by AC9) |
-| AC9 | Human Review; §1; §2; §3.1 rows 13-14; S3a, S3b checklists; §8 Q6; §9 R7 |
+| AC7 | §9 R2 (#2720); S3b-1 checklist |
+| AC8 | §8 Q6; S3b-1 checklist (superseded by AC9) |
+| AC9 | Human Review; §1; §2; §3.1 rows 13-14; S3a, S3b-1 checklists; §8 Q6; §9 R7 |
 | AC10 | D7 `trusted_pin_from_contents`; D10 item 2; §7; §9 R4; B39, B42 |
-| AC11 | D8 items 1, 3; §5.1 rows 13-14; B43 |
+| AC11 | D8 items 1, 3; §5.1 S3b-1 rows 3, 8; B43 |
 | AC12 | D12 step timeouts, `if: always()`, items 2, 4, 5; §6.2; C3, C20-C23 |
 | AC13 | D12 straggler, `push.paths`, rejected required check; C17-C19 |
 | AC14 | D5 item 1; D3 item 5 open flags; A29, A36, A37 |
@@ -796,23 +975,23 @@ Architect: 1 `33df16364` (AC1-AC8), 2 `932c708c1`, 3 `f415d2235` (AC9-AC27), 4 `
 | AC24 | D11 item 1; B47 |
 | AC25 | D10 item 5; B48 |
 | AC26 | §9 R6; `base_is_protected`; C1, C2; D7 |
-| AC27 | §8, §11 collapsed; ≤ 85 KB |
+| AC27 | §8, §11 collapsed. The ≤ 85 KB target predates the S3b fold and no longer holds *(CR1-N3)* |
 | AC28 | D12 checkout bullet, item 5 (verbatim), `default_branch_contains`, `straggler_report`; §6.2; C24, C28; §9 R9 |
 | CR-N1..N9 | A30; = AC28; D7 `_gh_api_include`, B11-B12; D5; D8 item 1 (N5, N9); §3.1 contingency; §3.1 rows 6-7; D12 item 4(b) |
 | SEC-Sa..Sd | = AC28; D12 "The base", C17, C25, C26; D2 items 1, 7, A39, A40; D10 `get_branch`, B39, B49 |
 | SEC-NIT-N1 | §9 R8 |
 | REL-S5 | Narrowed by AC29 |
-| AC29 | §5.1 row 15; D10 item 2 "Bounded wait" (verbatim); B50 (b) |
+| AC29 | §5.1 S3b-2 row 3; D10 item 2 "Bounded wait" (verbatim); B50 (b) |
 | AC30 | D12 "Evidence first" (verbatim) |
-| CR-N10..N14, SEC-NIT-N3 | D2 markers, A38-A39; D2 item 7, R10; R9; D12 item 5 note; §2 (21) |
+| CR-N10..N14, SEC-NIT-N3 | D2 markers, A38-A39; D2 item 7, R10; R9; D12 item 5 note; §2 (18) |
 | SEC-Se | = AC30 |
 | SEC-Sf | D2 item 1 `_vi_r`; A41 |
 | SEC-NIT-N2 | D12 4(b) clamp; C22 |
 | REL-N6 | D10 item 2; D12 constants |
 | REL-N7 | B50 (d) |
-| CR-N15..N18 | row 15 and D10 (`get_ref`); Status; §2 label; A38 `realpath` |
+| CR-N15..N18 | §5.1 S3b-2 row 3 and D10 (`get_ref`); Status; §2 label; A38 `realpath` |
 | SEC-r4-N1 | D2 item 1 `builtin`; A41 |
-| SEC-r4-N2, REL-N8 | D10 item 2 bound note |
+| SEC-r4-N2, REL-N8 | D10 item 2 (bound now 90 s, REL1-S3) |
 | REL-N4 | D12 straggler, breaker; C19, C27 |
 | REL-N5 | D12 checkout; §6.2 |
 | OSR-B1 | D12 `permissions`, "A separate file" bullet; C15 |
@@ -820,4 +999,44 @@ Architect: 1 `33df16364` (AC1-AC8), 2 `932c708c1`, 3 `f415d2235` (AC9-AC27), 4 `
 | OSR-B3 | D3 items 1, 2, 5; §9 R10; A21, A22, A34, A42 |
 | R-A H1 | D12 `--straggler-report` CLI, `straggler_report`; §6.2; C29 |
 | R-A H2 | D8 items 8, 9, 10 (`prior_stamp_status`); B51 |
-| S3a obligations (#2631, ruling B) | Status; Human Review; §3.1 rows 10, 13; D5 item 3 (CR-S1/S2, SR-B-M1, OPS-O1, SEC-N2..N4, REL-R1); §9 R10 (ARCH-O3, SEC-N1, SR-B-H2), R11 (REL-R2, OPS-O2); §5.1 rows 6-7 (SR-B-L3) |
+| S3a obligations (#2631, ruling B) | Status; Human Review; §3.1 rows 10, 13; D5 item 3 (CR-S1/S2, SR-B-M1, OPS-O1, SEC-N2..N4, REL-R1); §9 R10 (ARCH-O3, SEC-N1, SR-B-H2), R11 (REL-R2, OPS-O2); §5.1 S3b-1 rows 6-7, S3b-2 rows 7, 10 (SR-B-L3) |
+| SR-C-H1, S3-SR-M2 | D8 items 1, 3, rule (c); D9; D11 item 3; §9 R2; B52 |
+| S3-SR-M1 | D6; B2, B53 (B5 unchanged) |
+| S3-SR-L1, SR-B-M2 | D8 item 10; B54 |
+| SR-B-L1, SR-B-L2 | D8 items 1, 7, B55; D9, B43 |
+| SR-B-H1 | D10 items 1, 6; §9 R12; B57 |
+| S3-OPS-M1 | D13 items 1-6; §7 Held PRs; §9 R4, R13; B58-B62 |
+| S3-OPS-S1 | D7 `stale_detail`, items 6, 8; D11 item 1; B63, B64 |
+| S3-OPS-S2 | §7 Reconstructing a rollover; D8 item 10; ADR S3b fold amendment |
+| S3-OPS-N1, N2, N3 | D7 `PinRead`, item 4, B66; D11 item 1, B64; D8 item 7, B56 |
+| AF18, AF19 | D13 item 5 comment text (rationale adjusted for per-action streaks); B60 |
+| AF20, CR1-M4, SEC1-S1 | D8 rule (c); B25 |
+| AF21 | §7 Held PRs, How, what follows a removal |
+| AF22 | D13 item 5 fixed held text; B60 |
+| AF23 | §2 counts; §5.1 S3b-1 rows 7, 10, checklist; D11 item 3; B67; R15 closed |
+| AF24 | D13 item 5 `post_comment`; §5.1 S3b-2 row 3; B60 (d), (h) |
+| CR1-M1, M2, M3 | §5.3 existing tests, `Harness`; §5.1 S3b-1 rows 7-8, B25, B46 |
+| CR1-M5, REL1-N1 | D11 item 3, step 6 exception |
+| CR1-M6, CR1-N1, OPS1-F5 | D11 item 1; B33 |
+| CR1-S1, SEC1-N2 | D13 `StallStreak`, item 3, R13; B59 |
+| CR1-S2, REL1-M1, OPS1-F2 | D13 item 5 (look before posting, not write-first); B60 (b)-(d) |
+| CR1-S3 | D13 item 2 (`SnapshotReadError.pull`); B61 |
+| CR1-S4 | §5.3 existing tests, S3b-2 |
+| CR1-S5, SEC1-M1, OPS1-F4 | §7 Held PRs |
+| CR1-S6, S7, S8 | ADR (architect); §10 already says D6-D11 |
+| CR1-N2 | D8 item 7 `base_unpinned` |
+| SEC1-N1 | §9 R2 |
+| REL1-M2, OPS1-F1 | D13 items 3-5 (per-action streaks); R13; B59, B60 (e) |
+| REL1-S1 | D8 item 7 `lock_stuck`; D11 item 3; B55 |
+| REL1-S2, OPS1-F3 | D11 item 3 (evaluated last, `STAMP-SKIP`); cron prompt, B67 |
+| REL1-S3 | D10 item 2 deadline, item 6; §9 R13; B50 |
+| REL1-N2 | §9 R14 |
+| SR1-A1 | D13 "Where"; B60 (i) |
+| SR1-A2 | D13 item 1; B58 |
+| SR1-A3 | D13 item 5; B60 (j) |
+| SR1-A4 | D11 item 1; §5.3 B33 update; B64 |
+| SR1-A5 | D8 rule (c); B25 |
+| SR1-A6 | D7 items 6, 8; B63 |
+| SR1-C1, SR1-C2 | §7 Held PRs, third test and command |
+| SR1-C3 | D10 item 6; §9 R12; B57 (f) |
+| Round-2 NITs | B25, B46, B55; D13 item 5 `max_pages`, B61; §9 R14 |
