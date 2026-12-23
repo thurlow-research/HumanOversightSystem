@@ -28,6 +28,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.oversight.run_validators_harness import (
+    OUT_REL,
+    argv_fingerprint,
+    commit_files,
+    hermetic_run,
+    init_repo,
+)
 from tests.tmp_hygiene import child_env
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -227,3 +234,125 @@ def test_diff_value_starting_with_dash_is_refused_before_git(tmp_path):
     assert res.returncode == 2, res.stdout + res.stderr
     assert "begins with '-'" in res.stderr
     assert (tmp_path / "victim").read_text() == "keep\n"
+
+
+# ── argument parsing when names look like selectors (#2728) ───────────────────
+
+
+def _stale_summary(cwd: Path) -> Path:
+    summary = cwd / OUT_REL / "summary.json"
+    summary.parent.mkdir(parents=True)
+    summary.write_text('{"tier": "LOW"}')
+    return summary
+
+
+def test_step_value_cannot_run_a_command(tmp_path):
+    # get_step_range only reaches its arithmetic when a step-head record exists.
+    if not list((_REPO / "audit" / "log").glob("*/*/*-step-head-*.json")):
+        pytest.skip("no step-head audit record")
+    init_repo(tmp_path)
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+
+    res = hermetic_run(tmp_path, "mod.py", "--step", "0||BASH_VERSINFO[$(touch PWNED)]")
+
+    assert not (tmp_path / "PWNED").exists()
+    assert res.returncode == 2, res.stdout + res.stderr
+
+
+@pytest.mark.parametrize(
+    "args,reason",
+    [
+        (["--step"], "non-negative integer"),
+        (["--step", ""], "non-negative integer"),
+        (["--step", "3b"], "non-negative integer"),
+        (["--diff"], "requires a <ref>"),
+        (["--diff", "--output=victim"], "begins with '-'"),
+        (["--diff", "HEAD", "--diff", "HEAD"], "more than once"),
+        (["--diff", "HEAD", "ok.py"], "explicit paths"),
+        (["ok.py", "--diff", "HEAD"], "explicit paths"),
+        (["--diff", "HEAD", "--", "ok.py"], "explicit paths"),
+    ],
+)
+def test_refusal_exits_2_and_replaces_a_stale_summary(tmp_path, args, reason):
+    _init_repo(tmp_path)
+    (tmp_path / "ok.py").write_text("x = 1\n")
+    summary = _stale_summary(tmp_path)
+    env = {**os.environ, "RUN_VALIDATORS_FILELIST_ONLY": "1"}
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), *args],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert reason in res.stderr
+    assert json.loads(summary.read_text())["tier"] == "CRITICAL"
+
+
+def test_numeric_step_is_accepted(tmp_path):
+    (tmp_path / "ok.py").write_text("x = 1\n")
+    assert _run_filelist_names(tmp_path, "--step", "3", "ok.py")["ALL_FILES"] == ["ok.py"]
+
+
+def test_after_double_dash_every_argument_is_a_path(tmp_path):
+    names = ["--diff", "--step", "--help.py"]
+    for name in names:
+        (tmp_path / name).write_text("x = 1\n")
+
+    split = _run_filelist_names(tmp_path, "--", *names)
+
+    assert split["ALL_FILES"] == ["./--diff", "./--step", "./--help.py"]
+    assert split["PY_FILES"] == ["./--help.py"]
+
+
+_QUOTED_BY_GIT = ["é.py", 'q"uote.py']
+
+
+def test_diff_keeps_names_git_would_quote(tmp_path):
+    _init_repo(tmp_path)
+    commit_files(tmp_path, {name: "x = 1\n" for name in _QUOTED_BY_GIT})
+
+    split = _run_filelist(tmp_path, "HEAD~1")
+
+    assert sorted(split["PY_FILES"]) == sorted(_QUOTED_BY_GIT)
+
+
+def test_diff_size_list_keeps_names_git_would_quote(tmp_path):
+    init_repo(tmp_path)
+    commit_files(tmp_path, {name: "x = 1\n" for name in _QUOTED_BY_GIT})
+
+    res = hermetic_run(tmp_path, *_QUOTED_BY_GIT)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    (argv,) = [call for call in argv_fingerprint(tmp_path) if call[0] == "diff_size.py"]
+    assert sorted(argv[argv.index("--changed-file-list") + 1 :]) == sorted(_QUOTED_BY_GIT)
+
+
+@pytest.mark.parametrize("value", ["-p", "--stat"])
+def test_diff_value_that_is_any_git_option_is_refused(tmp_path, value):
+    _init_repo(tmp_path)
+    env = {**os.environ, "RUN_VALIDATORS_FILELIST_ONLY": "1"}
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--diff", value],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "begins with '-'" in res.stderr
+
+
+def test_diff_ref_with_an_inner_dash_is_accepted(tmp_path):
+    _init_repo(tmp_path)
+    subprocess.run(["git", "branch", "my-base"], cwd=str(tmp_path), check=True)
+    (tmp_path / "seed.txt").write_text("changed\n")
+
+    split = _run_filelist_names(tmp_path, "--diff", "my-base")
+
+    assert split["ALL_FILES"] == ["seed.txt"]

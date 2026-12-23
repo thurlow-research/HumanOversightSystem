@@ -22,6 +22,7 @@ import pytest
 from schema import WEIGHTS
 from static_analysis_js import _run_semgrep
 from static_analysis_js import analyse_files as saj_analyse
+from static_analysis_js import main as saj_main
 
 from tests.tmp_hygiene import named_temp
 
@@ -281,3 +282,26 @@ class TestOptionShapedNames:
         assert (tmp_path / "v.js").read_text() == "const keep = 1;\n"
         assert result["error"] is None
         assert [e["file"] for e in result["evidence"]] == ["--output=v.js"]
+
+
+# ── CLI exit status (#2728) ───────────────────────────────────────────────────
+
+
+def _cli(tmp_path, monkeypatch, failure) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ok.js").write_text("const a = 1;\n")
+    monkeypatch.setattr("sys.argv", ["static_analysis_js.py", "ok.js"])
+    with patch("static_analysis_js.subprocess.run", side_effect=failure):
+        saj_main()
+
+
+def test_cli_exits_1_on_timeout_and_still_prints_json(tmp_path, monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        _cli(tmp_path, monkeypatch, subprocess.TimeoutExpired("semgrep", 90))
+    assert exit_info.value.code == 1
+    assert "timed out" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_cli_exits_0_when_semgrep_is_missing(tmp_path, monkeypatch, capsys):
+    _cli(tmp_path, monkeypatch, FileNotFoundError("semgrep"))
+    assert "not installed" in json.loads(capsys.readouterr().out)["error"]

@@ -10,6 +10,7 @@
 #   ./scripts/oversight/run_validators.sh file.py [file2.py ...]
 #   ./scripts/oversight/run_validators.sh --step 3    (reads step 3 changed files from git)
 #   ./scripts/oversight/run_validators.sh --diff HEAD~1
+#   ./scripts/oversight/run_validators.sh -- <path>...   (nothing after -- is a selector)
 #
 # Output:
 #   .claudetmp/oversight/validators/<dimension>.json   per-validator results
@@ -63,20 +64,42 @@ NETWORK_TIMEOUT="${NETWORK_TIMEOUT:-30}"           # shorter for network-depende
 
 FILES=()
 STEP=""
+DIFF_SEEN=""
 
-# Parse args
+# Refuse the arguments. Writes the fail-closed summary first, so one left by an
+# earlier run cannot be read as this run's result.
+_refuse_args() {
+    echo "run_validators: $1" >&2
+    mkdir -p "$OUT_DIR"
+    PYTHONSAFEPATH=1 "$PYTHON" -c "
+import json; from pathlib import Path
+summary = {'composite_score': 1.0, 'tier': 'CRITICAL', 'validator_count': 0,
+           'successful_validators': 0,
+           'error': 'run_validators.sh refused its arguments (see stderr) — defaulting to CRITICAL (fail-closed)'}
+Path('$OUT_DIR/summary.json').write_text(json.dumps(summary, indent=2))
+print('CRITICAL summary written to $OUT_DIR/summary.json')
+" 2>/dev/null || true
+    exit 2
+}
+
+# Parse args. Callers pass changed files by name, so any argument may be a file
+# name that looks like a selector (#2728).
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --step)
+            # get_step_range evaluates the value in $(( )), which runs commands
+            # embedded in it. Same rule as lib/changeset.sh.
+            [[ "${2:-}" =~ ^[0-9]+$ ]] || _refuse_args "--step requires a non-negative integer"
             STEP="$2"; shift 2
             ;;
         --diff)
+            [[ -n "${2:-}" ]] || _refuse_args "--diff requires a <ref> argument"
             # git would read such a value as an option; --output=<path> overwrites
-            # that path. Changed files passed by name can produce it (#2728).
-            if [[ "${2:-}" == -* ]]; then
-                echo "run_validators: --diff value '$2' begins with '-' — refusing to pass it to git" >&2
-                exit 2
-            fi
+            # that path.
+            [[ "$2" != -* ]] || _refuse_args "--diff value '$2' begins with '-' — refusing to pass it to git"
+            [[ -z "$DIFF_SEEN" ]] || _refuse_args "--diff given more than once"
+            [[ ${#FILES[@]} -eq 0 ]] || _refuse_args "--diff cannot be combined with explicit paths"
+            DIFF_SEEN=1
             DIFF_REF="$2"; shift 2
             # Collect the FULL changed-file list — NOT just *.py (#981). ALL_FILES
             # drives ip_check (license/provenance gate) and issue_query, whose
@@ -86,11 +109,22 @@ while [[ $# -gt 0 ]]; do
             # into PY_FILES for the Python-only validators.
             # bash 3.2 (macOS default) has no `mapfile` — use a portable read loop.
             FILES=()
-            while IFS= read -r _f; do
+            # -z: otherwise git C-quotes a non-ASCII or quoted name, which then
+            # matches no file and is never scored.
+            while IFS= read -r -d '' _f; do
                 [[ -n "$_f" ]] && FILES+=("$_f")
-            done < <(git diff --name-only "$DIFF_REF" 2>/dev/null || true)
+            done < <(git diff -z --name-only "$DIFF_REF" 2>/dev/null || true)
+            ;;
+        --)
+            shift
+            if [[ $# -gt 0 ]]; then
+                [[ -z "$DIFF_SEEN" ]] || _refuse_args "--diff cannot be combined with explicit paths"
+                FILES+=("$@")
+            fi
+            break
             ;;
         *)
+            [[ -z "$DIFF_SEEN" ]] || _refuse_args "--diff cannot be combined with explicit paths"
             FILES+=("$1"); shift
             ;;
     esac
@@ -380,9 +414,9 @@ if [[ -n "$DS_BASE_REF" ]]; then
     DS_CHANGED_LINES="$(git diff --numstat "$DS_BASE_REF" 2>/dev/null \
         | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { s += $1 + $2 } END { print s + 0 }' \
         || echo 0)"
-    while IFS= read -r _df; do
+    while IFS= read -r -d '' _df; do
         [[ -n "$_df" ]] && DS_FILE_LIST+=("$_df")
-    done < <(git diff --name-only "$DS_BASE_REF" 2>/dev/null || true)
+    done < <(git diff -z --name-only "$DS_BASE_REF" 2>/dev/null || true)
     DS_CHANGED_FILES=${#DS_FILE_LIST[@]}
 fi
 # Guard against non-numeric awk output.

@@ -49,6 +49,8 @@ _RULESET = _hos_pl.Path(__file__).resolve().parent / "semgrep_rules" / "js_ts_se
 # the numeric score — mirrors the Python sibling's HIGH:MEDIUM 3:1 ratio (#997).
 _ERROR_FINDING_WEIGHT = 3
 
+_TIMEOUT_ERROR = "semgrep scan timed out after 90s — cannot assess security risk"
+
 
 def _run_semgrep(files: list[str]) -> tuple[list[dict], str | None]:
     """
@@ -76,7 +78,7 @@ def _run_semgrep(files: list[str]) -> tuple[list[dict], str | None]:
     except FileNotFoundError:
         return [], "semgrep not installed — run: pip install semgrep"
     except subprocess.TimeoutExpired:
-        return [], "semgrep scan timed out after 90s — cannot assess security risk"
+        return [], _TIMEOUT_ERROR
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -184,7 +186,12 @@ def main() -> None:
             )
         )
         return
-    print(json.dumps(analyse_files(files), indent=2))
+    result = analyse_files(files)
+    print(json.dumps(result, indent=2))
+    # A timeout must reach the callers as a failure (retry, SKIPPED line, audit
+    # record; CI would otherwise print score=0.00). Other errors exit 0.
+    if result["error"] == _TIMEOUT_ERROR:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
