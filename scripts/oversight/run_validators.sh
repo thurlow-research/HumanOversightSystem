@@ -71,6 +71,8 @@ DIFF_SEEN=""
 _refuse_args() {
     echo "run_validators: $1" >&2
     mkdir -p "$OUT_DIR"
+    # Removed first: if the write below fails, no stale result is left behind.
+    rm -f "$OUT_DIR/summary.json" || true
     PYTHONSAFEPATH=1 "$PYTHON" -c '
 import json, sys; from pathlib import Path
 summary = {"composite_score": 1.0, "tier": "CRITICAL", "validator_count": 0,
@@ -89,7 +91,10 @@ while [[ $# -gt 0 ]]; do
         --step)
             # get_step_range evaluates the value in $(( )), which runs commands
             # embedded in it. Same rule as lib/changeset.sh.
-            [[ "${2:-}" =~ ^[0-9]+$ ]] || _refuse_args "--step requires a non-negative integer"
+            # No leading zero: bash arithmetic reads 08 as a bad octal number.
+            [[ "${2:-}" =~ ^(0|[1-9][0-9]*)$ ]] || _refuse_args "--step requires a non-negative integer"
+            # A file named "--step" must not replace the step the caller passed.
+            [[ -z "$STEP" ]] || _refuse_args "--step given more than once"
             STEP="$2"; shift 2
             ;;
         --diff)
@@ -400,7 +405,12 @@ if git rev-parse --verify origin/main >/dev/null 2>&1; then
     DS_BASE_REF="$(git merge-base HEAD origin/main 2>/dev/null || true)"
 fi
 if [[ -z "$DS_BASE_REF" ]]; then
-    DS_BASE_REF="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+    # A tag name is repository data and may look like a git option
+    # ("--output=<path>"), so only the commit ID it resolves to is passed on.
+    _ds_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+    if [[ -n "$_ds_tag" ]]; then
+        DS_BASE_REF="$(git rev-parse --verify --quiet "refs/tags/${_ds_tag}^{commit}" || true)"
+    fi
 fi
 if [[ -z "$DS_BASE_REF" ]]; then
     DS_BASE_REF="$(git rev-parse --verify HEAD~1 2>/dev/null || true)"

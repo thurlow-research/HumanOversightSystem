@@ -312,6 +312,8 @@ def test_double_dash_with_no_paths_is_accepted_after_diff(tmp_path):
         (["--step"], "non-negative integer"),
         (["--step", ""], "non-negative integer"),
         (["--step", "3b"], "non-negative integer"),
+        (["--step", "08"], "non-negative integer"),
+        (["--step", "3", "--step", "7"], "more than once"),
         (["--diff"], "requires a <ref>"),
         (["--diff", "--output=victim"], "begins with '-'"),
         (["--diff", "HEAD", "--diff", "HEAD"], "more than once"),
@@ -434,12 +436,42 @@ def test_diff_ref_that_is_also_a_file_name_still_lists_changes(tmp_path):
 
 
 def test_diff_size_base_ref_that_is_also_a_file_name(tmp_path):
-    # With no origin/main the base ref is the latest tag, by name.
+    # With no origin/main the base ref is the latest tag's commit ID.
     init_repo(tmp_path)
     _git(tmp_path, "tag", "base")
-    commit_files(tmp_path, {"base": "x\n", "mod.py": "x = 1\n"})
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    commit_files(tmp_path, {sha: "x\n", "mod.py": "x = 1\n"})
 
     argv = _diff_size_argv(tmp_path)
 
     assert argv[argv.index("--changed-lines") + 1] == "2"
-    assert argv[argv.index("--changed-file-list") + 1 :] == ["base", "mod.py"]
+    assert sorted(argv[argv.index("--changed-file-list") + 1 :]) == sorted([sha, "mod.py"])
+
+
+def test_option_shaped_tag_name_never_reaches_git_diff(tmp_path):
+    init_repo(tmp_path)
+    _git(tmp_path, "update-ref", "refs/tags/--output=victim", "HEAD")
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    (tmp_path / "victim").write_text("keep\n")
+
+    argv = _diff_size_argv(tmp_path)
+
+    assert (tmp_path / "victim").read_text() == "keep\n"
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["mod.py"]
+
+
+def test_refusal_removes_a_stale_summary_it_cannot_replace(tmp_path):
+    summary = _stale_summary(tmp_path)
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--step", "x"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ, "PYTHON": "false"}),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert not summary.exists()
