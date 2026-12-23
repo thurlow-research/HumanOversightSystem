@@ -66,7 +66,9 @@ def _run_semgrep(files: list[str]) -> tuple[list[dict], str | None]:
         return [], f"vendored semgrep ruleset missing: {_RULESET}"
     try:
         result = subprocess.run(
-            ["semgrep", "--config", str(_RULESET), "--json", "--quiet"] + tool_path_args(files),
+            ["semgrep", "--config", str(_RULESET), "--json", "--quiet"]
+            # Both make network calls that can outlast the timeout below (#2728).
+            + ["--metrics=off", "--disable-version-check"] + tool_path_args(files),
             capture_output=True,
             text=True,
             timeout=90,  # below run_validators' 120 s wrapper
@@ -110,6 +112,11 @@ def analyse_files(file_paths: list[str]) -> dict:
             score=0.0,
             raw_value={"error": error},
             weight=WEIGHTS["static_analysis"],
+            # A failed scan must be visible to reviewers, not only excluded (#1087).
+            checklist_items=[
+                f"⚠ semgrep did not complete ({error}) — this is not a clean JS/TS "
+                "scan result; verify manually"
+            ],
             error=error,
         )
 

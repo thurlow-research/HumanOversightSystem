@@ -71,6 +71,12 @@ while [[ $# -gt 0 ]]; do
             STEP="$2"; shift 2
             ;;
         --diff)
+            # git would read such a value as an option; --output=<path> overwrites
+            # that path. Changed files passed by name can produce it (#2728).
+            if [[ "${2:-}" == -* ]]; then
+                echo "run_validators: --diff value '$2' begins with '-' — refusing to pass it to git" >&2
+                exit 2
+            fi
             DIFF_REF="$2"; shift 2
             # Collect the FULL changed-file list — NOT just *.py (#981). ALL_FILES
             # drives ip_check (license/provenance gate) and issue_query, whose

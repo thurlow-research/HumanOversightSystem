@@ -91,3 +91,4 @@ gate and validator files.
 
 - The worker moved the `tool_path_args` and scancode tests into `tests/oversight/test_validators_mocked.py`, to stay within the 15-file limit.
 - The coder also fixed lint, format and type errors that were already in the changed files, because the gates scan whole files. Those edits change no behaviour.
+- Review round 2 sent the coder three more edits: semgrep runs with `--metrics=off` and `--disable-version-check` (reliability: those network calls take a scan to 105 s on a stalled network), a failed JS scan adds a checklist item (reliability), and `run_validators.sh` refuses a `--diff` value that starts with `-` (security: `git diff --output=<path>` overwrites a file).

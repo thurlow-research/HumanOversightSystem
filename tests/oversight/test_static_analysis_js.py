@@ -234,8 +234,26 @@ class TestOptionShapedNames:
         with patch("static_analysis_js.subprocess.run", return_value=mock) as run:
             _run_semgrep(["--output=v.js", "@a.ts", "ok.js"])
         argv = run.call_args.args[0]
+        assert argv[argv.index("--quiet") + 1 : argv.index("--")] == [
+            "--metrics=off",
+            "--disable-version-check",
+        ]
         assert argv[argv.index("--") :] == ["--", "./--output=v.js", "./@a.ts", "ok.js"]
         assert run.call_args.kwargs["timeout"] == 90
+
+    @pytest.mark.parametrize(
+        "failure,reason",
+        [
+            (subprocess.TimeoutExpired("semgrep", 90), "timed out after 90s"),
+            (FileNotFoundError("semgrep"), "semgrep not installed"),
+        ],
+    )
+    def test_failed_scan_is_on_the_checklist(self, failure, reason):
+        with patch("static_analysis_js.subprocess.run", side_effect=failure):
+            result = saj_analyse(["test.ts"])
+        (item,) = result["checklist_items"]
+        assert "semgrep did not complete" in item and reason in item
+        assert result["error"] and result["score"] == pytest.approx(0.0)
 
     def test_timeout_excludes_dimension(self):
         timeout = subprocess.TimeoutExpired("semgrep", 90)

@@ -85,7 +85,14 @@ def _run_semgrep(files: list[str]) -> tuple[list[dict], str, str | None]:
     callers must surface, not silently score as clean) (#1369).
     """
     try:
-        subprocess.run(["semgrep", "--version"], capture_output=True, check=True, timeout=15)
+        # Semgrep's version check and metrics calls stall for minutes on a bad
+        # network, past our timeouts; both are switched off (#2728).
+        subprocess.run(
+            ["semgrep", "--version", "--disable-version-check"],
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
     except (FileNotFoundError, subprocess.CalledProcessError):
         return [], "not_installed", None
     except subprocess.TimeoutExpired:
@@ -99,7 +106,9 @@ def _run_semgrep(files: list[str]) -> tuple[list[dict], str, str | None]:
         )
     try:
         result = subprocess.run(
-            ["semgrep", "--config", "p/django", "--json", "--quiet"] + tool_path_args(files),
+            ["semgrep", "--config", "p/django", "--json", "--quiet"]
+            + ["--metrics=off", "--disable-version-check"]
+            + tool_path_args(files),
             capture_output=True,
             text=True,
             timeout=60,

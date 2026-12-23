@@ -587,7 +587,17 @@ class TestOptionShapedNamesMocked:
             _run_semgrep(_NAMES)
         probe, scan = run.call_args_list
         assert probe.kwargs["timeout"] == 15
-        assert scan.args[0] == ["semgrep", "--config", "p/django", "--json", "--quiet", *_TAIL]
+        assert probe.args[0] == ["semgrep", "--version", "--disable-version-check"]
+        assert scan.args[0] == [
+            "semgrep",
+            "--config",
+            "p/django",
+            "--json",
+            "--quiet",
+            "--metrics=off",
+            "--disable-version-check",
+            *_TAIL,
+        ]
 
     def test_semgrep_version_probe_timeout_is_an_error_not_missing(self):
         import subprocess as sp

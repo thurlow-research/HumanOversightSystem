@@ -206,3 +206,24 @@ def test_rn_calculator_scores_the_prefixed_name(tmp_path):
     result = json.loads(res.stdout)
     assert result["error"] is None, result
     assert "./--zz.py" in res.stdout
+
+
+def test_diff_value_starting_with_dash_is_refused_before_git(tmp_path):
+    """Changed files named "--diff" and "--output=victim", passed by name."""
+    _init_repo(tmp_path)
+    (tmp_path / "victim").write_text("keep\n")
+    (tmp_path / "ok.py").write_text("x = 1\n")
+    (tmp_path / "seed.txt").write_text("changed\n")  # gives git diff output to write
+    env = {**os.environ, "RUN_VALIDATORS_FILELIST_ONLY": "1"}
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--diff", "--output=victim", "ok.py"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "begins with '-'" in res.stderr
+    assert (tmp_path / "victim").read_text() == "keep\n"
