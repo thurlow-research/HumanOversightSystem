@@ -12,8 +12,11 @@ plus a designated human APPROVED on that head passes. A human approval alone
 
 import importlib.util
 import json
+import random
 import sys
 from pathlib import Path
+
+import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
     "require_overseer_approval",
@@ -546,3 +549,174 @@ def test_gh_timeout_exits_2_with_timeout_passed(monkeypatch, capsys):
     assert exc.value.code == 2
     assert seen["timeout"] == roa.GH_SUBPROCESS_TIMEOUT_SECONDS == 30
     assert "timed out" in capsys.readouterr().err
+
+
+# ── #2631 S3b-1: the pin stamp (TD-2631-S3 D6, B1-B10, B53) ─────────────────
+_H = "a" * 40
+_H2 = "d" * 40
+_P = ("gpt-6.2-sol", "high")
+_P2 = ("gpt-7", "high")
+
+
+def _stamp(codex=_P, head=_H):
+    return roa.render_pin_stamp(head, codex)
+
+
+class _GetPin:
+    def __init__(self, value):
+        self.value = value
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return self.value
+
+
+def test_b1_rendered_stamps_fullmatch_the_grammar_and_are_pinned():
+    """B1."""
+    model = _stamp()
+    none = _stamp(None)
+    assert model == f"<!-- hos:overseer-pin v=1 head={_H} codex=gpt-6.2-sol/high -->"
+    assert none == f"<!-- hos:overseer-pin v=1 head={_H} codex=none -->"
+    assert roa.PIN_STAMP_RE.fullmatch(model) and roa.PIN_STAMP_RE.fullmatch(none)
+    assert model.startswith(roa.PIN_STAMP_PREFIX) and roa.PIN_STAMP_NEEDLE in model
+
+
+@pytest.mark.parametrize(
+    "head,codex",
+    [
+        ("a" * 39, _P),
+        ("A" * 40, _P),
+        (_H, ("a b", "high")),
+        (_H, ("a/b", "high")),
+        (_H, ("m", "High")),
+        (_H, ("m" * 129, "high")),
+        (_H, ("none", "high")),
+        (_H, ("m",)),
+        (_H, ["m", "e"]),
+        (_H, ("m", 1)),
+    ],
+    ids=[
+        "head39",
+        "head-upper",
+        "model-space",
+        "model-slash",
+        "effort-upper",
+        "model-129",
+        "model-none",
+        "one-item",
+        "list",
+        "int-effort",
+    ],
+)
+def test_b2_render_refuses_what_it_cannot_write(head, codex):
+    """B2."""
+    with pytest.raises(ValueError):
+        roa.render_pin_stamp(head, codex)
+
+
+@pytest.mark.parametrize("body", ["just a body\n", "", None, 123])
+def test_b3_no_stamp_is_unstamped(body):
+    """B3."""
+    assert roa.parse_pin_stamp(body) == "unstamped"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [_stamp(), "<!-- HOS:Overseer-Pin junk -->", "prose naming hos:overseer-pin mid-line"],
+    ids=["identical", "upper-junk", "prose"],
+)
+def test_b4_a_second_candidate_line_is_duplicate(extra):
+    """B4."""
+    assert roa.parse_pin_stamp(f"text\n{_stamp()}\n{extra}\n") == "duplicate"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _stamp() + " ",
+        " " + _stamp(),
+        _stamp().replace("v=1", "v=2"),
+        _stamp(None).replace("codex=none", "codex=none/x"),
+        _stamp().replace("codex=gpt-6.2-sol/high", "codex=m/"),
+        _stamp().replace("hos:overseer-pin", "\uff48os:overseer-pin"),
+    ],
+    ids=["trailing", "leading", "v2", "none-x", "no-effort", "fullwidth"],
+)
+def test_b5_a_single_bad_candidate_is_malformed(line):
+    """B5."""
+    assert roa.parse_pin_stamp(f"text\n{line}\n") == "malformed"
+
+
+def test_b6_crlf_parses_and_a_lone_cr_is_malformed():
+    """B6."""
+    assert roa.parse_pin_stamp(f"text\r\n{_stamp()}\r\nmore\r\n") == roa.PinStamp(_H, _P)
+    assert roa.parse_pin_stamp(f"text\n{_stamp()}\r") == "malformed"
+
+
+def test_b7_another_head_is_head_mismatch_without_reading_the_pin():
+    """B7."""
+    get_pin = _GetPin(_P)
+    assert roa.check_pin_stamp(_stamp(head=_H2), _H, get_pin) == "head_mismatch"
+    assert get_pin.calls == 0
+
+
+def test_b8_codex_none_is_ok_without_reading_the_pin():
+    """B8."""
+    get_pin = _GetPin(None)
+    assert roa.check_pin_stamp(_stamp(None), _H, get_pin) == "ok"
+    assert get_pin.calls == 0
+
+
+@pytest.mark.parametrize("value,status", [(_P, "ok"), (_P2, "stale"), (None, "pin_unavailable")])
+def test_b9_a_model_stamp_reads_the_pin_exactly_once(value, status):
+    """B9."""
+    get_pin = _GetPin(value)
+    assert roa.check_pin_stamp(_stamp(), _H, get_pin) == status
+    assert get_pin.calls == 1
+
+
+def test_b9_a_parse_failure_is_returned_and_is_a_stamp_status():
+    """B9: every status is one of STAMP_STATUSES."""
+    assert roa.check_pin_stamp("no stamp", _H, _GetPin(_P)) == "unstamped"
+    assert set(roa.STAMP_STATUSES) == {
+        "ok",
+        "unstamped",
+        "duplicate",
+        "malformed",
+        "head_mismatch",
+        "stale",
+        "pin_unavailable",
+    }
+
+
+def test_b10_the_conf_parser_matches_the_shipped_conf_and_corpus_and_never_raises():
+    """B10: every A3-A14 invalid case (the A33 corpus) is None; 200 random strings never raise."""
+    from tests.oversight.test_codex_pin_conf_bash import CORPUS
+
+    shipped = (roa.REPO_ROOT / roa.CODEX_PIN_CONF_REL).read_text(encoding="ascii")
+    assert roa.parse_codex_pin_conf(shipped) == _P
+    invalid = [raw for _, raw, expected in CORPUS if expected is None and raw.isascii()]
+    assert invalid
+    for raw in invalid:
+        assert roa.parse_codex_pin_conf(raw.decode("ascii")) is None, raw
+    rng = random.Random(2631)
+    for _ in range(200):
+        text = "".join(chr(rng.randrange(128)) for _ in range(rng.randrange(80)))
+        result = roa.parse_codex_pin_conf(text)
+        assert result is None or len(result) == 2
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("none/x", "malformed"),
+        ("none/high", "malformed"),
+        ("none", roa.PinStamp(_H, None)),
+        ("nonesuch/high", roa.PinStamp(_H, ("nonesuch", "high"))),
+    ],
+)
+def test_b53_none_is_never_a_model_name(value, expected):
+    """B53."""
+    body = f"<!-- hos:overseer-pin v=1 head={_H} codex={value} -->"
+    assert roa.parse_pin_stamp(body) == expected

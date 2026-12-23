@@ -272,6 +272,15 @@ verdict is the one exception and omits the flag. An AUTO_MERGE merge sends
 overseer does not merge or retry and re-evaluates next cycle. The human-approval merge
 in step 1a already binds the head itself.
 
+The overseer's authorizing verdicts also carry a Codex pin stamp (#2631 S3b-1): one line
+that `pr_review.sh submit-verdict` adds, naming the head and the Codex model and effort
+behind the overseer's second review, or `codex=none` when no Codex review was required.
+If the stamp cannot be built, the call posts nothing and fails with
+`pin_stamp_unavailable: <reason>`. `pr_review.sh stamp-status --app overseer --pr <N>` is
+read-only and reports whether the latest verdict's stamp matches the current pin; the
+overseer runs it before it reuses a posted approval on an unchanged head. No merge gate
+reads the stamp yet: that is S3b-2.
+
 ---
 
 ## Agents

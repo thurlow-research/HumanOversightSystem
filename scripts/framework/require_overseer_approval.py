@@ -41,7 +41,9 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 ENV_FILE = Path(__file__).with_name("machine-accounts.env")
 
@@ -196,6 +198,86 @@ def parse_codex_pin_conf(text: str) -> tuple[str, str] | None:
     if len(models) != 1 or len(efforts) != 1:
         return None
     return models[0], efforts[0]
+
+
+# --- The pin stamp on an authorizing overseer verdict (#2631 S3, TD-2631-S3 D6) -----------------
+PIN_STAMP_PREFIX = "<!-- hos:overseer-pin"
+PIN_STAMP_NEEDLE = "hos:overseer-pin"
+PIN_STAMP_RE = re.compile(
+    r"<!-- hos:overseer-pin v=1 head=(?P<head>[0-9a-f]{40}) "
+    r"codex=(?:(?P<none>none)|(?P<model>(?!none/)[A-Za-z0-9][A-Za-z0-9._:-]{0,127})"
+    r"/(?P<effort>[a-z]{1,32})) -->"
+)
+STAMP_STATUSES = (
+    "ok",
+    "unstamped",
+    "duplicate",
+    "malformed",
+    "head_mismatch",
+    "stale",
+    "pin_unavailable",
+)
+
+
+class PinStamp(NamedTuple):
+    head: str
+    codex: tuple[str, str] | None  # None == codex=none
+
+
+def render_pin_stamp(head: str, codex: tuple[str, str] | None) -> str:
+    """The one writer of the stamp line. Raises ValueError for anything it cannot write."""
+    if not isinstance(head, str) or not SHA_RE.fullmatch(head):
+        raise ValueError("invalid head sha")
+    if codex is None:
+        value = "none"
+    else:
+        if not (
+            isinstance(codex, tuple)
+            and len(codex) == 2
+            and all(isinstance(part, str) for part in codex)
+            and _CONF_MODEL_RE.fullmatch(f"model={codex[0]}")
+            and _CONF_EFFORT_RE.fullmatch(f"effort={codex[1]}")
+            and codex[0] != "none"
+        ):
+            raise ValueError("invalid codex pin")
+        value = f"{codex[0]}/{codex[1]}"
+    return f"{PIN_STAMP_PREFIX} v=1 head={head} codex={value} -->"
+
+
+def parse_pin_stamp(body: object) -> PinStamp | str:
+    """The body's one stamp, else the STAMP_STATUSES failure. Every line naming the stamp is a
+    candidate, so a valid line beside a malformed one is `duplicate`."""
+    if not isinstance(body, str):
+        return "unstamped"
+    candidates = [
+        line
+        for line in body.replace("\r\n", "\n").split("\n")
+        if PIN_STAMP_NEEDLE in unicodedata.normalize("NFKC", line).casefold()
+    ]
+    if not candidates:
+        return "unstamped"
+    if len(candidates) > 1:
+        return "duplicate"
+    match = PIN_STAMP_RE.fullmatch(candidates[0])
+    if match is None:
+        return "malformed"
+    codex = None if match.group("none") else (match.group("model"), match.group("effort"))
+    return PinStamp(match.group("head"), codex)
+
+
+def check_pin_stamp(body: object, head: str, get_pin: Callable[[], tuple[str, str] | None]) -> str:
+    """One of STAMP_STATUSES. `get_pin` is called at most once, and only for a model stamp."""
+    stamp = parse_pin_stamp(body)
+    if isinstance(stamp, str):
+        return stamp
+    if stamp.head != head:
+        return "head_mismatch"
+    if stamp.codex is None:
+        return "ok"
+    pin = get_pin()
+    if pin is None:
+        return "pin_unavailable"
+    return "ok" if tuple(pin) == stamp.codex else "stale"
 
 
 def render_interim_marker(disposition: str, action: str, head: str) -> str:

@@ -2085,6 +2085,44 @@ def _clean_diag_value(value: Any) -> Any:
     return value
 
 
+def _gate_tier(
+    argv: str,
+    raised: Optional[str],
+    raise_invalid: bool,
+    floor_pairs: Sequence[tuple[str, Optional[str]]],
+) -> str:
+    """The highest of the caller's tier, the raise (an invalid one counts as HIGH) and the
+    record floors. G1c and stamp_tier share this one computation (TD-2631-S3 D8 item 1)."""
+    raise_floor = "HIGH" if raise_invalid else raised
+    stored = [t for t in (raise_floor, *(t for _, t in floor_pairs)) if t is not None]
+    return max([argv, *stored], key=TIERS.index)
+
+
+def stamp_tier(
+    repo_root: Path,
+    *,
+    repo: str,
+    pr: int,
+    head_sha: str,
+    base_tip: Optional[str],
+    argv_tier: str,
+    lock_timeout: float = 10.0,
+) -> str:
+    """The tier an interim APPROVE stamp must cover: G1c's verdict-test tier. Reads only.
+    Raises ValueError for an unpinnable base, and KeyedLockTimeout, KeyedLockUnavailable or
+    OSError when the state cannot be read."""
+    base = pinned_base(repo_root, base_tip, head_sha)
+    if base is None:
+        raise ValueError("base cannot be pinned")
+    argv = "LOW" if argv_tier == "SAFE" else argv_tier
+    with head_lock(repo_root, repo, pr, head_sha, lock_timeout):
+        raised, raise_invalid = read_raise(repo_root, slug=repo, pr=pr, head=head_sha)
+        floor_pairs = _record_floor_tiers(
+            repo_root, repo=repo, pr=pr, head_sha=head_sha, base_sha=base
+        )
+    return _gate_tier(argv, raised, raise_invalid, floor_pairs)
+
+
 def approval_gate(
     repo_root: Path,
     *,
@@ -2141,10 +2179,7 @@ def approval_gate(
     except (KeyedLockTimeout, KeyedLockUnavailable, OSError):
         return refuse("second_review_record_unverifiable")
 
-    raise_floor = "HIGH" if raise_invalid else raised
-    record_tiers = [t for _, t in floor_pairs if t is not None]
-    stored = [t for t in (raise_floor, *record_tiers) if t is not None]
-    tier = max([argv, *stored], key=TIERS.index)
+    tier = _gate_tier(argv, raised, raise_invalid, floor_pairs)
     needed = required_vendorset(tier)
     diag.update(
         base_sha=base,
@@ -2169,7 +2204,7 @@ def approval_gate(
     reason = _gate_refusal(found, needed, rec)
 
     # The caller's tier outranks everything stored: a later run must review at that tier.
-    stored_floor = max(stored, key=TIERS.index) if stored else "LOW"
+    stored_floor = _gate_tier("LOW", raised, raise_invalid, floor_pairs)
     if VENDORSETS.index(required_vendorset(argv)) > VENDORSETS.index(
         required_vendorset(stored_floor)
     ):

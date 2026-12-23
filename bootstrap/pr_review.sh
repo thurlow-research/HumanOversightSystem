@@ -20,6 +20,8 @@
 #                                                 --tier <SAFE|LOW|MEDIUM|HIGH|CRITICAL> \
 #                                                 [--reviewer <login>] [--repo <owner/repo>] \
 #                                                 [--disposition <HUMAN_REQUIRED|PROPOSE_ONLY>]
+#   bash bootstrap/pr_review.sh stamp-status      --app <worker|overseer|human> --pr <N> \
+#                                                 [--repo <owner/repo>]
 #
 # --disposition is REQUIRED for --app overseer on both subcommands and refused
 # for the other apps (#2174); --expected-action is required with a
@@ -140,7 +142,7 @@ unset _prev_arg _arg
 
 MINT_TOKEN=false
 case "$SUBCOMMAND" in
-    submit-verdict|request-reviewer)
+    submit-verdict|request-reviewer|stamp-status)
         case "$APP_ROLE" in
             worker|overseer|human) MINT_TOKEN=true ;;
         esac
