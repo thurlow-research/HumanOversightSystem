@@ -3324,3 +3324,10 @@ def test_b67_both_reuse_sections_carry_the_stamp_status_check(path, start, end):
     section = text[text.index(start) : text.index(end, text.index(start))]
     assert "bash bootstrap/pr_review.sh stamp-status --app overseer --pr <n>" in section
     assert "STAMP-SKIP:" in section
+
+
+def test_a_case_variant_repo_is_reported_in_the_origin_spelling(h):
+    """CWE-178: the last --repo wins over the harness's own."""
+    result = _status(h, extra=("--repo", "Test-Owner/TEST-Repo"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _parse_stdout_json(result)["repo"] == "test-owner/test-repo"

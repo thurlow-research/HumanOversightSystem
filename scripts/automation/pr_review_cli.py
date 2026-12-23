@@ -394,6 +394,8 @@ def _resolve_repo_or_fail(
                 exit_code=3,
                 repo=repo,
             )
+        # One spelling: record, raise and lock lookups are case-sensitive (CWE-178).
+        repo = origin_repo
 
     owner, repo_name = repo.split("/", 1)
     return repo, owner, repo_name

@@ -1864,3 +1864,11 @@ def test_b56_a_failed_audit_write_leaves_the_refusal_standing(kit, monkeypatch):
     _unavailable(kit, outcome, "no_record")
     assert outcome.payload == {"audit_record": None}
     assert any("audit write failed" in n for n in outcome.not_verified)
+
+
+def test_a_case_variant_repo_still_finds_the_heads_records(kit):
+    """CWE-178: a HIGH hold recorded under the origin spelling must still refuse the stamp."""
+    kit.write_hold("agy+codex")
+    outcome = kit.submit(tier="LOW", repo=SLUG.upper(), **_INTERIM)
+    _unavailable(kit, outcome, "hold_record")
+    assert outcome.repo == SLUG

@@ -78,3 +78,8 @@ CLAUDE.md #1347 reserves agent-definition edits for the top-level session. The t
 - `overseer-cron-prompt.md`: the same reuse condition and failed-read exception.
 - `docs/AGENTS.md`: a short description of the stamp and `stamp-status`. This file is not in the TD's S3b-1 list; readiness check REQ-W-11 requires a `docs/` change whenever an agent definition changes.
 - `tests/automation/test_overseer_second_review.py`: `test_d7_u1` allowlists the callers of `_record_floor_tiers`. TD D8 item 1 makes `stamp_tier` a caller, so it joins the list. The TD's file list does not name this file.
+
+## After review
+
+- unit-test added cases for code-review's findings and for mutation survivors.
+- The coder made one fix for a Codex HIGH (CWE-178): after the scope check, `--repo` takes the origin's spelling, because record, raise and lock lookups are case-sensitive. Two tests cover it.
