@@ -985,7 +985,7 @@ sound on the merits."* It cannot merge the PR: your approval is a bot approval
 you are not a CODEOWNER, and the tier matrix still binds. That is exactly the
 *necessary-not-sufficient* position `docs/FABERIX-ROLES.md` §5 describes.
 
-**Ordering within step 6, and halt-on-failure.** `request-reviewer` first, then
+**Ordering within step 6, and halt-on-failure.** (One exit-1 exception, `pin_stamp_unavailable`, is below.) `request-reviewer` first, then
 `submit-verdict`, then the blocking review thread (if any), then the audit event,
 then finalize (label / merge). If `submit-verdict` exits 1 or 2, **halt** — do not
 append the audit event, do not merge, do not treat the disposition as recorded.

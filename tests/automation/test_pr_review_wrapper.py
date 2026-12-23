@@ -3053,6 +3053,34 @@ def test_b27_g3_posts_over_an_approval_whose_stamp_differs(h, prior, status):
     assert _stamp(_pin()) in _posted_body(h).split("\n")
 
 
+def test_g3_posts_an_approval_over_a_stamped_commented_interim_signoff(h):
+    """G3 suppresses only on an APPROVED latest verdict: a COMMENTED interim sign-off with the
+    very same stamp is not an approval."""
+    interim = _signoff_review(_stamp(_pin()))
+    record = _approve(h, "HIGH", interim)
+    assert record["posted"] is True
+    assert record.get("skip_reason") is None
+    assert record["prior_stamp_status"] is None
+    assert _stamp(_pin()) in _posted_body(h).split("\n")
+
+
+@pytest.mark.parametrize(
+    "lines,status",
+    [
+        (lambda: [_stamp(_pin(), head="d" * 40)], "head_mismatch"),
+        (lambda: [_stamp(_pin()), _stamp(_pin())], "duplicate"),
+        (lambda: [_stamp(_pin()) + " "], "malformed"),
+    ],
+    ids=["head_mismatch", "duplicate", "malformed"],
+)
+def test_g3_posts_and_names_why_an_earlier_stamp_does_not_count(h, lines, status):
+    """D8 item 10: an approval on this head with an unusable stamp never suppresses."""
+    body = "old\n\n" + "\n".join(lines()) + "\n"
+    record = _approve(h, "HIGH", _review(body))
+    assert record["posted"] is True
+    assert record["prior_stamp_status"] == status
+
+
 def test_b28_an_interim_approve_orders_text_sentence_marker_stamp_check_marker(h):
     """B28."""
     _body(h, "APPROVE")
@@ -3245,6 +3273,15 @@ def test_b47_the_stamp_status_envelope_names_the_subcommand(h):
     record = _parse_stdout_json(_status(h))
     assert record["subcommand"] == "stamp-status"
     assert _ENVELOPE_KEYS <= record.keys()
+
+
+def test_b33_stamp_status_on_another_repo_is_refused_before_any_status(h):
+    """A preamble refusal is returned as is: no status is reported for a foreign repo."""
+    result = _status(h, extra=("--repo", "other-owner/other-repo"))
+    assert result.returncode == 3, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["refusal_reason"] == "repo_scope_mismatch"
+    assert "stamp_status" not in record
 
 
 @pytest.mark.parametrize("newest_matches", [False, True], ids=["a-b-a", "newest-current"])

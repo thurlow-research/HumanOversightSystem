@@ -1542,6 +1542,19 @@ def test_b25_approve_record_rules_apply_to_the_gate_record(kit, monkeypatch, rec
     _unavailable(kit, kit.submit(tier="HIGH"), reason)
 
 
+def test_b25_an_approve_over_a_record_that_is_not_final_is_refused(kit, monkeypatch):
+    """D8 rule (a): anything other than `final` backs no APPROVE, not only `hold`."""
+    _fake_gate(kit, monkeypatch, kit.record("agy+codex", status="pending"))
+    _unavailable(kit, kit.submit(tier="HIGH"), "hold_record")
+
+
+@pytest.mark.parametrize("tier", ["LOW", "HIGH"])
+def test_b46_the_approve_rules_never_stamp_codex_none_for_a_missing_record(tier):
+    """D8 rule (b): only an interim APPROVE may be stamped without a record."""
+    with pytest.raises(cli._StampUnavailable, match="no_record"):
+        cli._pin_stamp_for(None, "a" * 40, tier, interim=False, roa=ROA, osr=osr)
+
+
 def test_b46_an_approve_without_a_gate_record_is_refused(kit, monkeypatch):
     """B46."""
     _fake_gate(kit, monkeypatch, None)
@@ -1641,6 +1654,13 @@ def test_b52_a_covering_record_is_stamped_with_what_ran(kit, vendorset, tier, co
     assert outcome.exit_code == 0, outcome.error
     expected = ROA.render_pin_stamp(kit.head, _pin() if codex else None)
     assert expected in kit.posted[0][1].split("\n")
+
+
+def test_b52_a_record_that_ran_codex_is_never_stamped_none(kit):
+    """D8 rule (c): the stamp records what ran, even where the tier did not require codex."""
+    record = kit.record("agy+codex")
+    stamp = cli._pin_stamp_for(record, kit.head, "MEDIUM", interim=True, roa=ROA, osr=osr)
+    assert stamp == ROA.render_pin_stamp(kit.head, _pin())
 
 
 def test_b52_the_vendor_rule_is_not_restated(kit, monkeypatch):
@@ -1779,6 +1799,29 @@ def test_b55_an_unreadable_audit_log_does_not_change_the_refusal(kit, monkeypatc
     _unavailable(kit, outcome, "lock_timeout")
     assert any("audit read failed" in n for n in outcome.not_verified)
     assert [e["event"] for e in _events(kit)] == [_STAMP_EVENT]
+
+
+def test_b55_a_read_that_fails_partway_counts_as_no_earlier_timeouts(kit, monkeypatch):
+    """D8 item 7: if the audit read raises, the count is 0, whatever was read before it."""
+    from scripts.oversight.lib import audit_log
+
+    line = json.dumps(
+        {
+            "event": _STAMP_EVENT,
+            "reason": "lock_timeout",
+            "repo": SLUG,
+            "pr": 42,
+            "head_sha": kit.head,
+        }
+    )
+
+    def partial(root):
+        yield line
+        yield line
+        raise ValueError("bad record")
+
+    monkeypatch.setattr(audit_log, "read_stream", partial)
+    assert _time_out(kit, monkeypatch) == "lock_timeout"
 
 
 def test_b56_a_refusal_writes_one_audit_event_and_names_it(kit):
