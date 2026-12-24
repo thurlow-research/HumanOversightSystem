@@ -594,7 +594,8 @@ def _validators_stub(exit_code: int, tier: str | None) -> str:
     "exit_code,written,tier,floor",
     [
         (0, "HIGH", "HIGH", "HIGH"),
-        (1, "CRITICAL", "unavailable", "MEDIUM"),
+        (1, "CRITICAL", "CRITICAL", "CRITICAL"),
+        (1, None, "unavailable", "MEDIUM"),
         (0, None, "unavailable", "MEDIUM"),
         (2, "LOW", "CRITICAL", "CRITICAL"),
         (2, None, "CRITICAL", "CRITICAL"),
@@ -606,7 +607,7 @@ def test_release_floor_follows_the_validator_exit_code(tmp_path, exit_code, writ
     assert res.returncode == 0, res.stdout + res.stderr
     assert f"TIER={tier} FLOOR={floor}" in res.stdout
     assert ("refused its arguments" in res.stdout) == (exit_code == 2)
-    assert ("(run_validators.sh exit 1)" in res.stdout) == (exit_code == 1)
+    assert ("(run_validators.sh exit 1)" in res.stdout) == (exit_code == 1 and written is None)
     if (exit_code, tier) == (0, "unavailable"):
         assert "unavailable or stale \u2014 recorded" in res.stdout
     argv = (tmp_path / "argv.bin").read_bytes().decode().split("\0")[:-1]
@@ -625,3 +626,80 @@ def test_release_floor_option_shaped_names_do_not_choose_the_step(tmp_path):
     assert [line for line in split if line.startswith("ALL_FILES")] == [
         f"ALL_FILES\t{n}" for n in ["./--step", "3", "./--diff", "./-x.py", "\u00e9.py"]
     ]
+
+
+def test_release_floor_ignores_a_stale_summary_on_exit_1(tmp_path):
+    summary = tmp_path / ".claudetmp" / "oversight" / "validators" / "summary.json"
+    summary.parent.mkdir(parents=True)
+    summary.write_text('{"tier": "CRITICAL"}')
+    os.utime(summary, (0, 0))
+
+    res = _risk_floor(tmp_path, "exit 1\n")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "TIER=unavailable FLOOR=MEDIUM" in res.stdout
+
+
+def _fetch_release_diff(root: Path, names: list[str]) -> subprocess.CompletedProcess:
+    """Run panel_fetch_diff's release branch over a change to `names`."""
+    _init_tagged_repo(root)
+    _make_release_tree(root)
+    for name in names:
+        (root / name).write_text(f"changed = {name!r}\n")
+    _git("--literal-pathspecs", "add", "--", *names, cwd=root)
+    _git("commit", "-q", "-m", "names", cwd=root)
+    harness = root / "scripts" / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        'die() { echo "DIE $*"; exit 1; }\n'
+        + _shell_function("panel_fetch_diff")
+        + "\nPANEL_MODE=release; RUN_DIR=.; \n"
+        + 'BASE_SHA="$(git rev-parse v1.0.0)"; HEAD_SHA="$(git rev-parse HEAD)"\n'
+        + "panel_fetch_diff\n"
+    )
+    return subprocess.run(
+        ["bash", str(harness)],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+
+def test_release_diff_reads_every_name_literally(tmp_path):
+    names = [":(exclude)a.py", "a.py", "*", "\u00e9.py"]
+
+    res = _fetch_release_diff(tmp_path, names)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_text()
+    for name in names:
+        assert f"+changed = {name!r}" in diff, name
+
+
+def test_release_diff_refuses_a_name_with_a_newline(tmp_path):
+    res = _fetch_release_diff(tmp_path, ["a\nb.py"])
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "range derivation refused" in res.stdout
+
+
+def test_ip_agent_passes_names_to_git_literally(tmp_path):
+    stub = tmp_path / "scripts" / "oversight" / "validators" / "ip_check.py"
+    stub.parent.mkdir(parents=True)
+    stub.write_text("import os\nprint(os.environ.get('GIT_LITERAL_PATHSPECS'))\n")
+    harness = tmp_path / "scripts" / "harness.sh"
+    harness.write_text(
+        _shell_function("ip_agent") + "\nIP_STUB=0; CHANGED_FILES=a.py; ip_agent x\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "GIT_LITERAL_PATHSPECS"}
+
+    res = subprocess.run(
+        ["bash", str(harness)],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+
+    assert res.stdout.strip() == "1", res.stdout + res.stderr

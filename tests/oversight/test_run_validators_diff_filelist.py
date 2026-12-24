@@ -667,3 +667,38 @@ def test_non_ascii_error_is_kept_in_a_c_locale(tmp_path):
     )
 
     assert (tmp_path / OUT_REL / "diff_size.json").read_bytes() == own.encode()
+
+
+def test_a_file_named_like_a_pattern_does_not_take_another_files_trailer(tmp_path):
+    init_repo(tmp_path)
+    commit_files(tmp_path, {"*.py": "x = 1\n"})
+    commit_files(tmp_path, {"prompts/o.md": "other\n"})
+    commit_files(tmp_path, {"other.py": "y = 2\n"}, "o\n\nPrompt-Artifact: prompts/o.md")
+    validators = _REPO / "scripts" / "oversight" / "validators"
+    probe = (
+        f"import sys; sys.path.insert(0, '{validators}'); "
+        "from prompt_audit_risk import get_prompt_artifact as g; "
+        "open('found', 'w').write(repr(g('*.py', 'none')[1]))"
+    )
+    wrapper = tmp_path / "fake_python.sh"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        f'*/validators/prompt_audit_risk.py) "{sys.executable}" -c "{probe}" ;;\n'
+        "esac\n"
+        'case "$1" in */validators/*.py) echo \'{"score":0.1,"weight":1}\' ;; '
+        f'*) exec "{sys.executable}" "$@" ;; esac\n'
+    )
+    wrapper.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "GIT_LITERAL_PATHSPECS"}
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--", "*.py"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**env, "PYTHON": str(wrapper), "VALIDATOR_RETRIES": "0"}),
+    )
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (tmp_path / "found").read_text() == "None"

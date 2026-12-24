@@ -32,6 +32,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Every path given to git here or in a validator is a changed file's name, so a
+# file named "*.py" must not match others (#2730).
+export GIT_LITERAL_PATHSPECS=1
 VALIDATORS_DIR="$SCRIPT_DIR/validators"
 OUT_DIR=".claudetmp/oversight/validators"
 

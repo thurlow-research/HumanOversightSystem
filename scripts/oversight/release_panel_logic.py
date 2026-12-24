@@ -88,8 +88,14 @@ def run_git(args: list[str], *, cwd: str = ".") -> tuple[int, str, str]:
     Every git call in this module goes through this one function; tests
     monkeypatch it. No other function here may call subprocess directly.
     """
-    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
-    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    # Decoded by hand: text mode would turn "\r" inside a file name into "\n",
+    # and raise on a name that is not UTF-8.
+    out = proc.stdout.decode("utf-8", "surrogateescape")
+    # "-z" output is a list of names, which stripping would alter.
+    if "-z" not in args:
+        out = out.strip()
+    return proc.returncode, out, proc.stderr.decode("utf-8", "replace").strip()
 
 
 def is_shallow(cwd: str = ".") -> bool:
@@ -112,16 +118,19 @@ def rev_parse(rev: str, cwd: str = ".") -> str | None:
 
 
 def changed_files(base: str, head: str, cwd: str = ".") -> list[str]:
-    """`git diff --name-only <base> <head>` — TWO-dot, never three-dot (AD-7).
+    """`git diff -z --name-only <base> <head>` — TWO-dot, never three-dot (AD-7).
+
+    Names are NUL-separated, so each keeps its real spelling (without -z git
+    quotes non-ASCII names, and the quoted text matches no file).
 
     Byte-identical semantics to `run_review_chain.sh:135` and to AD-7's
     `base..head`. Three-dot would silently change what "the release range"
     means between the runner and the verifier.
     """
-    code, out, _ = run_git(["diff", "--name-only", base, head], cwd=cwd)
-    if code != 0 or not out:
+    code, out, _ = run_git(["diff", "-z", "--name-only", base, head], cwd=cwd)
+    if code != 0:
         return []
-    return out.splitlines()
+    return [name for name in out.split("\0") if name]
 
 
 # --------------------------------------------------------------------------- #
@@ -172,6 +181,15 @@ def _refused(
     )
 
 
+def _is_line_safe(name: str) -> bool:
+    """True when `name` can be carried as one line of UTF-8 text."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\n" not in name
+
+
 # --------------------------------------------------------------------------- #
 # 1.4 derive_range — the single implementation, called by BOTH runner and     #
 # verifier (AD-2). Order is normative and must not be reordered: a SHALLOW    #
@@ -206,6 +224,19 @@ def derive_range(*, cwd: str = ".", exclusions_path: str = EXCLUSIONS_PATH_DEFAU
         )
 
     files = changed_files(base_sha, head_sha, cwd=cwd)
+    # run_panel.sh reads the list line by line and passes it through jq, so such
+    # a name would be split or altered there. Maps onto NO_TAG, as above.
+    if any(not _is_line_safe(name) for name in files):
+        return _refused(
+            "NO_TAG",
+            "range-derivation-failed: a changed file name has a newline or is not UTF-8",
+            base_ref=tag,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            files_in_range=len(files),
+            remediation="rename the file",
+        )
+
     globs = load_exclusions(exclusions_path)
     reviewed, excluded = apply_exclusions(files, globs)
 
@@ -266,7 +297,6 @@ def apply_exclusions(files: list[str], globs: list[str]) -> tuple[list[str], lis
     reviewed: list[str] = []
     excluded: list[str] = []
     for f in files:
-        f = f.strip()
         if not f:
             continue
         if any(rx.match(f) for rx in patterns):
@@ -734,7 +764,8 @@ def _cmd_new_run_id(_args: argparse.Namespace) -> int:
 
 
 def _cmd_files_digest(_args: argparse.Namespace) -> int:
-    paths = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+    # Split on "\n" only and keep the spaces: the same names derive_range returns.
+    paths = [ln for ln in sys.stdin.read().split("\n") if ln]
     sys.stdout.write(files_digest(paths))
     return 0
 

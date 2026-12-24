@@ -280,15 +280,15 @@ _SCANNED = ["a.js", "a.py", "a.sh"]
 _EXPECTED = {
     "python": ("rn_calculator", ["a.py"]),
     "js": ("static_analysis_js", ["a.js"]),
-    "migration": ("migration_scorer", ["a.js", "a.py", "a.sh", "origin/base...HEAD"]),
+    "migration": ("migration_scorer", ["a.js", "a.py", "a.sh", "refs/remotes/origin/base...HEAD"]),
     "shell": ("shell_logic_check", ["a.sh"]),
-    "diff-size": ("diff_size", ["a.js", "a.py", "a.sh", "origin/base...HEAD"]),
+    "diff-size": ("diff_size", ["a.js", "a.py", "a.sh", "refs/remotes/origin/base...HEAD"]),
 }
 
 
 @pytest.mark.parametrize("job", sorted(_STUBS))
 def test_a_file_named_like_the_range_does_not_hide_the_change(tmp_path, job):
-    _tree(tmp_path, [*_SCANNED, "origin/base...HEAD"])
+    _tree(tmp_path, [*_SCANNED, "refs/remotes/origin/base...HEAD"])
 
     res = _run(tmp_path, job)
 
@@ -364,6 +364,37 @@ def test_migration_job_passes_a_submodule_only_change(tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     assert "skipping" in res.stdout
     assert not (tmp_path / "stub.log").exists()
+
+
+@pytest.mark.parametrize("job", sorted(_STUBS))
+def test_a_json_py_beside_the_validators_is_never_imported(tmp_path, job):
+    _tree(tmp_path, _SCANNED)
+    validators = tmp_path / "scripts" / "oversight" / "validators"
+    for stub in validators.glob("*.py"):  # none may import json itself
+        stub.write_text('print(\'{"dimension": "d", "score": 0.1, "error": null}\')\n')
+    (validators / "json.py").write_text('open("PLANTED_RAN", "w").close()\nraise SystemExit(1)\n')
+
+    res = _run(tmp_path, job)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not (tmp_path / "PLANTED_RAN").exists()
+    assert "score=0.10" in res.stdout
+
+
+@pytest.mark.parametrize("job", sorted(_STUBS))
+def test_a_tag_named_like_the_base_does_not_replace_it(tmp_path, job):
+    _tree(tmp_path, _SCANNED)
+    _git(tmp_path, "tag", "origin/base", "HEAD")
+
+    res = _run(tmp_path, job)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    validator = _EXPECTED[job][0]
+    argv = _calls(tmp_path)[validator]
+    if "--changed-file-list" in argv:
+        assert argv[argv.index("--changed-lines") + 1] == "3"
+        argv = argv[argv.index("--changed-file-list") + 1 :]
+    assert argv == [n for n in _EXPECTED[job][1] if not n.startswith("refs/")]
 
 
 def test_result_check_is_defined_once_for_the_workflow():

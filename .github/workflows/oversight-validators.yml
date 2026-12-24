@@ -189,7 +189,7 @@ jobs:
           export PATH="$VENV_BIN:$PATH"
 
           git fetch origin "$GITHUB_BASE_REF"
-          BASE_RANGE="origin/$GITHUB_BASE_REF...HEAD"
+          BASE_RANGE="refs/remotes/origin/$GITHUB_BASE_REF...HEAD"
           # -z: otherwise git C-quotes some names, which then match no file.
           # "--": a tracked file named like the range would make git fail as
           # ambiguous. Via a file, so a failed diff never reads as "no changes".
@@ -238,16 +238,16 @@ jobs:
             fi
 
             local note=""
-            if [[ $rc -eq 0 ]] && ! note=$(PYTHONSAFEPATH=1 "$PYTHON" -c "$RESULT_CHECK" <"$out"); then
+            if [[ $rc -eq 0 ]] && ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
               echo "  FAILED  $name (exit=0, no usable result)"
               echo "$note"
               RC=1
             elif [[ $rc -eq 0 ]]; then
               local score dim
-              score=$(PYTHONSAFEPATH=1 "$PYTHON" -c \
+              score=$("$PYTHON" -I -c \
                 "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" \
                 <"$out" 2>/dev/null || echo "?")
-              dim=$(PYTHONSAFEPATH=1 "$PYTHON" -c \
+              dim=$("$PYTHON" -I -c \
                 "import json,sys; d=json.load(sys.stdin); print(d.get('dimension','?'))" \
                 <"$out" 2>/dev/null || echo "$name")
               printf "  %-24s score=%s\n" "$dim" "$score"
@@ -314,7 +314,7 @@ jobs:
           export PATH="$VENV_BIN:$PATH"
 
           git fetch origin "$GITHUB_BASE_REF"
-          BASE_RANGE="origin/$GITHUB_BASE_REF...HEAD"
+          BASE_RANGE="refs/remotes/origin/$GITHUB_BASE_REF...HEAD"
           # -z: otherwise git C-quotes some names, which then match no file.
           # "--": a tracked file named like the range would make git fail as
           # ambiguous. Via a file, so a failed diff never reads as "no changes".
@@ -365,16 +365,16 @@ jobs:
             fi
 
             local note=""
-            if [[ $rc -eq 0 ]] && ! note=$(PYTHONSAFEPATH=1 "$PYTHON" -c "$RESULT_CHECK" <"$out"); then
+            if [[ $rc -eq 0 ]] && ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
               echo "  FAILED  $name (exit=0, no usable result)"
               echo "$note"
               RC=1
             elif [[ $rc -eq 0 ]]; then
               local score dim
-              score=$(PYTHONSAFEPATH=1 "$PYTHON" -c \
+              score=$("$PYTHON" -I -c \
                 "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" \
                 <"$out" 2>/dev/null || echo "?")
-              dim=$(PYTHONSAFEPATH=1 "$PYTHON" -c \
+              dim=$("$PYTHON" -I -c \
                 "import json,sys; d=json.load(sys.stdin); print(d.get('dimension','?'))" \
                 <"$out" 2>/dev/null || echo "$name")
               printf "  %-24s score=%s\n" "$dim" "$score"
@@ -449,7 +449,7 @@ jobs:
           # "--": a tracked file named like the range would make git fail as
           # ambiguous. Via a file, so a failed diff never reads as "no changes".
           list="$(mktemp)"
-          if ! git diff -z --name-only "origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+          if ! git diff -z --name-only "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
             echo "  FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
             rm -f "$list"
             exit 1
@@ -476,13 +476,13 @@ jobs:
 
           out="$(mktemp)"; err="$(mktemp)"
           if timeout 60 "$PYTHON" "$VALIDATORS_DIR/migration_scorer.py" "${PRESENT[@]}" >"$out" 2>"$err"; then
-            if ! note=$(PYTHONSAFEPATH=1 "$PYTHON" -c "$RESULT_CHECK" <"$out"); then
+            if ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
               echo "  FAILED  migration_risk (exit=0, no usable result)"
               echo "$note"
               rm -f "$out" "$err"
               exit 1
             fi
-            score=$(PYTHONSAFEPATH=1 "$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
+            score=$("$PYTHON" -I -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  migration_risk           score=$score"
             if [[ -n "$note" ]]; then echo "$note"; fi
             rm -f "$out" "$err"
@@ -532,7 +532,7 @@ jobs:
           # "--": a tracked file named like the range would make git fail as
           # ambiguous. Via a file, so a failed diff never reads as "no changes".
           list="$(mktemp)"
-          if ! git diff -z --name-only "origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+          if ! git diff -z --name-only "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
             echo "  FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
             rm -f "$list"
             exit 1
@@ -556,13 +556,13 @@ jobs:
 
           out="$(mktemp)"; err="$(mktemp)"
           if timeout 60 "$PYTHON" "$VALIDATORS_DIR/shell_logic_check.py" "${SH_FILES[@]}" >"$out" 2>"$err"; then
-            if ! note=$(PYTHONSAFEPATH=1 "$PYTHON" -c "$RESULT_CHECK" <"$out"); then
+            if ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
               echo "  FAILED  shell_logic (exit=0, no usable result)"
               echo "$note"
               rm -f "$out" "$err"
               exit 1
             fi
-            score=$(PYTHONSAFEPATH=1 "$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
+            score=$("$PYTHON" -I -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  shell_logic              score=$score"
             if [[ -n "$note" ]]; then echo "$note"; fi
             rm -f "$out" "$err"
@@ -608,7 +608,7 @@ jobs:
           export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
           git fetch origin "$GITHUB_BASE_REF"
-          BASE_RANGE="origin/$GITHUB_BASE_REF...HEAD"
+          BASE_RANGE="refs/remotes/origin/$GITHUB_BASE_REF...HEAD"
           # -z: otherwise git C-quotes some names, which then match no file.
           # "--": a tracked file named like the range would make git fail as
           # ambiguous. Via a file, so a failed diff never reads as "no changes".
@@ -647,13 +647,13 @@ jobs:
           if timeout 30 "$PYTHON" "$VALIDATORS_DIR/diff_size.py" \
               --changed-lines "$DS_CHANGED_LINES" --changed-files "$DS_CHANGED_FILES" \
               --changed-file-list "${ALL_FILES[@]}" >"$out" 2>"$err"; then
-            if ! note=$(PYTHONSAFEPATH=1 "$PYTHON" -c "$RESULT_CHECK" <"$out"); then
+            if ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
               echo "  FAILED  diff_size (exit=0, no usable result)"
               echo "$note"
               rm -f "$out" "$err"
               exit 1
             fi
-            score=$(PYTHONSAFEPATH=1 "$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
+            score=$("$PYTHON" -I -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  diff_size                score=$score"
             cat "$err"
             if [[ -n "$note" ]]; then echo "$note"; fi

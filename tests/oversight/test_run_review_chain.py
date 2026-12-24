@@ -220,3 +220,42 @@ def test_a_look_alike_ref_does_not_make_a_renamed_tag_usable(tmp_path):
 
     assert res.returncode == 0, res.stdout + res.stderr
     assert _argv(tmp_path) == ["--", "two.py"]
+
+
+_HOSTILE = "e\x1b[31m\nFAKE\\x1b.py"
+
+
+@pytest.mark.parametrize("args,label", [([], "running: "), (["--dry-run"], "would run: ")])
+def test_command_preview_is_one_quoted_line(tmp_path, args, label):
+    init_repo(tmp_path)
+    _tree(tmp_path)
+
+    res = _chain(tmp_path, *args, "--", _HOSTILE)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    (preview,) = [line for line in res.stdout.split("\n") if label in line]
+    command = preview.split(label, 1)[1]
+    assert "\x1b" not in command
+    assert "FAKE" in command
+    if not args:
+        assert _argv(tmp_path) == ["--", _HOSTILE]
+
+
+def test_diff_that_reports_no_status_is_a_failure(tmp_path):
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "base")
+    _tree(tmp_path)
+    wrapper = tmp_path / "bin" / "git"
+    wrapper.parent.mkdir()
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        '[[ "$1" == diff ]] && { kill -9 "$PPID"; exit 1; }\n'
+        f'exec "{shutil.which("git")}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+
+    res = _chain(tmp_path, env={"PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"})
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "git diff failed" in res.stderr
+    assert not (tmp_path / "argv.bin").exists()

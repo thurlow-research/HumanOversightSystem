@@ -240,7 +240,8 @@ ip_agent() {  # $1 = the standard review prompt/diff
   fi
 
   if [[ -f "$ip_script" ]]; then
-    python3 "$ip_script" --prompts-dir "prompts" "${changed_files_arr[@]}" 2>/dev/null || \
+    # ip_check.py hands these names to "git log"; they are names, not patterns.
+    GIT_LITERAL_PATHSPECS=1 python3 "$ip_script" --prompts-dir "prompts" "${changed_files_arr[@]}" 2>/dev/null || \
       echo '{"findings":[],"error":"ip_check.py failed"}'
   else
     echo '{"findings":[],"note":"ip_check.py not found — install HOS scripts first"}'
@@ -350,7 +351,9 @@ panel_fetch_diff() {
     # truncated diff would review nothing while the verdict attests full
     # coverage, and AD-7's recomputation checks the FILE LIST, never the diff
     # bytes, so this is the one failure the verifier cannot catch downstream.
-    git diff "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
+    # --literal-pathspecs: a file named ":(exclude)x" or "*" is a name, not a
+    # pattern that could drop another file from the reviewed diff (#2730).
+    git --literal-pathspecs diff "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
       || die "release mode: git diff failed for ${BASE_SHA}..${HEAD_SHA} (#1340 C5)"
     [[ -s "$DIFF_FILE" ]] \
       || die "release mode: git diff produced an empty file for a non-empty reviewed file set (#1340 C5) — refusing to review nothing while attesting full coverage"
@@ -427,7 +430,9 @@ panel_risk_floor() {
       # Refused arguments, so nothing was scored. Fail closed, summary or not.
       VALIDATOR_TIER="CRITICAL"
       warn "release mode: run_validators.sh refused its arguments (exit 2) — validator tier set to CRITICAL (fail-closed)"
-    elif [[ "$rv_rc" -eq 0 && -f "$summary_file" ]]; then
+    # Exit 1 with a fresh summary is a real verdict (run_validators.sh writes
+    # CRITICAL when every validator failed), so it is used as for exit 0.
+    elif [[ ( "$rv_rc" -eq 0 || "$rv_rc" -eq 1 ) && -f "$summary_file" ]]; then
       mtime="$(stat -c %Y "$summary_file" 2>/dev/null || stat -f %m "$summary_file" 2>/dev/null || echo 0)"
       if [[ "${mtime:-0}" -ge "$before_ts" ]]; then
         VALIDATOR_TIER="$(jq -r '.tier // "unavailable"' "$summary_file" 2>/dev/null || echo unavailable)"

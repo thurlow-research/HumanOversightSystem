@@ -35,7 +35,9 @@ import copy
 import dataclasses
 import hashlib
 import importlib.util
+import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -80,8 +82,8 @@ def _fake_run_git(
         if len(args) == 4 and args[:3] == ["rev-parse", "--verify", "--quiet"]:
             rev = args[3]
             return rev_parse.get(rev, (1, "", "unknown revision"))
-        if len(args) == 4 and args[:2] == ["diff", "--name-only"]:
-            base, head = args[2], args[3]
+        if len(args) == 5 and args[:3] == ["diff", "-z", "--name-only"]:
+            base, head = args[3], args[4]
             return diff.get((base, head), (0, "", ""))
         raise AssertionError(f"unexpected git call in fake: {args}")
 
@@ -156,7 +158,7 @@ def test_tr5_diff_lists_only_excluded_paths_is_no_content(tmp_path, monkeypatch)
         shallow=False,
         describe=(0, "v1.0.0", ""),
         rev_parse={"v1.0.0^{commit}": (0, _A40, ""), "HEAD": (0, _B40, "")},
-        diff={(_A40, _B40): (0, "docs/readme.md\ndocs/x.md\n", "")},
+        diff={(_A40, _B40): (0, "docs/readme.md\0docs/x.md\0", "")},
     )
     monkeypatch.setattr(rpl, "run_git", fake)
     rr = rpl.derive_range(cwd=".", exclusions_path=str(excl))
@@ -187,7 +189,7 @@ def test_tr7_happy_path_mixed_included_and_excluded(tmp_path, monkeypatch):
         shallow=False,
         describe=(0, "v1.0.0", ""),
         rev_parse={"v1.0.0^{commit}": (0, _A40, ""), "HEAD": (0, _B40, "")},
-        diff={(_A40, _B40): (0, "src/b.py\ndocs/x.md\nsrc/a.py\n", "")},
+        diff={(_A40, _B40): (0, "src/b.py\0docs/x.md\0src/a.py\0", "")},
     )
     monkeypatch.setattr(rpl, "run_git", fake)
     rr = rpl.derive_range(cwd=".", exclusions_path=str(excl))
@@ -240,7 +242,7 @@ def test_tr9_changed_files_uses_two_dot_never_three_dot(tmp_path, monkeypatch):
     monkeypatch.setattr(rpl, "run_git", fake)
     rpl.derive_range(cwd=".", exclusions_path=str(excl))
     diff_calls = [c for c in fake.calls if c and c[0] == "diff"]
-    assert diff_calls == [["diff", "--name-only", _A40, _B40]]
+    assert diff_calls == [["diff", "-z", "--name-only", _A40, _B40]]
     assert not any(f"{_A40}...{_B40}" in " ".join(c) for c in fake.calls)
 
 
@@ -1065,3 +1067,59 @@ def test_tv18_flipping_result_to_pass_does_not_forge_a_pass(verify_fixture):
     vr = _verify(verify_fixture, v)
     assert vr.result == "FAIL"
     assert vr.reason == "tier1-undispositioned"
+
+
+# --------------------------------------------------------------------------- #
+# File names keep their real spelling (#2730) — real git, no fake             #
+# --------------------------------------------------------------------------- #
+def _derive_with(root: Path, *names: str):
+    _make_tagged_repo(root)
+    for name in names:
+        (root / name).write_bytes(b"z = 3\n")
+    _git("add", "-A", cwd=root)
+    _git("commit", "-q", "-m", "names", cwd=root)
+    return rpl.derive_range(cwd=str(root), exclusions_path=_REAL_EXCLUSIONS)
+
+
+def test_reviewed_names_keep_their_real_spelling(tmp_path):
+    names = [" lead.py", "trail.py ", "\u00e9.py", 'q"uote.py', "cr\rx.py"]
+
+    rr = _derive_with(tmp_path, *names)
+
+    assert rr.state == "OK", rr.reason
+    assert list(rr.reviewed) == sorted(["b.py", *names])
+
+
+@pytest.mark.parametrize("name", ["a\nb.py", os.fsdecode(b"\xff.py")])
+def test_a_name_that_is_not_one_utf8_line_refuses_the_range(tmp_path, name):
+    rr = _derive_with(tmp_path, name)
+
+    assert (rr.state, rr.reviewed) == ("NO_TAG", ())
+    assert "newline or is not UTF-8" in rr.reason
+
+
+def test_runner_and_verifier_agree_on_the_digest(tmp_path):
+    rr = _derive_with(tmp_path, " lead.py", "\u00e9.py")
+    verdict = rpl.compose_verdict(
+        range_result=rr,
+        panel=_panel(),
+        exclusions_path=_REAL_EXCLUSIONS,
+        run_id="r",
+        issue=1,
+        panel_exit_code=0,
+    )
+
+    again = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
+    result = rpl.verify_verdict(
+        verdict, range_result=again, exclusions_path=_REAL_EXCLUSIONS, cwd=str(tmp_path)
+    )
+
+    assert result.result == "PASS", result
+
+
+def test_files_digest_command_keeps_the_names_as_given(monkeypatch, capsys):
+    names = [" lead.py", "u\u2028x.py"]
+    monkeypatch.setattr("sys.stdin", io.StringIO("".join(n + "\n" for n in names)))
+
+    assert rpl.main(["files-digest"]) == 0
+    assert capsys.readouterr().out == rpl.files_digest(names)

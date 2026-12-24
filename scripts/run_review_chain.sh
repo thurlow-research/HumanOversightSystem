@@ -46,6 +46,12 @@ info() { echo -e "  ${CYAN}→${RESET}  $*"; }
 warn() { echo -e "  ${YELLOW}⚠${RESET}  $*"; }
 err()  { echo -e "  ${RED}✘${RESET}  $*" >&2; }
 die()  { err "$*"; exit 1; }
+# A command on one line, each word shell-quoted: a file name in it cannot add
+# lines or terminal escapes. Not echo -e, which would undo the quoting.
+info_cmd() {
+  printf '  %b→%b  %s:' "$CYAN" "$RESET" "$1"; shift
+  printf ' %q' "$@"; printf '\n'
+}
 
 # ── Locate repo root (script lives in scripts/, one level below root) ─────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -142,6 +148,8 @@ autodetect_files() {
   while IFS= read -r -d '' f; do
     names+=("$f")
   done < <(rc=0; git diff -z --name-only "$base" "$head" -- || rc=$?; printf '%s\0' "$rc")
+  # No record at all: the subshell died before reporting git's status.
+  [[ ${#names[@]} -gt 0 ]] || die "auto-detect: git diff failed for ${base:0:8}..${head:0:8}"
   status="${names[${#names[@]}-1]}"
   [[ "$status" == "0" ]] || die "auto-detect: git diff failed for ${base:0:8}..${head:0:8}"
   n=$(( ${#names[@]} - 1 ))
@@ -229,11 +237,11 @@ else
   [[ ${#EXTRA_VALIDATOR_ARGS[@]} -gt 0 ]] && VALIDATOR_CMD+=("${EXTRA_VALIDATOR_ARGS[@]}")
 
   if (( DRY_RUN )); then
-    info "[dry-run] would run: ${VALIDATOR_CMD[*]}"
+    info_cmd "[dry-run] would run" "${VALIDATOR_CMD[@]}"
     mark_done "validators"
     ok "validators (dry-run)"
   else
-    info "running: ${VALIDATOR_CMD[*]}"
+    info_cmd "running" "${VALIDATOR_CMD[@]}"
     if "${VALIDATOR_CMD[@]}"; then
       mark_done "validators"
       ok "validators passed"
