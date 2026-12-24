@@ -374,12 +374,12 @@ BASE_SHA="${PREV_HEAD:-$(git merge-base HEAD "$(git remote show origin 2>/dev/nu
 HEAD_SHA=$(git rev-parse HEAD)
 
 # Collect changed files over the whole step range (adjust pattern as needed)
-# into an array, so a name with spaces or a leading - stays one file. If this
-# prints nothing for a range you know has changes, stop: git diff failed.
+# into an array, so a name with spaces or a leading - stays one file. If the
+# count is 0 for a range you know has changes, stop: git diff failed.
 CHANGED=()
 while IFS= read -r -d '' f; do CHANGED+=("$f"); done \
   < <(git diff -z --name-only "${BASE_SHA}..${HEAD_SHA}" -- '*.py')
-printf '%q\n' "${CHANGED[@]}"
+echo "${#CHANGED[@]} changed file(s)"
 
 # Run all validators (includes ip_check, prompt_audit_risk, rn_calculator, etc.)
 # Keep the --: without it, a changed file named like an option is read as one.

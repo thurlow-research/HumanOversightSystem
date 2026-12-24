@@ -82,8 +82,8 @@ def _fake_run_git(
         if len(args) == 4 and args[:3] == ["rev-parse", "--verify", "--quiet"]:
             rev = args[3]
             return rev_parse.get(rev, (1, "", "unknown revision"))
-        if len(args) == 5 and args[:3] == ["diff", "-z", "--name-only"]:
-            base, head = args[3], args[4]
+        if args[:4] == ["diff", "-z", "--name-only", "--no-renames"] and args[6:] == ["--"]:
+            base, head = args[4], args[5]
             return diff.get((base, head), (0, "", ""))
         raise AssertionError(f"unexpected git call in fake: {args}")
 
@@ -242,7 +242,7 @@ def test_tr9_changed_files_uses_two_dot_never_three_dot(tmp_path, monkeypatch):
     monkeypatch.setattr(rpl, "run_git", fake)
     rpl.derive_range(cwd=".", exclusions_path=str(excl))
     diff_calls = [c for c in fake.calls if c and c[0] == "diff"]
-    assert diff_calls == [["diff", "-z", "--name-only", _A40, _B40]]
+    assert diff_calls == [["diff", "-z", "--name-only", "--no-renames", _A40, _B40, "--"]]
     assert not any(f"{_A40}...{_B40}" in " ".join(c) for c in fake.calls)
 
 
@@ -1082,7 +1082,7 @@ def _derive_with(root: Path, *names: str):
 
 
 def test_reviewed_names_keep_their_real_spelling(tmp_path):
-    names = [" lead.py", "trail.py ", "\u00e9.py", 'q"uote.py', "cr\rx.py"]
+    names = [" lead.py", "trail.py ", "\u00e9.py", 'q"uote.py']
 
     rr = _derive_with(tmp_path, *names)
 
@@ -1090,12 +1090,20 @@ def test_reviewed_names_keep_their_real_spelling(tmp_path):
     assert list(rr.reviewed) == sorted(["b.py", *names])
 
 
-@pytest.mark.parametrize("name", ["a\nb.py", os.fsdecode(b"\xff.py")])
+@pytest.mark.parametrize("name", ["a\nb.py", "a\rb.py", os.fsdecode(b"\xff.py")])
 def test_a_name_that_is_not_one_utf8_line_refuses_the_range(tmp_path, name):
     rr = _derive_with(tmp_path, name)
 
     assert (rr.state, rr.reviewed) == ("NO_TAG", ())
-    assert "newline or is not UTF-8" in rr.reason
+    assert "newline or carriage return, or is not UTF-8" in rr.reason
+    # ascii() of the name, backslashes doubled for the `echo -e` sink.
+    assert rr.reason.endswith(ascii(name).replace("\\", "\\\\"))
+    assert "\n" not in rr.reason and "\r" not in rr.reason
+    assert rr.base_ref == "v0.1.0"
+    assert rr.base_sha == rpl.rev_parse("v0.1.0^{commit}", cwd=str(tmp_path))
+    assert rr.head_sha == rpl.rev_parse("HEAD", cwd=str(tmp_path))
+    assert rr.files_in_range == 2
+    assert "until a newer tag no longer has it" in rr.remediation
 
 
 def test_runner_and_verifier_agree_on_the_digest(tmp_path):
@@ -1123,3 +1131,49 @@ def test_files_digest_command_keeps_the_names_as_given(monkeypatch, capsys):
 
     assert rpl.main(["files-digest"]) == 0
     assert capsys.readouterr().out == rpl.files_digest(names)
+
+
+def test_a_move_into_an_excluded_directory_still_lists_the_old_path(tmp_path):
+    _make_tagged_repo(tmp_path)
+    (tmp_path / "docs" / "releases").mkdir(parents=True)
+    _git("mv", "a.py", "docs/releases/a.py", cwd=tmp_path)
+    _git("commit", "-q", "-m", "move", cwd=tmp_path)
+
+    rr = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
+
+    assert "a.py" in rr.reviewed
+    assert "docs/releases/a.py" in rr.excluded
+
+
+def test_a_file_named_like_the_base_sha_does_not_break_the_diff(tmp_path):
+    _make_tagged_repo(tmp_path)
+    (tmp_path / rpl.rev_parse("v0.1.0^{commit}", cwd=str(tmp_path))).write_text("x\n")
+
+    rr = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
+
+    assert (rr.state, rr.reviewed) == ("OK", ("b.py",)), rr.reason
+
+
+def test_a_failed_diff_is_not_reported_as_no_content(monkeypatch):
+    fake = _fake_run_git(
+        describe=(0, "v1.0.0", ""),
+        rev_parse={"v1.0.0^{commit}": (0, _A40, ""), "HEAD": (0, _B40, "")},
+        diff={(_A40, _B40): (128, "", "fatal: bad object")},
+    )
+    monkeypatch.setattr(rpl, "run_git", fake)
+
+    rr = rpl.derive_range(cwd=".", exclusions_path=_REAL_EXCLUSIONS)
+
+    assert rr.state == "NO_TAG"
+    assert rr.reason == f"range-derivation-failed: git diff failed for {_A40[:12]}..{_B40[:12]}"
+    assert (rr.base_ref, rr.base_sha, rr.head_sha) == ("v1.0.0", _A40, _B40)
+    assert (rr.files_in_range, rr.remediation) == (0, "")
+
+
+def test_run_git_survives_stderr_that_is_not_utf8(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    code, _, err = rpl.run_git(["show", os.fsdecode(b"\xff")], cwd=str(tmp_path))
+
+    assert code != 0
+    assert "\ufffd" in err

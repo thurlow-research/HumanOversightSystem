@@ -306,7 +306,7 @@ run_validator() {
         # run_with_retry already printed the ✘/⏸ line and emitted the audit event.
         # Its own error says why, so keep that when it is a whole JSON object.
         # Either way a non-empty "error" keeps it out of the composite.
-        if PYTHONSAFEPATH=1 "$PYTHON" -c '
+        if "$PYTHON" -I -c '
 import json, sys
 d = json.load(open(sys.argv[1], "rb"))  # bytes: any locale
 sys.exit(0 if isinstance(d, dict) and d.get("error") else 1)
@@ -414,8 +414,9 @@ run_validator "migration_risk"   "$VALIDATORS_DIR/migration_scorer.py"         6
 # failure → pass 0/0 and empty list so the floor does not fire (data
 # unavailable), never a false CRITICAL.
 DS_BASE_REF=""
-if git rev-parse --verify origin/main >/dev/null 2>&1; then
-    DS_BASE_REF="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+# The full ref name: a tag called origin/main must not replace the base.
+if git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
+    DS_BASE_REF="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || true)"
 fi
 if [[ -z "$DS_BASE_REF" ]]; then
     # A tag name is repository data and may look like a git option

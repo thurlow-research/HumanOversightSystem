@@ -243,6 +243,7 @@ def test_legacy_workflow_command_in_a_value_is_broken_up(tmp_path, field):
     _tree(tmp_path, ["a.py"])
     text = "bad file ##[add-mask]x.py ###[add-mask]x"
     result = {"error": text} if field == "error" else {"raw_value": {"semgrep_error": text}}
+    result = {"dimension": "static_analysis", "score": 0.0, **result}
 
     res = _run(tmp_path, "python", {"static_analysis": json.dumps(result)})
 
@@ -397,6 +398,39 @@ def test_a_tag_named_like_the_base_does_not_replace_it(tmp_path, job):
     assert argv == [n for n in _EXPECTED[job][1] if not n.startswith("refs/")]
 
 
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("dimension", None),
+        ("dimension", ""),
+        ("dimension", 3),
+        ("score", None),
+        ("score", "0.5"),
+        ("score", True),
+        ("score", float("nan")),
+        ("score", float("inf")),
+    ],
+)
+@pytest.mark.parametrize("job,validator", [("python", "rn_calculator"), ("diff-size", "diff_size")])
+def test_job_fails_on_a_result_without_a_dimension_or_score(tmp_path, job, validator, field, value):
+    _tree(tmp_path, _SCANNED)
+    result = {"dimension": "d", "score": 0.5, "error": None, field: value}
+
+    res = _run(tmp_path, job, {validator: json.dumps(result)})
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert f'    error: "{field}" is not a ' in res.stdout
+
+
+def test_integer_score_is_a_number(tmp_path):
+    _tree(tmp_path, _SCANNED)
+    result = {"dimension": "d", "score": 1, "error": None}
+
+    res = _run(tmp_path, "python", {"rn_calculator": json.dumps(result)})
+
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
 def test_result_check_is_defined_once_for_the_workflow():
     assert _WORKFLOW["env"]["RESULT_CHECK"].strip()
     for name, job in _JOBS.items():
@@ -453,7 +487,8 @@ def test_result_check_does_not_import_from_the_checkout(tmp_path, job, validator
 @pytest.mark.parametrize("job,validator", _ONE_PER_JOB)
 def test_every_job_prints_the_semgrep_warning(tmp_path, job, validator):
     _tree(tmp_path, _NAMES)
-    output = json.dumps({"score": 0.0, "raw_value": {"semgrep_error": "boom\n::error::x"}})
+    raw = {"semgrep_error": "boom\n::error::x"}
+    output = json.dumps({"dimension": "d", "score": 0.0, "raw_value": raw})
 
     res = _run(tmp_path, job, {validator: output})
 
@@ -465,6 +500,8 @@ def test_every_job_prints_the_semgrep_warning(tmp_path, job, validator):
 def test_non_object_raw_value_does_not_fail_the_job(tmp_path):
     _tree(tmp_path, ["a.py"])
 
-    res = _run(tmp_path, "python", {"rn_calculator": '{"score": 0.0, "raw_value": [1]}'})
+    res = _run(
+        tmp_path, "python", {"rn_calculator": '{"dimension": "d", "score": 0.0, "raw_value": [1]}'}
+    )
 
     assert res.returncode == 0, res.stdout + res.stderr

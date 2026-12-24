@@ -137,7 +137,7 @@ env:
   # command; "##[", which the runner reads anywhere in a line, is broken up.
   # Nothing else the jobs print is covered by this.
   RESULT_CHECK: |
-    import json, sys
+    import json, math, sys
     try:
         d = json.load(sys.stdin)
     except Exception:
@@ -147,6 +147,13 @@ env:
         sys.exit(1)
     if d.get("error"):
         print("    error: " + json.dumps(d["error"]).replace("##[", "#\\u0023["))
+        sys.exit(1)
+    dimension, score = d.get("dimension"), d.get("score")
+    if not (isinstance(dimension, str) and dimension):
+        print('    error: "dimension" is not a non-empty string')
+        sys.exit(1)
+    if type(score) not in (int, float) or not math.isfinite(score):
+        print('    error: "score" is not a finite number')
         sys.exit(1)
     raw = d.get("raw_value")
     if isinstance(raw, dict) and raw.get("semgrep_error"):

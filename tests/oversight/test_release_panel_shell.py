@@ -595,6 +595,9 @@ def _validators_stub(exit_code: int, tier: str | None) -> str:
     [
         (0, "HIGH", "HIGH", "HIGH"),
         (1, "CRITICAL", "CRITICAL", "CRITICAL"),
+        (1, "HIGH", "unavailable", "MEDIUM"),
+        (1, "LOW", "unavailable", "MEDIUM"),
+        (3, "CRITICAL", "unavailable", "MEDIUM"),
         (1, None, "unavailable", "MEDIUM"),
         (0, None, "unavailable", "MEDIUM"),
         (2, "LOW", "CRITICAL", "CRITICAL"),
@@ -607,9 +610,8 @@ def test_release_floor_follows_the_validator_exit_code(tmp_path, exit_code, writ
     assert res.returncode == 0, res.stdout + res.stderr
     assert f"TIER={tier} FLOOR={floor}" in res.stdout
     assert ("refused its arguments" in res.stdout) == (exit_code == 2)
-    assert ("(run_validators.sh exit 1)" in res.stdout) == (exit_code == 1 and written is None)
-    if (exit_code, tier) == (0, "unavailable"):
-        assert "unavailable or stale \u2014 recorded" in res.stdout
+    noted = f"(run_validators.sh exit {exit_code})" in res.stdout
+    assert noted == (tier == "unavailable" and exit_code != 0)
     argv = (tmp_path / "argv.bin").read_bytes().decode().split("\0")[:-1]
     assert argv == ["--", *_OPTION_NAMES]
 
@@ -648,6 +650,10 @@ def _fetch_release_diff(root: Path, names: list[str]) -> subprocess.CompletedPro
         (root / name).write_text(f"changed = {name!r}\n")
     _git("--literal-pathspecs", "add", "--", *names, cwd=root)
     _git("commit", "-q", "-m", "names", cwd=root)
+    return _run_fetch_diff(root)
+
+
+def _run_fetch_diff(root: Path) -> subprocess.CompletedProcess:
     harness = root / "scripts" / "harness.sh"
     harness.write_text(
         "set -euo pipefail\n"
@@ -703,3 +709,18 @@ def test_ip_agent_passes_names_to_git_literally(tmp_path):
     )
 
     assert res.stdout.strip() == "1", res.stdout + res.stderr
+
+
+def test_release_diff_shows_a_rename_as_delete_and_add(tmp_path):
+    _init_tagged_repo(tmp_path)
+    _make_release_tree(tmp_path)
+    _git("mv", "app.py", "moved.py", cwd=tmp_path)
+    _git("commit", "-q", "-m", "move", cwd=tmp_path)
+    _git("tag", "-f", "v1.0.0", "HEAD~1", cwd=tmp_path)
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_text()
+    assert "deleted file mode" in diff and "new file mode" in diff
+    assert "rename from" not in diff

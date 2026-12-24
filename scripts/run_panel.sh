@@ -351,9 +351,10 @@ panel_fetch_diff() {
     # truncated diff would review nothing while the verdict attests full
     # coverage, and AD-7's recomputation checks the FILE LIST, never the diff
     # bytes, so this is the one failure the verifier cannot catch downstream.
+    # --no-renames, as in changed_files: the patch and the listed paths agree.
     # --literal-pathspecs: a file named ":(exclude)x" or "*" is a name, not a
     # pattern that could drop another file from the reviewed diff (#2730).
-    git --literal-pathspecs diff "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
+    git --literal-pathspecs diff --no-renames "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
       || die "release mode: git diff failed for ${BASE_SHA}..${HEAD_SHA} (#1340 C5)"
     [[ -s "$DIFF_FILE" ]] \
       || die "release mode: git diff produced an empty file for a non-empty reviewed file set (#1340 C5) — refusing to review nothing while attesting full coverage"
@@ -430,12 +431,15 @@ panel_risk_floor() {
       # Refused arguments, so nothing was scored. Fail closed, summary or not.
       VALIDATOR_TIER="CRITICAL"
       warn "release mode: run_validators.sh refused its arguments (exit 2) — validator tier set to CRITICAL (fail-closed)"
-    # Exit 1 with a fresh summary is a real verdict (run_validators.sh writes
-    # CRITICAL when every validator failed), so it is used as for exit 0.
+    # Exit 1 with a fresh CRITICAL summary is a real verdict (run_validators.sh
+    # writes it when every validator failed). No other tier is trusted then.
     elif [[ ( "$rv_rc" -eq 0 || "$rv_rc" -eq 1 ) && -f "$summary_file" ]]; then
       mtime="$(stat -c %Y "$summary_file" 2>/dev/null || stat -f %m "$summary_file" 2>/dev/null || echo 0)"
       if [[ "${mtime:-0}" -ge "$before_ts" ]]; then
         VALIDATOR_TIER="$(jq -r '.tier // "unavailable"' "$summary_file" 2>/dev/null || echo unavailable)"
+      fi
+      if [[ "$rv_rc" -eq 1 && "$VALIDATOR_TIER" != "CRITICAL" ]]; then
+        VALIDATOR_TIER="unavailable"
       fi
     fi
     if [[ "$VALIDATOR_TIER" == "unavailable" ]]; then

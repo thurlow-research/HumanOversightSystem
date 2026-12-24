@@ -237,6 +237,8 @@ def test_command_preview_is_one_quoted_line(tmp_path, args, label):
     command = preview.split(label, 1)[1]
     assert "\x1b" not in command
     assert "FAKE" in command
+    # The label is shifted off, so the command starts with the script.
+    assert command.split()[0].endswith("run_validators.sh")
     if not args:
         assert _argv(tmp_path) == ["--", _HOSTILE]
 
@@ -259,3 +261,16 @@ def test_diff_that_reports_no_status_is_a_failure(tmp_path):
     assert res.returncode == 1, res.stdout + res.stderr
     assert "git diff failed" in res.stderr
     assert not (tmp_path / "argv.bin").exists()
+
+
+def test_a_tag_named_origin_main_does_not_replace_the_base(tmp_path):
+    init_repo(tmp_path)
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    _git(tmp_path, "tag", "origin/main", "HEAD")
+    _tree(tmp_path)
+
+    res = _chain(tmp_path, "--since-main")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _argv(tmp_path) == ["--", "mod.py"]

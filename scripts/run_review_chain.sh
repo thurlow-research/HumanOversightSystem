@@ -119,7 +119,8 @@ autodetect_files() {
   [[ -n "$head" ]] || die "auto-detect: cannot resolve HEAD — run inside a git repo or pass explicit file paths"
 
   if [[ "$mode" == "main" ]]; then
-    base="$(git rev-parse --verify --quiet origin/main || true)"
+    # The full ref name: a tag called origin/main must not replace the base.
+    base="$(git rev-parse --verify --quiet refs/remotes/origin/main || true)"
     [[ -n "$base" ]] || die "auto-detect: cannot resolve origin/main (no remote?) — use explicit paths or --since-tag"
     info "auto-detect mode: since-main (git diff ${base:0:8}..${head:0:8})"
   else

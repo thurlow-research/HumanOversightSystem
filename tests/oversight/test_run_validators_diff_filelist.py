@@ -659,7 +659,7 @@ def test_non_ascii_error_is_kept_in_a_c_locale(tmp_path):
         tmp_path,
         "diff_size.py",
         f"printf '%s' '{own}'; exit 1",
-        # Without the next two, Python switches to UTF-8 by itself under C.
+        # The check runs with -I, which ignores the PYTHON* ones below.
         LC_ALL="C",
         PYTHONUTF8="0",
         PYTHONCOERCECLOCALE="0",
@@ -702,3 +702,37 @@ def test_a_file_named_like_a_pattern_does_not_take_another_files_trailer(tmp_pat
 
     assert res.returncode == 0, res.stdout + res.stderr
     assert (tmp_path / "found").read_text() == "None"
+
+
+def test_a_tag_named_origin_main_does_not_replace_the_diff_size_base(tmp_path):
+    init_repo(tmp_path)
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    commit_files(tmp_path, {"two.py": "x = 2\n"})
+    _git(tmp_path, "tag", "origin/main", "HEAD")
+
+    argv = _diff_size_argv(tmp_path)
+
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["mod.py", "two.py"]
+
+
+def test_kept_record_check_ignores_pythonpath(tmp_path):
+    init_repo(tmp_path)
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    # Fails only for the kept-record check; everywhere else it is the real json.
+    (planted / "json.py").write_text(
+        "import os, sys\n"
+        "if sys.argv[0] == '-c' and 'validator_' in ''.join(sys.argv[1:]):\n"
+        "    raise SystemExit(3)\n"
+        "sys.path.remove(os.path.dirname(__file__))\n"
+        "del sys.modules['json']\n"
+        "import json\n"
+    )
+    own = '{"dimension": "diff_size", "score": 0, "error": "why"}'
+
+    _run_with_failing_validator(
+        tmp_path, "diff_size.py", f"printf '%s' '{own}'; exit 1", PYTHONPATH=str(planted)
+    )
+
+    assert (tmp_path / OUT_REL / "diff_size.json").read_text() == own

@@ -117,8 +117,13 @@ def rev_parse(rev: str, cwd: str = ".") -> str | None:
     return out
 
 
-def changed_files(base: str, head: str, cwd: str = ".") -> list[str]:
-    """`git diff -z --name-only <base> <head>` — TWO-dot, never three-dot (AD-7).
+def changed_files(base: str, head: str, cwd: str = ".") -> list[str] | None:
+    """`git diff -z --name-only --no-renames <base> <head> --` — TWO-dot, never
+    three-dot (AD-7). None when git fails, which is not the same as no changes.
+
+    --no-renames lists a moved file's old path too, so a move into an excluded
+    directory is still reviewed. The trailing "--" keeps a file named like a
+    SHA from making the arguments ambiguous.
 
     Names are NUL-separated, so each keeps its real spelling (without -z git
     quotes non-ASCII names, and the quoted text matches no file).
@@ -127,9 +132,10 @@ def changed_files(base: str, head: str, cwd: str = ".") -> list[str]:
     `base..head`. Three-dot would silently change what "the release range"
     means between the runner and the verifier.
     """
-    code, out, _ = run_git(["diff", "-z", "--name-only", base, head], cwd=cwd)
+    args = ["diff", "-z", "--name-only", "--no-renames", base, head, "--"]
+    code, out, _ = run_git(args, cwd=cwd)
     if code != 0:
-        return []
+        return None
     return [name for name in out.split("\0") if name]
 
 
@@ -182,12 +188,15 @@ def _refused(
 
 
 def _is_line_safe(name: str) -> bool:
-    """True when `name` can be carried as one line of UTF-8 text."""
+    """True when `name` can be carried as one line of UTF-8 text.
+
+    "\r" counts as a line break: files-digest reads stdin with universal newlines.
+    """
     try:
         name.encode("utf-8")
     except UnicodeEncodeError:
         return False
-    return "\n" not in name
+    return "\n" not in name and "\r" not in name
 
 
 # --------------------------------------------------------------------------- #
@@ -224,17 +233,33 @@ def derive_range(*, cwd: str = ".", exclusions_path: str = EXCLUSIONS_PATH_DEFAU
         )
 
     files = changed_files(base_sha, head_sha, cwd=cwd)
-    # run_panel.sh reads the list line by line and passes it through jq, so such
-    # a name would be split or altered there. Maps onto NO_TAG, as above.
-    if any(not _is_line_safe(name) for name in files):
+    if files is None:
         return _refused(
             "NO_TAG",
-            "range-derivation-failed: a changed file name has a newline or is not UTF-8",
+            f"range-derivation-failed: git diff failed for {base_sha[:12]}..{head_sha[:12]}",
+            base_ref=tag,
+            base_sha=base_sha,
+            head_sha=head_sha,
+        )
+    # run_panel.sh reads the list line by line and passes it through jq, so such
+    # a name would be split or altered there. Maps onto NO_TAG, as above.
+    unsafe = next((name for name in files if not _is_line_safe(name)), None)
+    if unsafe is not None:
+        # run_release_panel.sh prints only the reason, one sink with `echo -e`:
+        # the backslashes are doubled so that no escape in the name is expanded.
+        shown = ascii(unsafe).replace("\\", "\\\\")
+        return _refused(
+            "NO_TAG",
+            "range-derivation-failed: a changed file name has a newline or carriage "
+            f"return, or is not UTF-8: {shown}",
             base_ref=tag,
             base_sha=base_sha,
             head_sha=head_sha,
             files_in_range=len(files),
-            remediation="rename the file",
+            remediation=(
+                "rename the file; if the last tag already has this name, the range "
+                "still lists it until a newer tag no longer has it"
+            ),
         )
 
     globs = load_exclusions(exclusions_path)
