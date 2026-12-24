@@ -526,7 +526,7 @@ def test_refusal_exits_2_when_the_stale_summary_cannot_be_removed(tmp_path):
 # ── exhausted retries and renamed tags (#2730) ────────────────────────────────
 
 
-def _run_with_failing_validator(cwd: Path, script_name: str, body: str) -> dict:
+def _run_with_failing_validator(cwd: Path, script_name: str, body: str, **extra_env: str) -> dict:
     """Run end-to-end with `script_name` replaced by `body`; every other one succeeds."""
     wrapper = cwd / "fake_python.sh"
     wrapper.write_text(
@@ -549,6 +549,7 @@ def _run_with_failing_validator(cwd: Path, script_name: str, body: str) -> dict:
                 "PYTHON": str(wrapper),
                 "VALIDATOR_RETRIES": "0",
                 "NETWORK_TIMEOUT": "1",
+                **extra_env,
             }
         ),
     )
@@ -648,3 +649,21 @@ def test_reading_a_validators_error_does_not_import_from_the_checkout(tmp_path):
     _run_with_failing_validator(tmp_path, "diff_size.py", "exit 1")
 
     assert not (tmp_path / "PWNED").exists()
+
+
+def test_non_ascii_error_is_kept_in_a_c_locale(tmp_path):
+    init_repo(tmp_path)
+    own = '{"dimension": "diff_size", "score": 0, "error": "caf\u00e9"}'
+
+    _run_with_failing_validator(
+        tmp_path,
+        "diff_size.py",
+        f"printf '%s' '{own}'; exit 1",
+        # Without the next two, Python switches to UTF-8 by itself under C.
+        LC_ALL="C",
+        PYTHONUTF8="0",
+        PYTHONCOERCECLOCALE="0",
+        PYTHONIOENCODING="utf-8",  # the aggregator prints an arrow
+    )
+
+    assert (tmp_path / OUT_REL / "diff_size.json").read_bytes() == own.encode()

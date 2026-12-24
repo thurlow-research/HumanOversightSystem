@@ -88,12 +88,6 @@ def test_option_shaped_names_do_not_choose_the_step(tmp_path):
     init_repo(tmp_path)
     _git(tmp_path, "tag", "base")
     _changed_names(tmp_path)
-    real = tmp_path / "real"
-    shutil.copytree(
-        _REPO / "scripts" / "oversight",
-        real / "scripts" / "oversight",
-        ignore=shutil.ignore_patterns(".venv", "__pycache__"),
-    )
     # The stub hands over to the real script, with every validator canned.
     hermetic_run(tmp_path, "seed.txt")  # installs the shim
     shutil.rmtree(tmp_path / OUT_REL)

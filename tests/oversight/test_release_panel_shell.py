@@ -595,6 +595,7 @@ def _validators_stub(exit_code: int, tier: str | None) -> str:
     [
         (0, "HIGH", "HIGH", "HIGH"),
         (1, "CRITICAL", "unavailable", "MEDIUM"),
+        (0, None, "unavailable", "MEDIUM"),
         (2, "LOW", "CRITICAL", "CRITICAL"),
         (2, None, "CRITICAL", "CRITICAL"),
     ],
@@ -606,6 +607,8 @@ def test_release_floor_follows_the_validator_exit_code(tmp_path, exit_code, writ
     assert f"TIER={tier} FLOOR={floor}" in res.stdout
     assert ("refused its arguments" in res.stdout) == (exit_code == 2)
     assert ("(run_validators.sh exit 1)" in res.stdout) == (exit_code == 1)
+    if (exit_code, tier) == (0, "unavailable"):
+        assert "unavailable or stale \u2014 recorded" in res.stdout
     argv = (tmp_path / "argv.bin").read_bytes().decode().split("\0")[:-1]
     assert argv == ["--", *_OPTION_NAMES]
 

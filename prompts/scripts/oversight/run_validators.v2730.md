@@ -98,3 +98,4 @@ self-flag (RISK/CONFIDENCE/BLAST RADIUS).
 - The worker asked for one change: `RESULT_CHECK` is defined once in the workflow-level `env`, not once per job.
 - The migration job now passes only files that still exist. Without that, a PR that only deletes files would newly fail a required check.
 - Review round 1 (all lanes approved) sent one batch: unit-test's patch that kills 20 surviving mutants, `##[` escaped in printed errors, `PYTHONSAFEPATH=1` on three score lines, the exit code in the panel's warning, and corrected usage text.
+- The second review (Codex HIGH, CWE-252) found that a file named like the revision range makes `git diff` fail, and the workflow jobs then passed without scanning. All five jobs now pass `--` and fail when the diff fails. Three agy lows and unit-test's second patch went into the same commit. `oversight-gates.yml` has the same pattern: #2734.

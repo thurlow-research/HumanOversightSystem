@@ -305,7 +305,7 @@ run_validator() {
         # Either way a non-empty "error" keeps it out of the composite.
         if PYTHONSAFEPATH=1 "$PYTHON" -c '
 import json, sys
-d = json.load(open(sys.argv[1]))
+d = json.load(open(sys.argv[1], "rb"))  # bytes: any locale
 sys.exit(0 if isinstance(d, dict) and d.get("error") else 1)
 ' "$tmpout" 2>/dev/null; then
             cat "$tmpout" > "$outfile"

@@ -105,7 +105,7 @@ def _tree(root: Path, names: list[str]) -> None:
     )
 
 
-def _run(root: Path, job: str, outputs: dict[str, str] | None = None):
+def _run(root: Path, job: str, outputs: dict[str, str] | None = None, **extra_env: str):
     return subprocess.run(
         ["bash", "-c", _script(job)],
         cwd=str(root),
@@ -118,6 +118,7 @@ def _run(root: Path, job: str, outputs: dict[str, str] | None = None):
                 "GITHUB_BASE_REF": "base",
                 "STUB_LOG": str(root / "stub.log"),
                 "STUB_OUT": json.dumps(outputs or {}),
+                **extra_env,
             }
         ),
     )
@@ -272,6 +273,97 @@ def _block(script: str, pattern: str) -> str:
 def test_shared_snippets_are_identical():
     run_val = r"^run_val\(\) \{.*?^\}$"
     assert _block(_script("python"), run_val) == _block(_script("js"), run_val)
+
+
+# job -> (validator, the argument(s) it must receive for _SCANNED)
+_SCANNED = ["a.js", "a.py", "a.sh"]
+_EXPECTED = {
+    "python": ("rn_calculator", ["a.py"]),
+    "js": ("static_analysis_js", ["a.js"]),
+    "migration": ("migration_scorer", ["a.js", "a.py", "a.sh", "origin/base...HEAD"]),
+    "shell": ("shell_logic_check", ["a.sh"]),
+    "diff-size": ("diff_size", ["a.js", "a.py", "a.sh", "origin/base...HEAD"]),
+}
+
+
+@pytest.mark.parametrize("job", sorted(_STUBS))
+def test_a_file_named_like_the_range_does_not_hide_the_change(tmp_path, job):
+    _tree(tmp_path, [*_SCANNED, "origin/base...HEAD"])
+
+    res = _run(tmp_path, job)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    validator, expected = _EXPECTED[job]
+    argv = _calls(tmp_path)[validator]
+    if "--changed-file-list" in argv:
+        assert argv[argv.index("--changed-lines") + 1] == "4"
+        argv = argv[argv.index("--changed-file-list") + 1 :]
+    assert argv == expected
+
+
+def _failing_git(root: Path, option: str) -> str:
+    """A PATH on which `git diff <option> ...` fails."""
+    wrapper = root / "stub-git" / "git"
+    wrapper.parent.mkdir()
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        f'[[ "$1" == diff && " $* " == *" {option} "* ]] && exit 128\n'
+        f'exec "{shutil.which("git")}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    return f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"
+
+
+@pytest.mark.parametrize(
+    "job,option",
+    [(job, "--name-only") for job in sorted(_STUBS)] + [("diff-size", "--numstat")],
+)
+def test_job_fails_when_git_diff_fails(tmp_path, job, option):
+    _tree(tmp_path, _SCANNED)
+
+    res = _run(tmp_path, job, PATH=_failing_git(tmp_path, option))
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "FAILED  git diff could not" in res.stdout
+    assert "No such file" not in res.stderr  # it stopped there, not further on
+    assert not (tmp_path / "stub.log").exists()
+
+
+@pytest.mark.parametrize("job", sorted(_STUBS))
+def test_job_still_finds_the_merge_base_after_the_base_moves(tmp_path, job):
+    origin, work = tmp_path / "origin", tmp_path / "work"
+    origin.mkdir()
+    _tree(origin, _SCANNED)
+    _git(tmp_path, "clone", "-q", f"file://{origin}", str(work))
+    shutil.copytree(origin / "scripts", work / "scripts")
+    (work / "scripts/oversight/ensure_venv.sh").write_text(
+        f'OVERSIGHT_PYTHON="{sys.executable}"\nVENV_BIN="{work}/stub-bin"\n'
+    )
+    _git(origin, "checkout", "-q", "base")
+    for message in ("moved", "moved again"):
+        _git(origin, "commit", "-q", "--allow-empty", "-m", message)
+
+    res = _run(work, job)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _EXPECTED[job][0] in _calls(work)
+
+
+def test_migration_job_passes_a_submodule_only_change(tmp_path):
+    _tree(tmp_path, ["a.py"])
+    _git(tmp_path, "branch", "-f", "base", "HEAD")
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    _git(tmp_path, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+    (tmp_path / "sub").mkdir()
+    _git(tmp_path, "commit", "-q", "-m", "submodule")
+
+    res = _run(tmp_path, "migration")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "skipping" in res.stdout
+    assert not (tmp_path / "stub.log").exists()
 
 
 def test_result_check_is_defined_once_for_the_workflow():
