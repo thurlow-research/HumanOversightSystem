@@ -406,8 +406,9 @@ def _range_ok(reviewed, excluded=(), base_ref="v1.0.0", base_sha=None, head_sha=
     )
 
 
-def _panel(**overrides):
+def _panel(rr, **overrides):
     base = {
+        "files_reviewed": list(rr.reviewed),
         "chunks_attempted": 2,
         "chunks_completed": 2,
         "findings": {"total": 0, "tier1": 0, "tier2": 0, "tier1_undispositioned": 0},
@@ -448,7 +449,7 @@ def test_tc1_happy_panel_every_ad4_field_present_with_exact_names(excl_file):
     rr = _range_ok(["a.py", "b.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="run-1",
         issue=42,
@@ -461,14 +462,14 @@ def test_tc1_happy_panel_every_ad4_field_present_with_exact_names(excl_file):
     assert verdict["range"]["derivation"] == "since-tag"
     assert verdict["result"] == "PASS"
     assert verdict["coverage"]["exclusion_globs"] == rpl.load_exclusions(excl_file)
-    assert verdict["risk"]["sqc"] == _panel()["sqc"]
+    assert verdict["risk"]["sqc"] == _panel(rr)["sqc"]
 
 
 def test_tc2_tier1_undispositioned_fails(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(findings={"total": 2, "tier1": 2, "tier2": 0, "tier1_undispositioned": 2}),
+        panel=_panel(rr, findings={"total": 2, "tier1": 2, "tier2": 0, "tier1_undispositioned": 2}),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -482,7 +483,7 @@ def test_tc3_arbiter_salvaged_fails(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(arbiter_salvaged=True),
+        panel=_panel(rr, arbiter_salvaged=True),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -496,7 +497,7 @@ def test_tc4_chunk_shortfall_fails(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(chunks_attempted=3, chunks_completed=2),
+        panel=_panel(rr, chunks_attempted=3, chunks_completed=2),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -524,7 +525,7 @@ def test_tc5_coverage_mismatch_fails(excl_file):
     )
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -538,7 +539,7 @@ def test_tc6_panel_exit_nonzero_fails(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -566,7 +567,7 @@ def test_tc7_no_content_range_never_pass(excl_file):
     # record and must never read PASS.
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -580,7 +581,7 @@ def test_tc8_completed_at_format():
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=_REAL_EXCLUSIONS,
         run_id="r",
         issue=1,
@@ -595,7 +596,7 @@ def test_tc9_render_comment_body_has_prose_coverage_paragraph(excl_file):
     rr = _range_ok(["a.py", "b.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -615,7 +616,7 @@ def test_tc10_marker_own_line_before_fence_and_json_roundtrips(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -634,7 +635,7 @@ def test_tc11_body_never_starts_at_sign_slash(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -642,6 +643,47 @@ def test_tc11_body_never_starts_at_sign_slash(excl_file):
     )
     body = rpl.render_comment_body(verdict=verdict, panel_summary_md="@/looks/like/a/path")
     assert not body.startswith("@/")
+
+
+_ABSENT = object()
+
+
+def _compose_with_files_reviewed(excl_file, files_reviewed, panel_exit_code=0):
+    rr = _range_ok(["a.py", "b.py"])
+    panel = _panel(rr, files_reviewed=files_reviewed)
+    if files_reviewed is _ABSENT:
+        del panel["files_reviewed"]
+    return rpl.compose_verdict(
+        range_result=rr,
+        panel=panel,
+        exclusions_path=excl_file,
+        run_id="r",
+        issue=1,
+        panel_exit_code=panel_exit_code,
+    )
+
+
+@pytest.mark.parametrize(
+    "files_reviewed",
+    [["a.py"], ["a.py", "b.py", "c.py"], _ABSENT, "a.py\nb.py"],
+    ids=["missing-file", "extra-file", "absent", "string"],
+)
+def test_the_panel_must_report_exactly_the_reviewed_list(excl_file, files_reviewed):
+    verdict = _compose_with_files_reviewed(excl_file, files_reviewed)
+
+    assert (verdict["result"], verdict["verdict_reason"]) == ("FAIL", "coverage-mismatch")
+
+
+def test_the_panel_reporting_the_reviewed_list_passes(excl_file):
+    verdict = _compose_with_files_reviewed(excl_file, ["a.py", "b.py"])
+
+    assert (verdict["result"], verdict["verdict_reason"]) == ("PASS", "")
+
+
+def test_panel_exit_nonzero_comes_before_a_files_reviewed_mismatch(excl_file):
+    verdict = _compose_with_files_reviewed(excl_file, ["a.py"], panel_exit_code=1)
+
+    assert (verdict["result"], verdict["verdict_reason"]) == ("FAIL", "panel-exit-nonzero")
 
 
 # --------------------------------------------------------------------------- #
@@ -1110,7 +1152,7 @@ def test_runner_and_verifier_agree_on_the_digest(tmp_path):
     rr = _derive_with(tmp_path, " lead.py", "\u00e9.py")
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=_REAL_EXCLUSIONS,
         run_id="r",
         issue=1,

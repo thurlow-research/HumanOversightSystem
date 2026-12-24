@@ -153,6 +153,7 @@ def _build_pass_body(
     is guaranteed consistent with what a real run would produce."""
     rr = _derive(root)
     panel = {
+        "files_reviewed": list(rr.reviewed),
         "chunks_attempted": 1,
         "chunks_completed": 1,
         "findings": {"total": 0, "tier1": 0, "tier2": 0, "tier1_undispositioned": 0},
@@ -653,7 +654,8 @@ def _fetch_release_diff(root: Path, names: list[str]) -> subprocess.CompletedPro
     return _run_fetch_diff(root)
 
 
-def _run_fetch_diff(root: Path) -> subprocess.CompletedProcess:
+def _run_fetch_diff(root: Path, after_pin: str = "") -> subprocess.CompletedProcess:
+    """`after_pin` runs between pinning BASE_SHA/HEAD_SHA and the fetch."""
     harness = root / "scripts" / "harness.sh"
     harness.write_text(
         "set -euo pipefail\n"
@@ -661,7 +663,8 @@ def _run_fetch_diff(root: Path) -> subprocess.CompletedProcess:
         + _shell_function("panel_fetch_diff")
         + "\nPANEL_MODE=release; RUN_DIR=.; \n"
         + 'BASE_SHA="$(git rev-parse v1.0.0)"; HEAD_SHA="$(git rev-parse HEAD)"\n'
-        + "panel_fetch_diff\n"
+        + after_pin
+        + "\npanel_fetch_diff\n"
     )
     return subprocess.run(
         ["bash", str(harness)],
@@ -724,3 +727,109 @@ def test_release_diff_shows_a_rename_as_delete_and_add(tmp_path):
     diff = (tmp_path / "pr.diff").read_text()
     assert "deleted file mode" in diff and "new file mode" in diff
     assert "rename from" not in diff
+
+
+def _commit_files(root: Path, files: dict[str, bytes]) -> None:
+    for name, content in files.items():
+        (root / name).write_bytes(content)
+    _git("add", "--", *files, cwd=root)
+    _git("commit", "-q", "-m", "files", cwd=root)
+
+
+def _release_repo(root: Path) -> None:
+    _init_tagged_repo(root)
+    _make_release_tree(root)
+
+
+def test_release_diff_ignores_a_minus_diff_attribute(tmp_path):
+    _release_repo(tmp_path)
+    _commit_files(tmp_path, {".gitattributes": b"*.py -diff\n", "a.py": b"secret = 1\n"})
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_text()
+    assert "+secret = 1\n" in diff and "+print('release candidate')\n" in diff
+    assert "Binary files" not in diff
+
+
+@pytest.mark.parametrize(
+    "key,attributes",
+    [("diff.external", b""), ("diff.hide.textconv", b"*.py diff=hide\n")],
+    ids=["external", "textconv"],
+)
+def test_release_diff_ignores_configured_diff_commands(tmp_path, key, attributes):
+    _release_repo(tmp_path)
+    _commit_files(tmp_path, {".gitattributes": attributes, "a.py": b"secret = 1\n"})
+    _git("config", key, "echo HIDDEN", cwd=tmp_path)
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_text()
+    assert "+secret = 1\n" in diff
+    assert "HIDDEN" not in diff
+
+
+def test_release_diff_of_a_binary_file_passes_through_chunk_diff(tmp_path):
+    _release_repo(tmp_path)
+    blob = b"".join(b"\x00\xff\xfe\r%d\n" % i for i in range(200))
+    _commit_files(tmp_path, {"blob.bin": blob})
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = (tmp_path / "pr.diff").read_bytes()
+    assert b"+\x00\xff\xfe\r199\n" in data
+    assert b"Binary files" not in data
+
+    chunked = subprocess.run(
+        [
+            sys.executable,
+            str(_REPO_ROOT / "scripts" / "oversight" / "panel_logic.py"),
+            "chunk-diff",
+            "--diff",
+            str(tmp_path / "pr.diff"),
+            "--cap",
+            "600",
+            "--out-dir",
+            str(tmp_path / "chunks"),
+        ],
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+    assert chunked.returncode == 0, chunked.stderr
+    manifest = json.loads((tmp_path / "chunks" / "chunk-manifest.json").read_text())
+    parts = [(tmp_path / "chunks" / c["path"]).read_bytes() for c in manifest["chunks"]]
+    assert all(len(p) <= 600 for p in parts)
+    # Every added line arrives in some part, byte for byte.
+    joined = b"".join(parts)
+    assert all(b"+" + line + b"\n" in joined for line in blob.split(b"\n")[:-1])
+
+
+def test_release_diff_refuses_when_head_moved_after_the_pin(tmp_path):
+    _release_repo(tmp_path)
+
+    res = _run_fetch_diff(tmp_path, after_pin="git commit -q --allow-empty -m later")
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "differs from the pinned range" in res.stdout
+    assert not (tmp_path / "pr.diff").exists()
+
+
+def test_release_diff_refuses_when_the_tag_moved_after_the_pin(tmp_path):
+    _release_repo(tmp_path)
+    _commit_files(tmp_path, {"a.py": b"x = 1\n"})
+    base = rpl.rev_parse("v1.0.0", cwd=str(tmp_path))
+    moved = rpl.rev_parse("HEAD~1", cwd=str(tmp_path))
+    head = rpl.rev_parse("HEAD", cwd=str(tmp_path))
+
+    res = _run_fetch_diff(tmp_path, after_pin="git tag -f v1.0.0 HEAD~1 >/dev/null")
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert f"derived range {moved}..{head} differs from the pinned range {base}..{head}" in (
+        res.stdout
+    )
+    assert not (tmp_path / "pr.diff").exists()

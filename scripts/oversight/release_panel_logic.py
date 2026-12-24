@@ -394,7 +394,11 @@ def compose_verdict(
         result = "NO-CONTENT"
     elif panel_exit_code != 0:
         result, verdict_reason = "FAIL", "panel-exit-nonzero"
-    elif len(reviewed) != range_result.files_in_range - range_result.files_excluded:
+    elif (
+        len(reviewed) != range_result.files_in_range - range_result.files_excluded
+        # What the panel says it reviewed, not only what the range lists (#2730).
+        or panel.get("files_reviewed") != reviewed
+    ):
         result, verdict_reason = "FAIL", "coverage-mismatch"
     elif coverage["chunks_attempted"] != coverage["chunks_completed"]:
         result, verdict_reason = "FAIL", "chunk-shortfall"

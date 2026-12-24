@@ -101,3 +101,51 @@ self-flag (RISK/CONFIDENCE/BLAST RADIUS).
 - The second review (Codex HIGH, CWE-252) found that a file named like the revision range makes `git diff` fail, and the workflow jobs then passed without scanning. All five jobs now pass `--` and fail when the diff fails. Three agy lows and unit-test's second patch went into the same commit. `oversight-gates.yml` has the same pattern: #2734.
 - The next full second review (agy and Codex) led to one more batch: the release panel uses a fresh CRITICAL result on exit 1, matches file names literally and lists them with `-z`; the workflow's inline Python runs with `-I` and names the base branch in full; `run_validators.sh` sets `GIT_LITERAL_PATHSPECS`; `run_review_chain.sh` quotes its command previews; the runbook collects names in an array.
 - The last batch (review round 5 of 5): `--no-renames` and `--` in the release file list, a refusal when that `git diff` fails or a name holds a line break, only CRITICAL adopted on exit 1, full names for `origin/main`, and a stricter result check in the workflow. Older gaps the second review raised went to #2734, #2735 and #2335.
+
+## Re-entry after the bounce of PR #2736
+
+The overseer's second review found two high gaps in the release panel. The human-proxy ruled that both are fixed here, and that nothing else is added. The worker sent the `coder` this brief:
+
+```
+Issue #2730, re-entry after bounce #1 of PR #2736. Branch worker-2730-validator-callers-rebounce-*
+is checked out at 0c2f32db3. Do not switch branches, stash, or check out other refs. Commit nothing.
+Do not touch .claude/agents/**, docs/** or prompts/** (the worker edits those). Tier HIGH: protected
+files. Human-proxy ruling: fix exactly these two findings, nothing else. The PR is at its 15-file
+limit, so change ONLY the four files named below. If a fix needs a redesign, stop and report.
+
+CODE
+F2 (CWE-693). scripts/run_panel.sh, panel_fetch_diff, release branch: the `git diff` honours the
+   repository's .gitattributes, so `*.py -diff` leaves reviewers with "Binary files differ". Add
+   --text --no-ext-diff --no-textconv, and say why in the comment above it. Check that chunk-diff in
+   scripts/oversight/panel_logic.py copes with raw non-UTF-8 and NUL bytes, which --text can now
+   emit for a real binary file. If it does not, report that; do not edit panel_logic.py.
+F3 (CWE-367). The release range is derived twice (run_release_panel.sh, then panel_fetch_diff).
+   a. panel_fetch_diff, release branch: after derive-range, die when the derived base_sha or head_sha
+      differs from BASE_SHA or HEAD_SHA. Name both ranges in the message.
+   b. scripts/oversight/release_panel_logic.py, compose_verdict: result FAIL, reason
+      "coverage-mismatch" (the existing slug, so no contract change), when the panel's files_reviewed
+      is not exactly the range's reviewed list. A missing or non-list value also fails. Keep the
+      existing clause order otherwise; NO-CONTENT and panel-exit-nonzero still come first.
+   verify_verdict is unchanged.
+
+TESTS (tests/oversight/test_release_panel_shell.py and test_release_panel_logic.py only; each must
+fail when the line it covers is reverted; no network; no leaked temp files)
+- F2: a committed .gitattributes with `*.py -diff`: the changed source lines are in pr.diff and
+  "Binary files" is not. A diff.external command and a textconv driver set in the temp repo's config
+  do not alter the diff. A real binary file in the range passes through the real chunk-diff.
+- F3a: HEAD moved after BASE_SHA/HEAD_SHA were pinned: refused, and no pr.diff. The same for a moved
+  tag. Both comparisons need their own killing test.
+- F3b: a missing file, an extra file, files_reviewed absent, and a string value each FAIL with
+  coverage-mismatch; an equal list passes. A mismatch with panel exit 1 still says
+  panel-exit-nonzero. Existing fixtures need files_reviewed: give the helpers the range's own list,
+  and do not weaken an assertion.
+Do reversion checks in a copy made with mktemp -d, never in the working tree.
+
+RUN: every tests/ file that names run_panel.sh or release_panel_logic.py, at most 4 processes at once,
+with scripts/oversight/.venv/bin/python -m pytest -q -p no:cacheprovider; black, isort, flake8 and
+mypy as the gates run them on the changed Python files; bash_check.sh on run_panel.sh.
+
+REPORT in .claudetmp/2730/coder-report-r6.md and in your reply: files changed, tests and what each
+covers, reversion results, anything skipped, any deviation, and the AGENTS.md self-flag
+(RISK/CONFIDENCE/BLAST RADIUS).
+```

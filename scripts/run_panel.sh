@@ -340,6 +340,14 @@ panel_fetch_diff() {
     range_json="$(python3 "$release_logic" derive-range --exclusions "$excl")" \
       || die "release mode: range derivation refused — run via run_release_panel.sh"
 
+    # The panel reviews BASE_SHA..HEAD_SHA, but the file list is derived again
+    # here: refuse if HEAD or the tag moved between the two derivations (#2730).
+    local derived_base derived_head
+    derived_base="$(printf '%s' "$range_json" | jq -r '.base_sha')"
+    derived_head="$(printf '%s' "$range_json" | jq -r '.head_sha')"
+    [[ "$derived_base" == "$BASE_SHA" && "$derived_head" == "$HEAD_SHA" ]] \
+      || die "release mode: derived range ${derived_base}..${derived_head} differs from the pinned range ${BASE_SHA}..${HEAD_SHA} — HEAD or the tag moved; re-run run_release_panel.sh"
+
     REVIEWED=()
     while IFS= read -r f; do
       [[ -n "$f" ]] && REVIEWED+=("$f")
@@ -354,7 +362,11 @@ panel_fetch_diff() {
     # --no-renames, as in changed_files: the patch and the listed paths agree.
     # --literal-pathspecs: a file named ":(exclude)x" or "*" is a name, not a
     # pattern that could drop another file from the reviewed diff (#2730).
-    git --literal-pathspecs diff --no-renames "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
+    # --text: .gitattributes comes with the tree under review, and "*.py -diff"
+    # would leave the reviewers only "Binary files differ". --no-ext-diff and
+    # --no-textconv: a configured diff driver would replace or rewrite the
+    # changed lines (#2730).
+    git --literal-pathspecs diff --no-renames --text --no-ext-diff --no-textconv "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
       || die "release mode: git diff failed for ${BASE_SHA}..${HEAD_SHA} (#1340 C5)"
     [[ -s "$DIFF_FILE" ]] \
       || die "release mode: git diff produced an empty file for a non-empty reviewed file set (#1340 C5) — refusing to review nothing while attesting full coverage"
