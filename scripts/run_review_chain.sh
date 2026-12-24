@@ -15,7 +15,7 @@
 #   1. Explicit paths   bare positional args, or after `--` — passed to validators as-is
 #   2. --since-main     auto-detect via `git diff origin/main..HEAD --name-only`
 #   3. --since-tag      auto-detect via `git diff <last-tag>..HEAD --name-only`;
-#                       falls back to HEAD~1..HEAD (with a warning) when no tag exists
+#                       falls back to HEAD~1..HEAD (with a warning) when no usable tag exists
 #   Default when no paths and no --since-* flag: --since-tag.
 #   --since-tag and --since-main cannot be combined. All changed files are passed
 #   unfiltered; the validators handle file-type filtering themselves.

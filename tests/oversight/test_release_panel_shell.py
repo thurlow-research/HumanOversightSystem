@@ -605,6 +605,7 @@ def test_release_floor_follows_the_validator_exit_code(tmp_path, exit_code, writ
     assert res.returncode == 0, res.stdout + res.stderr
     assert f"TIER={tier} FLOOR={floor}" in res.stdout
     assert ("refused its arguments" in res.stdout) == (exit_code == 2)
+    assert ("(run_validators.sh exit 1)" in res.stdout) == (exit_code == 1)
     argv = (tmp_path / "argv.bin").read_bytes().decode().split("\0")[:-1]
     assert argv == ["--", *_OPTION_NAMES]
 

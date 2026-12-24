@@ -434,7 +434,9 @@ panel_risk_floor() {
       fi
     fi
     if [[ "$VALIDATOR_TIER" == "unavailable" ]]; then
-      warn "release mode: validator composite unavailable or stale — recorded as 'unavailable' in the verdict; the deterministic floor and the MEDIUM clamp still apply"
+      local rv_note=""
+      [[ "$rv_rc" -eq 0 ]] || rv_note=" (run_validators.sh exit $rv_rc)"
+      warn "release mode: validator composite unavailable or stale${rv_note} — recorded as 'unavailable' in the verdict; the deterministic floor and the MEDIUM clamp still apply"
     else
       FLOOR="$(max_risk "$FLOOR" "$VALIDATOR_TIER")"
     fi

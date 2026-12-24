@@ -97,3 +97,4 @@ self-flag (RISK/CONFIDENCE/BLAST RADIUS).
 
 - The worker asked for one change: `RESULT_CHECK` is defined once in the workflow-level `env`, not once per job.
 - The migration job now passes only files that still exist. Without that, a PR that only deletes files would newly fail a required check.
+- Review round 1 (all lanes approved) sent one batch: unit-test's patch that kills 20 surviving mutants, `##[` escaped in printed errors, `PYTHONSAFEPATH=1` on three score lines, the exit code in the panel's warning, and corrected usage text.

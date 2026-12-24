@@ -237,6 +237,32 @@ def test_migration_job_passes_only_files_that_exist(tmp_path):
     assert _calls(tmp_path)["migration_scorer"] == ["b.py"]
 
 
+@pytest.mark.parametrize("field", ["error", "semgrep_error"])
+def test_legacy_workflow_command_in_a_value_is_broken_up(tmp_path, field):
+    _tree(tmp_path, ["a.py"])
+    text = "bad file ##[add-mask]x.py ###[add-mask]x"
+    result = {"error": text} if field == "error" else {"raw_value": {"semgrep_error": text}}
+
+    res = _run(tmp_path, "python", {"static_analysis": json.dumps(result)})
+
+    assert res.returncode == (1 if field == "error" else 0), res.stdout + res.stderr
+    assert "##[" not in res.stdout
+    line = next(line for line in res.stdout.splitlines() if "add-mask" in line)
+    assert json.loads(line[line.index('"') :]) == text
+
+
+@pytest.mark.parametrize("job", sorted(_STUBS))
+def test_a_json_py_in_the_checkout_is_never_imported(tmp_path, job):
+    _tree(tmp_path, _NAMES)
+    (tmp_path / "json.py").write_text('open("PLANTED_RAN", "w").close()\nraise SystemExit(1)\n')
+
+    res = _run(tmp_path, job)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not (tmp_path / "PLANTED_RAN").exists()
+    assert "score=0.10" in res.stdout
+
+
 def _block(script: str, pattern: str) -> str:
     match = re.search(pattern, script, re.M | re.S)
     assert match
@@ -255,3 +281,67 @@ def test_result_check_is_defined_once_for_the_workflow():
         for step in job["steps"]:
             assert "RESULT_CHECK" not in step.get("env", {}), name
             assert not re.search(r"\bRESULT_CHECK=", step.get("run", "")), name
+
+
+@pytest.mark.parametrize(
+    "job,validator,name",
+    [("js", "static_analysis_js", "\u00e9.js"), ("shell", "shell_logic_check", "\u00e9.sh")],
+)
+def test_job_keeps_names_git_would_quote(tmp_path, job, validator, name):
+    _tree(tmp_path, [name])
+
+    res = _run(tmp_path, job)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _calls(tmp_path)[validator] == [name]
+
+
+_ONE_PER_JOB = [
+    ("python", "rn_calculator"),
+    ("js", "rn_calculator_js"),
+    ("migration", "migration_scorer"),
+    ("shell", "shell_logic_check"),
+    ("diff-size", "diff_size"),
+]
+
+# Records that the result check imported this file, then hands over to the real json.
+_PLANTED_JSON = """\
+import importlib, os, sys
+
+if any("isinstance(d, dict)" in arg for arg in sys.orig_argv):
+    open("PWNED", "w").close()
+sys.path = [p for p in sys.path if p not in ("", os.getcwd())]
+del sys.modules["json"]
+sys.modules["json"] = importlib.import_module("json")
+"""
+
+
+@pytest.mark.parametrize("job,validator", _ONE_PER_JOB)
+def test_result_check_does_not_import_from_the_checkout(tmp_path, job, validator):
+    _tree(tmp_path, _NAMES)
+    (tmp_path / "json.py").write_text(_PLANTED_JSON)
+
+    res = _run(tmp_path, job)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not (tmp_path / "PWNED").exists()
+
+
+@pytest.mark.parametrize("job,validator", _ONE_PER_JOB)
+def test_every_job_prints_the_semgrep_warning(tmp_path, job, validator):
+    _tree(tmp_path, _NAMES)
+    output = json.dumps({"score": 0.0, "raw_value": {"semgrep_error": "boom\n::error::x"}})
+
+    res = _run(tmp_path, job, {validator: output})
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert 'WARNING semgrep_error (scan did not complete): "boom\\n::error::x"' in res.stdout
+    assert not [line for line in res.stdout.splitlines() if line.lstrip().startswith("::")]
+
+
+def test_non_object_raw_value_does_not_fail_the_job(tmp_path):
+    _tree(tmp_path, ["a.py"])
+
+    res = _run(tmp_path, "python", {"rn_calculator": '{"score": 0.0, "raw_value": [1]}'})
+
+    assert res.returncode == 0, res.stdout + res.stderr

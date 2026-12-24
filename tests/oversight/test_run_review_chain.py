@@ -140,6 +140,7 @@ def test_empty_range_warns_and_passes_no_files(tmp_path):
 
     assert res.returncode == 0, res.stdout + res.stderr
     assert "diff range was empty" in res.stdout
+    assert "changed file(s) detected" not in res.stdout
     assert _argv(tmp_path) == ["--"]
 
 
@@ -155,5 +156,73 @@ def test_renamed_annotated_tag_falls_back_to_the_previous_commit(tmp_path):
     res = _chain(tmp_path)
 
     assert res.returncode == 0, res.stdout + res.stderr
+    assert "no usable git tag reachable from HEAD" in res.stdout
     assert "falling back to HEAD~1..HEAD" in res.stdout
+    assert _argv(tmp_path) == ["--", "two.py"]
+
+
+def test_names_with_spaces_and_backslashes_are_kept_exactly(tmp_path):
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "base")
+    names = [" lead.py", "a\\b.py", "trail.py "]  # git's sort order
+    commit_files(tmp_path, {name: "x = 1\n" for name in names})
+    _tree(tmp_path)
+
+    res = _chain(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _argv(tmp_path) == ["--", *names]
+
+
+def test_tag_is_not_read_as_a_branch_of_the_same_path(tmp_path):
+    # A bare "heads/side" resolves to the branch refs/heads/side before the tag.
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "heads/side")
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    _git(tmp_path, "branch", "side")
+    _tree(tmp_path)
+
+    res = _chain(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _argv(tmp_path) == ["--", "mod.py"]
+
+
+def test_commit_id_that_is_also_a_file_name_still_diffs(tmp_path):
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "base")
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(tmp_path), check=True, capture_output=True, text=True
+    ).stdout.strip()
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    (tmp_path / sha).write_text("x\n")
+    _tree(tmp_path)
+
+    res = _chain(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _argv(tmp_path) == ["--", "mod.py"]
+
+
+def test_a_look_alike_ref_does_not_make_a_renamed_tag_usable(tmp_path):
+    # show-ref without --verify matches any ref that ends in refs/tags/<name>.
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "-a", "-m", "t", "original")
+    _git(tmp_path, "update-ref", "refs/tags/renamed", "refs/tags/original")
+    _git(tmp_path, "tag", "-d", "original")
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    commit_files(tmp_path, {"two.py": "x = 2\n"})
+    described = subprocess.run(
+        ["git", "describe", "--tags", "--abbrev=0"],
+        cwd=str(tmp_path),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    _git(tmp_path, "update-ref", f"refs/heads/refs/tags/{described}", "HEAD")
+    _tree(tmp_path)
+
+    res = _chain(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
     assert _argv(tmp_path) == ["--", "two.py"]

@@ -610,3 +610,41 @@ def test_renamed_annotated_tag_does_not_make_the_change_look_empty(tmp_path):
     argv = _diff_size_argv(tmp_path)
 
     assert argv[argv.index("--changed-file-list") + 1 :] == ["two.py"]
+
+
+def test_a_look_alike_ref_does_not_make_a_renamed_tag_usable(tmp_path):
+    # show-ref without --verify matches any ref that ends in refs/tags/<name>.
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "-a", "-m", "t", "original")
+    _git(tmp_path, "update-ref", "refs/tags/renamed", "refs/tags/original")
+    _git(tmp_path, "tag", "-d", "original")
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    commit_files(tmp_path, {"two.py": "x = 2\n"})
+    described = subprocess.run(
+        ["git", "describe", "--tags", "--abbrev=0"],
+        cwd=str(tmp_path),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    _git(tmp_path, "update-ref", f"refs/heads/refs/tags/{described}", "HEAD")
+
+    argv = _diff_size_argv(tmp_path)
+
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["two.py"]
+
+
+def test_reading_a_validators_error_does_not_import_from_the_checkout(tmp_path):
+    init_repo(tmp_path)
+    (tmp_path / "json.py").write_text(
+        "import importlib, os, sys\n"
+        'if any("isinstance(d, dict)" in arg for arg in sys.orig_argv):\n'
+        '    open("PWNED", "w").close()\n'
+        'sys.path = [p for p in sys.path if p not in ("", os.getcwd())]\n'
+        'del sys.modules["json"]\n'
+        'sys.modules["json"] = importlib.import_module("json")\n'
+    )
+
+    _run_with_failing_validator(tmp_path, "diff_size.py", "exit 1")
+
+    assert not (tmp_path / "PWNED").exists()

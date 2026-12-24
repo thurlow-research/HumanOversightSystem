@@ -132,8 +132,10 @@ concurrency:
 
 env:
   # Exit 0 is not enough: a validator reports a failed scan in "error".
-  # Values are printed JSON-escaped, on one line, after our own text, so a
-  # file name inside one cannot start a workflow command.
+  # The two values this prints (which may hold a file name) are JSON-escaped,
+  # so each stays on one line after our own text and cannot begin a "::"
+  # command; "##[", which the runner reads anywhere in a line, is broken up.
+  # Nothing else the jobs print is covered by this.
   RESULT_CHECK: |
     import json, sys
     try:
@@ -144,11 +146,11 @@ env:
         print("    error: output is not a JSON object")
         sys.exit(1)
     if d.get("error"):
-        print("    error: " + json.dumps(d["error"]))
+        print("    error: " + json.dumps(d["error"]).replace("##[", "#\\u0023["))
         sys.exit(1)
     raw = d.get("raw_value")
     if isinstance(raw, dict) and raw.get("semgrep_error"):
-        print("  WARNING semgrep_error (scan did not complete): " + json.dumps(raw["semgrep_error"]))
+        print("  WARNING semgrep_error (scan did not complete): " + json.dumps(raw["semgrep_error"]).replace("##[", "#\\u0023["))
 
 jobs:
   oversight-validator-python:
@@ -452,7 +454,7 @@ jobs:
               rm -f "$out" "$err"
               exit 1
             fi
-            score=$("$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
+            score=$(PYTHONSAFEPATH=1 "$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  migration_risk           score=$score"
             if [[ -n "$note" ]]; then echo "$note"; fi
             rm -f "$out" "$err"
@@ -523,7 +525,7 @@ jobs:
               rm -f "$out" "$err"
               exit 1
             fi
-            score=$("$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
+            score=$(PYTHONSAFEPATH=1 "$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  shell_logic              score=$score"
             if [[ -n "$note" ]]; then echo "$note"; fi
             rm -f "$out" "$err"
@@ -602,7 +604,7 @@ jobs:
               rm -f "$out" "$err"
               exit 1
             fi
-            score=$("$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
+            score=$(PYTHONSAFEPATH=1 "$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  diff_size                score=$score"
             cat "$err"
             if [[ -n "$note" ]]; then echo "$note"; fi

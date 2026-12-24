@@ -225,3 +225,12 @@ def test_run_second_review_step_runs_nothing(tmp_path, value):
     assert "has no range in audit log" in res.stdout
     assert not (tmp_path / "PWNED").exists()
     assert not (tmp_path / "VENDOR_CALLED").exists()
+
+
+def test_injection_ending_in_digits_is_rejected(tmp_path):
+    root = _write_records(tmp_path, [_ev("step-head", 1, SHA1)])
+
+    res = _get_range(root, "BASH_VERSINFO[$(touch PWNED)]||1")
+
+    assert (res.returncode, res.stdout, res.stderr) == (0, "", "")
+    assert not (root / "PWNED").exists()
