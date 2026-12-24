@@ -52,6 +52,16 @@ def make_result(
     }
 
 
+def tool_path_args(files: list[str]) -> list[str]:
+    """Changed file names as the trailing path arguments of an external tool.
+
+    A name is data from the branch under review (#2728, CWE-88). "--" ends
+    option parsing; "./" also covers tools that rescan a name after "--" or
+    expand "@file" as an argument file.
+    """
+    return ["--", *(f"./{f}" if f.startswith(("-", "@")) else f for f in files)]
+
+
 def normalize(value: float, low: float, high: float) -> float:
     """Linear normalize value to [0, 1] between low (→0) and high (→1)."""
     if high <= low:

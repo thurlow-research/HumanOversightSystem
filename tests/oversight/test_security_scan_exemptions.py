@@ -1033,8 +1033,9 @@ _SEMGREP_FLAG = re.compile(r"(?:--config|-[cf])(?:=.*)?", re.DOTALL)
 # launches.
 _SEMGREP_CALL_SITES = {
     "scripts/oversight/validators/static_analysis.py": [
-        "['semgrep', '--config', 'p/django', '--json', '--quiet'] + files",
-        "['semgrep', '--version']",
+        "['semgrep', '--config', 'p/django', '--json', '--quiet'] + "
+        "['--metrics=off', '--disable-version-check'] + tool_path_args(files)",
+        "['semgrep', '--version', '--disable-version-check']",
         # Not launches: user-facing text passed to a call. The shell-word rule cannot
         # tell it from a command string, so it is pinned verbatim; a changed message
         # fails PR9c and is reviewed there.
@@ -1045,7 +1046,11 @@ _SEMGREP_CALL_SITES = {
         "severity='medium')",
     ],
     "scripts/oversight/validators/static_analysis_js.py": [
-        "['semgrep', '--config', str(_RULESET), '--json', '--quiet'] + files",
+        "['semgrep', '--config', str(_RULESET), '--json', '--quiet'] + "
+        "['--metrics=off', '--disable-version-check'] + tool_path_args(files)",
+        # Not a launch: the failed-scan checklist text, pinned like the one above.
+        "checklist_items=[f'⚠ semgrep did not complete ({error}) — this is not a clean "
+        "JS/TS scan result; verify manually']",
     ],
 }
 # static_analysis.py counts 2: the semgrep --config plus bandit's `-f json`.
@@ -1519,6 +1524,17 @@ def test_pr9i2_a_second_launch_in_a_call_site_file_breaks_the_pin():
         'run(["semgrep", "--config", "p/django"] + files)\nrun(["semgrep", "ci"])'
     )
     assert extra != pinned and len(extra) == len(pinned) + 1
+
+
+def test_pr9c2_pinned_scan_calls_pass_files_through_tool_path_args():
+    # #2728: a changed file name must never be readable as a semgrep option.
+    for rel, pins in _SEMGREP_CALL_SITES.items():
+        scans = [pin for pin in pins if pin.startswith("['semgrep', '--config'")]
+        assert len(scans) == 1, rel
+        # The network-call switches sit before "--", or semgrep reads them as paths.
+        assert scans[0].endswith(
+            "+ ['--metrics=off', '--disable-version-check'] + tool_path_args(files)"
+        ), rel
 
 
 def test_pr9i3_real_call_sites_are_extracted_by_the_ast_not_the_pin_text():

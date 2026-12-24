@@ -32,7 +32,7 @@ import sys as _hos_sys
 from pathlib import Path
 
 _hos_sys.path.insert(0, str(_hos_pl.Path(__file__).resolve().parent))
-from schema import WEIGHTS, make_finding, make_result, normalize  # noqa: E402
+from schema import WEIGHTS, make_finding, make_result, normalize, tool_path_args  # noqa: E402
 
 
 def _run_bandit(files: list[str]) -> tuple[list[dict], str | None]:
@@ -57,7 +57,7 @@ def _run_bandit(files: list[str]) -> tuple[list[dict], str | None]:
     """
     try:
         result = subprocess.run(
-            ["bandit", "-q", "-f", "json", "-ll", "-ii"] + files,
+            ["bandit", "-q", "-f", "json", "-ll", "-ii"] + tool_path_args(files),
             capture_output=True,
             text=True,
         )
@@ -85,12 +85,30 @@ def _run_semgrep(files: list[str]) -> tuple[list[dict], str, str | None]:
     callers must surface, not silently score as clean) (#1369).
     """
     try:
-        subprocess.run(["semgrep", "--version"], capture_output=True, check=True)
+        # Semgrep's version check and metrics calls stall for minutes on a bad
+        # network, past our timeouts; both are switched off (#2728).
+        subprocess.run(
+            ["semgrep", "--version", "--disable-version-check"],
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
     except (FileNotFoundError, subprocess.CalledProcessError):
         return [], "not_installed", None
+    except subprocess.TimeoutExpired:
+        return (
+            [],
+            "error",
+            (
+                "semgrep --version timed out after 15s — semgrep is installed but hung, "
+                "cannot assess this signal"
+            ),
+        )
     try:
         result = subprocess.run(
-            ["semgrep", "--config", "p/django", "--json", "--quiet"] + files,
+            ["semgrep", "--config", "p/django", "--json", "--quiet"]
+            + ["--metrics=off", "--disable-version-check"]
+            + tool_path_args(files),
             capture_output=True,
             text=True,
             timeout=60,
@@ -106,14 +124,20 @@ def _run_semgrep(files: list[str]) -> tuple[list[dict], str, str | None]:
     # checked, so a broken scan that still emitted a valid-but-empty JSON
     # document (e.g. a rule-load or engine error) read as "ran clean" (#1369).
     if result.returncode not in (0, 1):
-        return [], "error", (
-            f"semgrep exited {result.returncode} — scan failed, cannot assess this signal"
+        return (
+            [],
+            "error",
+            (f"semgrep exited {result.returncode} — scan failed, cannot assess this signal"),
         )
     scan_errors = data.get("errors", [])
     if scan_errors:
-        return [], "error", (
-            f"semgrep reported {len(scan_errors)} scan error(s) — partial scan, "
-            "cannot assess this signal"
+        return (
+            [],
+            "error",
+            (
+                f"semgrep reported {len(scan_errors)} scan error(s) — partial scan, "
+                "cannot assess this signal"
+            ),
         )
     return data.get("results", []), "ok", None
 
@@ -169,9 +193,7 @@ def analyse_files(file_paths: list[str]) -> dict:
         )
 
     weighted_findings = (
-        _HIGH_FINDING_WEIGHT * len(high_findings)
-        + len(medium_findings)
-        + len(semgrep_results)
+        _HIGH_FINDING_WEIGHT * len(high_findings) + len(medium_findings) + len(semgrep_results)
     )
     score = normalize(weighted_findings, 0, 10)
 
@@ -190,7 +212,10 @@ def analyse_files(file_paths: list[str]) -> dict:
         # A failed scan must not read the same as "semgrep ran clean" (#1087) —
         # flag it on the checklist so a reviewer knows the semgrep_count above
         # reflects a broken tool, not a swept file.
-        checklist.append(f"⚠ semgrep did not complete ({semgrep_error}) — semgrep_count above is not a clean scan result; verify manually")
+        checklist.append(
+            f"⚠ semgrep did not complete ({semgrep_error}) — semgrep_count above is not a "
+            "clean scan result; verify manually"
+        )
 
     raw_value = {
         "bandit_high_count": len(high_findings),

@@ -95,7 +95,11 @@ esac
 PY_FILES=()
 for f in "${FILES[@]}"; do
     case "$f" in
-        *.py) PY_FILES+=("$f") ;;
+        *.py)
+            # mypy expands "@name" as an argument file, even after "--" (#2728).
+            [[ "$f" == @* ]] && f="./$f"
+            PY_FILES+=("$f")
+            ;;
     esac
 done
 
@@ -110,7 +114,7 @@ if [[ ${#PY_FILES[@]} -eq 0 ]]; then
     fi
 elif [[ ! -x "$VENV_BIN/mypy" ]]; then
     echo "SKIP: mypy not in oversight venv (run: ./scripts/oversight/ensure_venv.sh)"
-elif "$VENV_BIN/mypy" --ignore-missing-imports --no-error-summary "${PY_FILES[@]}"; then
+elif "$VENV_BIN/mypy" --ignore-missing-imports --no-error-summary -- "${PY_FILES[@]}"; then
     echo "OK: no type errors"
 else
     ERRORS=$((ERRORS + 1))

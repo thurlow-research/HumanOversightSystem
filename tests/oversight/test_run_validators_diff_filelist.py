@@ -19,13 +19,22 @@ directly, deterministically, and without external tooling.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from tests.oversight.run_validators_harness import (
+    OUT_REL,
+    argv_fingerprint,
+    commit_files,
+    hermetic_run,
+    init_repo,
+)
 from tests.tmp_hygiene import child_env
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -143,3 +152,326 @@ def test_diff_package_json_only_routes_to_pkg_json_files(tmp_path):
     assert split["PKG_JSON_FILES"] == ["package.json"]
     assert split["JS_FILES"] == []
     assert "package.json" in split["ALL_FILES"]
+
+
+# ── option-shaped names (#2728) ───────────────────────────────────────────────
+
+
+def _run_filelist_names(cwd: Path, *names: str) -> dict[str, list[str]]:
+    env = {**os.environ, "RUN_VALIDATORS_FILELIST_ONLY": "1"}
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), *names],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+    assert res.returncode == 0, res.stderr
+    split: dict[str, list[str]] = {}
+    for line in res.stdout.splitlines():
+        key, tab, val = line.partition("\t")
+        if tab:
+            split.setdefault(key, []).append(val)
+    return split
+
+
+def test_option_shaped_names_are_prefixed_in_every_list(tmp_path):
+    names = ["--zz.py", "--output=v.js", "-run.sh", "@a.py", "ok.py", "d/-b.py", "-gone.py"]
+    (tmp_path / "d").mkdir()
+    for name in names[:-1]:
+        (tmp_path / name).write_text("x = 1\n")
+
+    split = _run_filelist_names(tmp_path, *names)
+
+    assert split["ALL_FILES"] == [
+        "./--zz.py",
+        "./--output=v.js",
+        "./-run.sh",
+        "@a.py",
+        "ok.py",
+        "d/-b.py",
+        "./-gone.py",
+    ]
+    assert split["PY_FILES"] == ["./--zz.py", "@a.py", "ok.py", "d/-b.py"]
+    assert split["JS_FILES"] == ["./--output=v.js"]
+
+
+def test_rn_calculator_scores_the_prefixed_name(tmp_path):
+    """Unprefixed, parse_known_args drops '--zz.py' and nothing is scored."""
+    (tmp_path / "--zz.py").write_text(
+        "def f(a):\n    for x in a:\n        for y in x:\n            print(y)\n"
+    )
+    py_files = _run_filelist_names(tmp_path, "--zz.py")["PY_FILES"]
+    res = subprocess.run(
+        [sys.executable, str(_REPO / "scripts/oversight/validators/rn_calculator.py"), *py_files],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+        check=True,
+    )
+    result = json.loads(res.stdout)
+    assert result["error"] is None, result
+    assert "./--zz.py" in res.stdout
+
+
+def test_diff_value_starting_with_dash_is_refused_before_git(tmp_path):
+    """Changed files named "--diff" and "--output=victim", passed by name."""
+    _init_repo(tmp_path)
+    (tmp_path / "victim").write_text("keep\n")
+    (tmp_path / "ok.py").write_text("x = 1\n")
+    (tmp_path / "seed.txt").write_text("changed\n")  # gives git diff output to write
+    env = {**os.environ, "RUN_VALIDATORS_FILELIST_ONLY": "1"}
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--diff", "--output=victim", "ok.py"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "begins with '-'" in res.stderr
+    assert (tmp_path / "victim").read_text() == "keep\n"
+
+
+# ── argument parsing when names look like selectors (#2728) ───────────────────
+
+
+def _stale_summary(cwd: Path) -> Path:
+    summary = cwd / OUT_REL / "summary.json"
+    summary.parent.mkdir(parents=True)
+    summary.write_text('{"tier": "LOW"}')
+    return summary
+
+
+def _tree_with_step_head(root: Path) -> Path:
+    """A copy of the scripts whose audit log holds a step-head record.
+
+    get_step_range reaches its arithmetic only when such a record exists, and a
+    CI checkout has none.
+    """
+    tree = root / "scripts" / "oversight"
+    shutil.copytree(_SCRIPT.parent, tree, ignore=shutil.ignore_patterns(".venv", "__pycache__"))
+    python3 = tree / ".venv" / "bin" / "python3"
+    python3.parent.mkdir(parents=True)
+    python3.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n')
+    python3.chmod(0o755)
+    record = root / "audit" / "log" / "2026" / "01" / "x-step-head-0.json"
+    record.parent.mkdir(parents=True)
+    record.write_text('{"event":"step-head","step":1,"head_sha":"abc123"}\n')
+    return tree / _SCRIPT.name
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "0||BASH_VERSINFO[$(touch PWNED)]",
+        "0||BASH_VERSINFO[$(touch PWNED)]+0",  # ends in a digit
+    ],
+)
+def test_step_value_cannot_run_a_command(tmp_path, value):
+    script = _tree_with_step_head(tmp_path / "tree")
+    work = tmp_path / "work"
+    work.mkdir()
+    init_repo(work)
+
+    res = hermetic_run(work, "seed.txt", "--step", value, script=script)
+
+    assert not (work / "PWNED").exists()
+    assert res.returncode == 2, res.stdout + res.stderr
+
+
+def test_refusal_creates_the_fail_closed_summary(tmp_path):
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--step", "x"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    summary = json.loads((tmp_path / OUT_REL / "summary.json").read_text())
+    assert (summary["tier"], summary["composite_score"]) == ("CRITICAL", 1.0)
+
+
+def test_double_dash_with_no_paths_is_accepted_after_diff(tmp_path):
+    _init_repo(tmp_path)
+    (tmp_path / "seed.txt").write_text("changed\n")
+
+    split = _run_filelist_names(tmp_path, "--diff", "HEAD", "--")
+
+    assert split["ALL_FILES"] == ["seed.txt"]
+
+
+@pytest.mark.parametrize(
+    "args,reason",
+    [
+        (["--step"], "non-negative integer"),
+        (["--step", ""], "non-negative integer"),
+        (["--step", "3b"], "non-negative integer"),
+        (["--step", "08"], "non-negative integer"),
+        (["--step", "3", "--step", "7"], "more than once"),
+        (["--diff"], "requires a <ref>"),
+        (["--diff", "--output=victim"], "begins with '-'"),
+        (["--diff", "HEAD", "--diff", "HEAD"], "more than once"),
+        (["--diff", "HEAD", "ok.py"], "explicit paths"),
+        (["ok.py", "--diff", "HEAD"], "explicit paths"),
+        (["--diff", "HEAD", "--", "ok.py"], "explicit paths"),
+    ],
+)
+def test_refusal_exits_2_and_replaces_a_stale_summary(tmp_path, args, reason):
+    _init_repo(tmp_path)
+    (tmp_path / "ok.py").write_text("x = 1\n")
+    summary = _stale_summary(tmp_path)
+    env = {**os.environ, "RUN_VALIDATORS_FILELIST_ONLY": "1"}
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), *args],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert reason in res.stderr
+    assert json.loads(summary.read_text())["tier"] == "CRITICAL"
+
+
+def test_numeric_step_is_accepted(tmp_path):
+    (tmp_path / "ok.py").write_text("x = 1\n")
+    assert _run_filelist_names(tmp_path, "--step", "3", "ok.py")["ALL_FILES"] == ["ok.py"]
+
+
+def test_after_double_dash_every_argument_is_a_path(tmp_path):
+    names = ["--diff", "--step", "--help.py"]
+    for name in names:
+        (tmp_path / name).write_text("x = 1\n")
+
+    split = _run_filelist_names(tmp_path, "--", *names)
+
+    assert split["ALL_FILES"] == ["./--diff", "./--step", "./--help.py"]
+    assert split["PY_FILES"] == ["./--help.py"]
+
+
+_QUOTED_BY_GIT = ["é.py", 'q"uote.py']
+
+
+def test_diff_keeps_names_git_would_quote(tmp_path):
+    _init_repo(tmp_path)
+    commit_files(tmp_path, {name: "x = 1\n" for name in _QUOTED_BY_GIT})
+
+    split = _run_filelist(tmp_path, "HEAD~1")
+
+    assert sorted(split["PY_FILES"]) == sorted(_QUOTED_BY_GIT)
+
+
+def test_diff_size_list_keeps_names_git_would_quote(tmp_path):
+    init_repo(tmp_path)
+    commit_files(tmp_path, {name: "x = 1\n" for name in _QUOTED_BY_GIT})
+
+    res = hermetic_run(tmp_path, *_QUOTED_BY_GIT)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    (argv,) = [call for call in argv_fingerprint(tmp_path) if call[0] == "diff_size.py"]
+    assert sorted(argv[argv.index("--changed-file-list") + 1 :]) == sorted(_QUOTED_BY_GIT)
+
+
+@pytest.mark.parametrize("value", ["-p", "--stat"])
+def test_diff_value_that_is_any_git_option_is_refused(tmp_path, value):
+    _init_repo(tmp_path)
+    env = {**os.environ, "RUN_VALIDATORS_FILELIST_ONLY": "1"}
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--diff", value],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "begins with '-'" in res.stderr
+
+
+def test_diff_ref_with_an_inner_dash_is_accepted(tmp_path):
+    _init_repo(tmp_path)
+    subprocess.run(["git", "branch", "my-base"], cwd=str(tmp_path), check=True)
+    (tmp_path / "seed.txt").write_text("changed\n")
+
+    split = _run_filelist_names(tmp_path, "--diff", "my-base")
+
+    assert split["ALL_FILES"] == ["seed.txt"]
+
+
+def _diff_size_argv(cwd: Path) -> list[str]:
+    res = hermetic_run(cwd, "seed.txt")
+    assert res.returncode == 0, res.stdout + res.stderr
+    (argv,) = [call for call in argv_fingerprint(cwd) if call[0] == "diff_size.py"]
+    return argv
+
+
+def test_diff_size_list_prefixes_a_dash_name(tmp_path):
+    init_repo(tmp_path)
+    (tmp_path / "-x.py").write_text("x = 1\n")
+    _git(tmp_path, "add", "--", "-x.py")
+    _git(tmp_path, "commit", "-q", "-m", "dash name")
+
+    argv = _diff_size_argv(tmp_path)
+
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["./-x.py"]
+
+
+def test_diff_ref_that_is_also_a_file_name_still_lists_changes(tmp_path):
+    _init_repo(tmp_path)
+    _git(tmp_path, "branch", "base")
+    commit_files(tmp_path, {"base": "x\n", "mod.py": "x = 1\n"})
+
+    split = _run_filelist(tmp_path, "base")
+
+    assert split["ALL_FILES"] == ["base", "mod.py"]
+
+
+def test_diff_size_base_ref_that_is_also_a_file_name(tmp_path):
+    # With no origin/main the base ref is the latest tag's commit ID.
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "base")
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    commit_files(tmp_path, {sha: "x\n", "mod.py": "x = 1\n"})
+
+    argv = _diff_size_argv(tmp_path)
+
+    assert argv[argv.index("--changed-lines") + 1] == "2"
+    assert sorted(argv[argv.index("--changed-file-list") + 1 :]) == sorted([sha, "mod.py"])
+
+
+def test_option_shaped_tag_name_never_reaches_git_diff(tmp_path):
+    init_repo(tmp_path)
+    _git(tmp_path, "update-ref", "refs/tags/--output=victim", "HEAD")
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    (tmp_path / "victim").write_text("keep\n")
+
+    argv = _diff_size_argv(tmp_path)
+
+    assert (tmp_path / "victim").read_text() == "keep\n"
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["mod.py"]
+
+
+def test_refusal_removes_a_stale_summary_it_cannot_replace(tmp_path):
+    summary = _stale_summary(tmp_path)
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--step", "x"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ, "PYTHON": "false"}),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert not summary.exists()

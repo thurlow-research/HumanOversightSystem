@@ -9,11 +9,14 @@ spurious "Invalid syntax" error — unrelated to any real type issue.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.tmp_hygiene import child_env
 
 _REPO = Path(__file__).resolve().parents[2]
 _TYPE_CHECK = _REPO / "scripts" / "oversight" / "gates" / "type_check.sh"
@@ -54,3 +57,62 @@ def test_non_py_arg_mixed_with_clean_py_does_not_crash_mypy(tmp_path):
     assert "Invalid syntax" not in res.stdout
     assert "GATE PASS" in res.stdout
     assert res.returncode == 0
+
+
+# ── option-shaped and "@" names (#2728) ───────────────────────────────────────
+
+
+@pytest.mark.skipif(not _MYPY, reason="mypy not present in oversight venv")
+def test_at_file_name_is_type_checked_not_expanded(tmp_path):
+    # Expanded, "@a.py" reads a.py as arguments: "--version" exits 0 unchecked.
+    (tmp_path / "a.py").write_text("--version\n")
+    (tmp_path / "@a.py").write_text('x: int = "s"\n')
+    res = _run(tmp_path, "@a.py")
+    assert "Incompatible types" in res.stdout
+    assert "GATE FAIL" in res.stdout
+    assert res.returncode == 1
+
+
+def test_mypy_argv_ends_options_before_file_names(tmp_path):
+    # A copy of the gate with a stub venv: the shared changeset library refuses
+    # '-' names, so "--" is only observable in the argv.
+    source = _REPO / "scripts" / "oversight"
+    tree = tmp_path / "tree" / "scripts" / "oversight"
+    for rel in (
+        "ensure_venv.sh",
+        "changeset_logic.py",
+        "gates/type_check.sh",
+        "gates/check_suspension.sh",
+        "lib/resolve_node_tool.sh",
+        "lib/changeset.sh",
+        "lib/step_range.sh",
+        "lib/audit_log.sh",
+    ):
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source / rel, tree / rel)
+    venv_bin = tree / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    for name, body in (
+        # 1 = "not suspended" to check_suspension.sh; 0 passes the venv smoke test.
+        ("python3", 'case "$*" in *--is-suspended*) exit 1 ;; esac'),
+        ("mypy", "printf 'ARG:%s\\n' \"$@\""),
+    ):
+        stub = venv_bin / name
+        stub.write_text(f"#!/usr/bin/env bash\n{body}\n")
+        stub.chmod(0o755)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "@a.py").write_text("x = 1\n")
+    (work / "b.py").write_text("x = 1\n")
+
+    res = subprocess.run(
+        ["bash", str(tree / "gates" / "type_check.sh"), "@a.py", "b.py"],
+        cwd=str(work),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ, "HOME": str(tmp_path)}),
+    )
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    argv = [ln[4:] for ln in res.stdout.splitlines() if ln.startswith("ARG:")]
+    assert argv[argv.index("--") :] == ["--", "./@a.py", "b.py"]
