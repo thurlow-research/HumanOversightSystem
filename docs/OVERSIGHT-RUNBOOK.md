@@ -377,7 +377,8 @@ HEAD_SHA=$(git rev-parse HEAD)
 CHANGED=$(git diff --name-only "${BASE_SHA}..${HEAD_SHA}" -- '*.py' | tr '\n' ' ')
 
 # Run all validators (includes ip_check, prompt_audit_risk, rn_calculator, etc.)
-bash scripts/oversight/run_validators.sh $CHANGED
+# Keep the --: without it, a changed file named like an option is read as one.
+bash scripts/oversight/run_validators.sh -- $CHANGED
 
 # Read results
 cat .claudetmp/oversight/validators/summary.json | python3 -m json.tool

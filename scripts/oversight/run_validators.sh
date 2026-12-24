@@ -301,7 +301,17 @@ run_validator() {
         VALIDATOR_SUCCEEDED=$(( VALIDATOR_SUCCEEDED + 1 ))
     else
         # run_with_retry already printed the ✘/⏸ line and emitted the audit event.
-        echo '{"dimension":"'"$name"'","score":0,"error":"validator exhausted retries"}' > "$outfile"
+        # Its own error says why, so keep that when it is a whole JSON object.
+        # Either way a non-empty "error" keeps it out of the composite.
+        if PYTHONSAFEPATH=1 "$PYTHON" -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if isinstance(d, dict) and d.get("error") else 1)
+' "$tmpout" 2>/dev/null; then
+            cat "$tmpout" > "$outfile"
+        else
+            echo '{"dimension":"'"$name"'","score":0,"error":"validator exhausted retries"}' > "$outfile"
+        fi
         if [[ $rc -eq 1 ]]; then
             VALIDATOR_FAILED=$(( VALIDATOR_FAILED + 1 ))
         else
@@ -408,7 +418,9 @@ if [[ -z "$DS_BASE_REF" ]]; then
     # A tag name is repository data and may look like a git option
     # ("--output=<path>"), so only the commit ID it resolves to is passed on.
     _ds_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
-    if [[ -n "$_ds_tag" ]]; then
+    # A renamed annotated tag is described as <name>-N-g<sha>, which rev-parse
+    # resolves to HEAD, so require the tag ref itself (#2730).
+    if [[ -n "$_ds_tag" ]] && git show-ref --verify --quiet "refs/tags/${_ds_tag}"; then
         DS_BASE_REF="$(git rev-parse --verify --quiet "refs/tags/${_ds_tag}^{commit}" || true)"
     fi
 fi

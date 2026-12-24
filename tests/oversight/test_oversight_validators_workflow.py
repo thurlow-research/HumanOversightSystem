@@ -1,0 +1,257 @@
+"""oversight-validators.yml: run each job's script against stub validators (#2730)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.tmp_hygiene import child_env
+
+_REPO = Path(__file__).resolve().parents[2]
+_VALIDATORS = _REPO / "scripts" / "oversight" / "validators"
+_WORKFLOW = yaml.safe_load((_REPO / ".github/workflows/oversight-validators.yml").read_text())
+_JOBS = _WORKFLOW["jobs"]
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("bash") is None or shutil.which("git") is None,
+    reason="bash and git required",
+)
+
+# job suffix -> the validator scripts it runs
+_STUBS = {
+    "python": [
+        "rn_calculator",
+        "complexity_metrics",
+        "function_metrics",
+        "n1_detector",
+        "static_analysis",
+        "hallucination_surface",
+        "portability_check",
+    ],
+    "js": [
+        "rn_calculator_js",
+        "complexity_metrics_js",
+        "function_metrics_js",
+        "n1_detector_js",
+        "static_analysis_js",
+        "hallucination_surface_js",
+    ],
+    "migration": ["migration_scorer"],
+    "shell": ["shell_logic_check"],
+    "diff-size": ["diff_size"],
+}
+
+_STUB = """\
+import json, os, sys
+name = os.path.basename(__file__)[:-3]
+with open(os.environ["STUB_LOG"], "a") as log:
+    log.write(json.dumps([name, *sys.argv[1:]]) + "\\n")
+out = json.loads(os.environ.get("STUB_OUT", "{}")).get(name)
+print(out if out is not None else json.dumps({"dimension": name, "score": 0.1, "error": None}))
+"""
+
+_NAMES = [
+    "--diff",
+    "--step",
+    "-d/package.json",
+    "-x.py",
+    "-x.sh",
+    "-y.js",
+    "3",
+    "\u00e9.py",
+]
+_PREFIXED = [f"./{n}" if n.startswith("-") else n for n in _NAMES]
+
+
+def _script(job: str) -> str:
+    return _JOBS[f"oversight-validator-{job}"]["steps"][-1]["run"]
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True)
+
+
+def _tree(root: Path, names: list[str]) -> None:
+    """A repo whose origin/base is one commit behind a change to `names`."""
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    (root / "seed.txt").write_text("seed\n")
+    _git(root, "add", "seed.txt")
+    _git(root, "commit", "-q", "-m", "base")
+    _git(root, "branch", "base")
+    _git(root, "remote", "add", "origin", ".")
+    for name in names:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("{}\n")
+    _git(root, "add", "--", *names)
+    _git(root, "commit", "-q", "-m", "change")
+
+    validators = root / "scripts" / "oversight" / "validators"
+    validators.mkdir(parents=True)
+    for stub in (s for group in _STUBS.values() for s in group):
+        (validators / f"{stub}.py").write_text(_STUB)
+    (root / "stub-bin").mkdir()
+    (root / "scripts" / "oversight" / "ensure_venv.sh").write_text(
+        f'OVERSIGHT_PYTHON="{sys.executable}"\nVENV_BIN="{root}/stub-bin"\n'
+    )
+
+
+def _run(root: Path, job: str, outputs: dict[str, str] | None = None):
+    return subprocess.run(
+        ["bash", "-c", _script(job)],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        env=child_env(
+            {
+                **os.environ,
+                **_WORKFLOW["env"],
+                "GITHUB_BASE_REF": "base",
+                "STUB_LOG": str(root / "stub.log"),
+                "STUB_OUT": json.dumps(outputs or {}),
+            }
+        ),
+    )
+
+
+def _calls(root: Path) -> dict[str, list[str]]:
+    lines = (root / "stub.log").read_text().splitlines()
+    return {name: argv for name, *argv in map(json.loads, lines)}
+
+
+@pytest.mark.parametrize(
+    "job,validator,expected",
+    [
+        ("python", "rn_calculator", ["./-x.py", "\u00e9.py"]),
+        ("js", "static_analysis_js", ["./-y.js"]),
+        ("js", "hallucination_surface_js", ["./-y.js", "./-d/package.json"]),
+        ("migration", "migration_scorer", _PREFIXED),
+        ("shell", "shell_logic_check", ["./-x.sh"]),
+        ("diff-size", "diff_size", _PREFIXED),
+    ],
+)
+def test_job_passes_every_name_as_a_path(tmp_path, job, validator, expected):
+    _tree(tmp_path, _NAMES)
+
+    res = _run(tmp_path, job)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    argv = _calls(tmp_path)[validator]
+    if "--changed-file-list" in argv:
+        argv = argv[argv.index("--changed-file-list") + 1 :]
+    assert argv == expected
+    assert not (tmp_path / "signoffs").exists()
+
+
+_BAD = [
+    json.dumps({"score": 0.0, "error": "boom\n::error::injected"}),
+    '{"score": 0.0',
+    "[1]",
+]
+
+
+@pytest.mark.parametrize("output", _BAD, ids=["error", "truncated", "not-an-object"])
+@pytest.mark.parametrize(
+    "job,validator",
+    [
+        ("python", "rn_calculator"),
+        ("js", "rn_calculator_js"),
+        ("migration", "migration_scorer"),
+        ("shell", "shell_logic_check"),
+        ("diff-size", "diff_size"),
+    ],
+)
+def test_job_fails_on_an_exit_0_result_with_no_signal(tmp_path, job, validator, output):
+    _tree(tmp_path, _NAMES)
+
+    res = _run(tmp_path, job, {validator: output})
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "FAILED" in res.stdout
+    assert "    error: " in res.stdout
+    assert not [line for line in res.stdout.splitlines() if line.lstrip().startswith("::")]
+
+
+def test_partial_semgrep_js_scan_fails_the_job(tmp_path):
+    _tree(tmp_path, ["a.js"])
+    validators = tmp_path / "scripts" / "oversight" / "validators"
+    for name in ("static_analysis_js.py", "schema.py"):
+        shutil.copy2(_VALIDATORS / name, validators / name)
+    shutil.copytree(_VALIDATORS / "semgrep_rules", validators / "semgrep_rules")
+    semgrep = tmp_path / "stub-bin" / "semgrep"
+    semgrep.write_text('#!/usr/bin/env bash\necho \'{"results": [], "errors": [{}]}\'\n')
+    semgrep.chmod(0o755)
+
+    res = _run(tmp_path, "js")
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "FAILED  static_analysis_js" in res.stdout
+    assert "partial scan" in res.stdout
+
+
+def test_semgrep_error_in_the_python_job_is_a_warning(tmp_path):
+    _tree(tmp_path, ["a.py"])
+    output = json.dumps(
+        {"dimension": "static_analysis", "score": 0.0, "raw_value": {"semgrep_error": "timed out"}}
+    )
+
+    res = _run(tmp_path, "python", {"static_analysis": output})
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert 'WARNING semgrep_error (scan did not complete): "timed out"' in res.stdout
+
+
+def test_migration_job_skips_a_deletion_only_change(tmp_path):
+    _tree(tmp_path, ["a.py"])
+    _git(tmp_path, "branch", "-f", "base", "HEAD")
+    _git(tmp_path, "rm", "-q", "a.py")
+    _git(tmp_path, "commit", "-q", "-m", "delete")
+
+    res = _run(tmp_path, "migration")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "skipping" in res.stdout
+    assert not (tmp_path / "stub.log").exists()
+
+
+def test_migration_job_passes_only_files_that_exist(tmp_path):
+    _tree(tmp_path, ["a.py"])
+    _git(tmp_path, "branch", "-f", "base", "HEAD")
+    _git(tmp_path, "rm", "-q", "a.py")
+    (tmp_path / "b.py").write_text("x = 1\n")
+    _git(tmp_path, "add", "b.py")
+    _git(tmp_path, "commit", "-q", "-m", "replace")
+
+    res = _run(tmp_path, "migration")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _calls(tmp_path)["migration_scorer"] == ["b.py"]
+
+
+def _block(script: str, pattern: str) -> str:
+    match = re.search(pattern, script, re.M | re.S)
+    assert match
+    return match.group(0)
+
+
+def test_shared_snippets_are_identical():
+    run_val = r"^run_val\(\) \{.*?^\}$"
+    assert _block(_script("python"), run_val) == _block(_script("js"), run_val)
+
+
+def test_result_check_is_defined_once_for_the_workflow():
+    assert _WORKFLOW["env"]["RESULT_CHECK"].strip()
+    for name, job in _JOBS.items():
+        assert "RESULT_CHECK" not in job.get("env", {}), name
+        for step in job["steps"]:
+            assert "RESULT_CHECK" not in step.get("env", {}), name
+            assert not re.search(r"\bRESULT_CHECK=", step.get("run", "")), name

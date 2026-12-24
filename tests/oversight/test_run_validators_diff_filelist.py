@@ -341,9 +341,10 @@ def test_refusal_exits_2_and_replaces_a_stale_summary(tmp_path, args, reason):
     assert json.loads(summary.read_text())["tier"] == "CRITICAL"
 
 
-def test_numeric_step_is_accepted(tmp_path):
+@pytest.mark.parametrize("step", ["0", "3", "10"])
+def test_numeric_step_is_accepted(tmp_path, step):
     (tmp_path / "ok.py").write_text("x = 1\n")
-    assert _run_filelist_names(tmp_path, "--step", "3", "ok.py")["ALL_FILES"] == ["ok.py"]
+    assert _run_filelist_names(tmp_path, "--step", step, "ok.py")["ALL_FILES"] == ["ok.py"]
 
 
 def test_after_double_dash_every_argument_is_a_path(tmp_path):
@@ -454,12 +455,13 @@ def test_option_shaped_tag_name_never_reaches_git_diff(tmp_path):
     init_repo(tmp_path)
     _git(tmp_path, "update-ref", "refs/tags/--output=victim", "HEAD")
     commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    commit_files(tmp_path, {"two.py": "x = 2\n"})
     (tmp_path / "victim").write_text("keep\n")
 
     argv = _diff_size_argv(tmp_path)
 
     assert (tmp_path / "victim").read_text() == "keep\n"
-    assert argv[argv.index("--changed-file-list") + 1 :] == ["mod.py"]
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["mod.py", "two.py"]
 
 
 def test_refusal_removes_a_stale_summary_it_cannot_replace(tmp_path):
@@ -475,3 +477,136 @@ def test_refusal_removes_a_stale_summary_it_cannot_replace(tmp_path):
 
     assert res.returncode == 2, res.stdout + res.stderr
     assert not summary.exists()
+
+
+def test_unresolvable_tag_falls_back_to_the_previous_commit(tmp_path):
+    # A git wrapper points the tag lookup at a ref that does not exist.
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "base")
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    commit_files(tmp_path, {"two.py": "x = 2\n"})
+    wrapper = tmp_path / "bin" / "git"
+    wrapper.parent.mkdir()
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        "args=()\n"
+        'for a in "$@"; do\n'
+        "    [[ \"$a\" == refs/tags/* ]] && a='refs/tags/absent^{commit}'\n"
+        '    args+=("$a")\n'
+        "done\n"
+        f'exec "{shutil.which("git")}" "${{args[@]}}"\n'
+    )
+    wrapper.chmod(0o755)
+
+    res = hermetic_run(
+        tmp_path,
+        "seed.txt",
+        extra_env={"PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"},
+    )
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    (argv,) = [call for call in argv_fingerprint(tmp_path) if call[0] == "diff_size.py"]
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["two.py"]
+
+
+def test_refusal_exits_2_when_the_stale_summary_cannot_be_removed(tmp_path):
+    (tmp_path / OUT_REL / "summary.json").mkdir(parents=True)
+
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "--step", "x"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+
+
+# ── exhausted retries and renamed tags (#2730) ────────────────────────────────
+
+
+def _run_with_failing_validator(cwd: Path, script_name: str, body: str) -> dict:
+    """Run end-to-end with `script_name` replaced by `body`; every other one succeeds."""
+    wrapper = cwd / "fake_python.sh"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        f"*/validators/{script_name}) {body} ;;\n"
+        '*/validators/*.py) echo \'{"dimension":"ok","score":0.1,"weight":1,"error":null}\' ;;\n'
+        f'*) exec "{sys.executable}" "$@" ;;\n'
+        "esac\n"
+    )
+    wrapper.chmod(0o755)
+    res = subprocess.run(
+        ["bash", str(_SCRIPT), "seed.txt"],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        env=child_env(
+            {
+                **os.environ,
+                "PYTHON": str(wrapper),
+                "VALIDATOR_RETRIES": "0",
+                "NETWORK_TIMEOUT": "1",
+            }
+        ),
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    return json.loads((cwd / OUT_REL / "summary.json").read_text())
+
+
+def test_exhausted_retries_keeps_the_validators_own_error(tmp_path):
+    init_repo(tmp_path)
+    own = {"dimension": "diff_size", "score": 0.9, "weight": 1, "error": "the real reason"}
+
+    summary = _run_with_failing_validator(
+        tmp_path, "diff_size.py", f"printf '%s' '{json.dumps(own)}'; exit 1"
+    )
+
+    assert json.loads((tmp_path / OUT_REL / "diff_size.json").read_text()) == own
+    assert summary["composite_score"] == 0.1  # the errored 0.9 is excluded
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "exit 1",
+        "echo '[1]'; exit 1",
+        'echo \'{"dimension":"x","score":0.9,"error":null}\'; exit 1',
+        'echo \'{"dimension":"x","score":0.9,"error":""}\'; exit 1',
+    ],
+)
+def test_exhausted_retries_otherwise_writes_the_generic_record(tmp_path, body):
+    init_repo(tmp_path)
+
+    summary = _run_with_failing_validator(tmp_path, "diff_size.py", body)
+
+    record = json.loads((tmp_path / OUT_REL / "diff_size.json").read_text())
+    assert record == {"dimension": "diff_size", "score": 0, "error": "validator exhausted retries"}
+    assert summary["composite_score"] == 0.1
+
+
+def test_timeout_mid_write_leaves_no_partial_json(tmp_path):
+    init_repo(tmp_path)
+
+    _run_with_failing_validator(
+        tmp_path, "issue_query.py", 'printf \'{"error": "half\'; exec sleep 20'
+    )
+
+    record = json.loads((tmp_path / OUT_REL / "historical_density.json").read_text())
+    assert record["error"] == "validator exhausted retries"
+
+
+def test_renamed_annotated_tag_does_not_make_the_change_look_empty(tmp_path):
+    # git describe names it from the tag object, which rev-parse reads as HEAD.
+    init_repo(tmp_path)
+    _git(tmp_path, "tag", "-a", "-m", "t", "original")
+    _git(tmp_path, "update-ref", "refs/tags/renamed", "refs/tags/original")
+    _git(tmp_path, "tag", "-d", "original")
+    commit_files(tmp_path, {"mod.py": "x = 1\n"})
+    commit_files(tmp_path, {"two.py": "x = 2\n"})
+
+    argv = _diff_size_argv(tmp_path)
+
+    assert argv[argv.index("--changed-file-list") + 1 :] == ["two.py"]

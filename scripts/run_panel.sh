@@ -420,7 +420,14 @@ panel_risk_floor() {
     [[ -f "$run_validators_sh" ]] || run_validators_sh="scripts/oversight/run_validators.sh"
     summary_file=".claudetmp/oversight/validators/summary.json"
     before_ts="$(date +%s)"
-    if bash "$run_validators_sh" "${REVIEWED[@]}" >/dev/null 2>&1 && [[ -f "$summary_file" ]]; then
+    local rv_rc=0
+    # "--": a changed file name must never be read as a selector (#2730).
+    bash "$run_validators_sh" -- "${REVIEWED[@]}" >/dev/null 2>&1 || rv_rc=$?
+    if [[ "$rv_rc" -eq 2 ]]; then
+      # Refused arguments, so nothing was scored. Fail closed, summary or not.
+      VALIDATOR_TIER="CRITICAL"
+      warn "release mode: run_validators.sh refused its arguments (exit 2) — validator tier set to CRITICAL (fail-closed)"
+    elif [[ "$rv_rc" -eq 0 && -f "$summary_file" ]]; then
       mtime="$(stat -c %Y "$summary_file" 2>/dev/null || stat -f %m "$summary_file" 2>/dev/null || echo 0)"
       if [[ "${mtime:-0}" -ge "$before_ts" ]]; then
         VALIDATOR_TIER="$(jq -r '.tier // "unavailable"' "$summary_file" 2>/dev/null || echo unavailable)"

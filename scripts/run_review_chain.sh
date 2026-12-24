@@ -107,7 +107,8 @@ done
 # changed file paths to EXTRA_VALIDATOR_ARGS. Validators do their own type
 # filtering, so the list is passed unfiltered. Logs the mode used and the count.
 autodetect_files() {
-  local mode="$1" base head files n
+  local mode="$1" base head n f status
+  local -a names=()
   head="$(git rev-parse --verify --quiet HEAD || true)"
   [[ -n "$head" ]] || die "auto-detect: cannot resolve HEAD — run inside a git repo or pass explicit file paths"
 
@@ -119,27 +120,36 @@ autodetect_files() {
     # mode == tag (also the default)
     local tag
     tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+    # A renamed annotated tag is described as <name>-N-g<sha>, which rev-parse
+    # resolves to HEAD, so the change would look empty (#2730).
+    if [[ -n "$tag" ]] && ! git show-ref --verify --quiet "refs/tags/${tag}"; then
+      tag=""
+    fi
     if [[ -n "$tag" ]]; then
-      base="$(git rev-parse --verify --quiet "${tag}^{commit}" || true)"
+      base="$(git rev-parse --verify --quiet "refs/tags/${tag}^{commit}" || true)"
       [[ -n "$base" ]] || die "auto-detect: tag '$tag' could not be resolved to a commit"
       info "auto-detect mode: since-tag (tag=$tag → ${base:0:8}..HEAD)"
     else
-      warn "no git tag reachable from HEAD — falling back to HEAD~1..HEAD"
+      warn "no usable git tag reachable from HEAD — falling back to HEAD~1..HEAD"
       base="$(git rev-parse --verify --quiet HEAD~1 || true)"
       [[ -n "$base" ]] || die "auto-detect: cannot resolve HEAD~1 (shallow clone or single commit) — re-run with explicit file paths"
       info "auto-detect mode: since-tag (fallback ${base:0:8}..HEAD)"
     fi
   fi
 
-  files="$(git diff --name-only "$base" "$head")"
-  n="$(printf '%s\n' "$files" | grep -c . || true)"
+  # -z: otherwise git C-quotes some names, which then match no file. The last
+  # record is git's exit status, so a failed diff cannot read as an empty one.
+  while IFS= read -r -d '' f; do
+    names+=("$f")
+  done < <(rc=0; git diff -z --name-only "$base" "$head" -- || rc=$?; printf '%s\0' "$rc")
+  status="${names[${#names[@]}-1]}"
+  [[ "$status" == "0" ]] || die "auto-detect: git diff failed for ${base:0:8}..${head:0:8}"
+  n=$(( ${#names[@]} - 1 ))
   if [[ "$n" -eq 0 ]]; then
     warn "auto-detect: diff range was empty (0 changed files) — validators will run with no file arguments"
     return 0
   fi
-  while IFS= read -r f; do
-    [[ -n "$f" ]] && EXTRA_VALIDATOR_ARGS+=("$f")
-  done <<< "$files"
+  EXTRA_VALIDATOR_ARGS+=("${names[@]:0:$n}")
   info "auto-detect: $n changed file(s) detected"
 }
 
@@ -214,6 +224,8 @@ else
 
   VALIDATOR_CMD=("$VALIDATORS_SCRIPT")
   [[ -n "$STEP_ARG" ]] && VALIDATOR_CMD+=("--step" "$STEP_ARG")
+  # "--": a changed file name must never be read as a selector (#2730).
+  VALIDATOR_CMD+=("--")
   [[ ${#EXTRA_VALIDATOR_ARGS[@]} -gt 0 ]] && VALIDATOR_CMD+=("${EXTRA_VALIDATOR_ARGS[@]}")
 
   if (( DRY_RUN )); then

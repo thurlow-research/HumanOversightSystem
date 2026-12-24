@@ -60,6 +60,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.tmp_hygiene import child_env
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -531,3 +533,91 @@ def test_ts11_every_exit_code_reachable_in_source():
     assert re.search(
         r"return 8\b", logic_src
     ), "exit 8 (a verify check failed) not reachable in release_panel_logic.py"
+
+
+# --------------------------------------------------------------------------- #
+# panel_risk_floor, release branch (#2730): the function is run as extracted   #
+# from run_panel.sh, since no case above reaches it.                           #
+# --------------------------------------------------------------------------- #
+_OPTION_NAMES = ["--step", "3", "--diff", "-x.py", "\u00e9.py"]
+
+
+def _shell_function(name: str) -> str:
+    source = _RUN_PANEL.read_text()
+    match = re.search(rf"^{name}\(\)[ \t]*\{{(?:[^\n]*\}}$|.*?^\}}$)", source, re.M | re.S)
+    assert match, f"{name}() not found in run_panel.sh"
+    return match.group(0)
+
+
+def _risk_floor(root: Path, run_validators: str) -> subprocess.CompletedProcess:
+    (root / "scripts" / "oversight").mkdir(parents=True)
+    (root / "scripts" / "oversight" / "run_validators.sh").write_text(run_validators)
+    for name in _OPTION_NAMES:
+        (root / name).write_text("x = 1\n")
+    harness = root / "scripts" / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        'warn() { echo "WARN $*"; }\n'
+        + _shell_function("rank")
+        + "\n"
+        + _shell_function("max_risk")
+        + "\n"
+        + _shell_function("panel_risk_floor")
+        + "\n"
+        + 'REVIEWED=("$@")\n'
+        + 'CHANGED_FILES="$(printf \'%s\\n\' "$@")"\n'
+        + f'PANEL_MODE=release; ADDED=0; SIZE_FLOOR=100000; PANEL_LOGIC="{_REPO_ROOT}'
+        + '/scripts/oversight/panel_logic.py"\n'
+        + "panel_risk_floor\n"
+        + 'echo "TIER=$VALIDATOR_TIER FLOOR=$FLOOR"\n'
+    )
+    return subprocess.run(
+        ["bash", str(harness), *_OPTION_NAMES],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+
+def _validators_stub(exit_code: int, tier: str | None) -> str:
+    write = ""
+    if tier:
+        write = (
+            "mkdir -p .claudetmp/oversight/validators\n"
+            f'echo \'{{"tier": "{tier}"}}\' > .claudetmp/oversight/validators/summary.json\n'
+        )
+    return f"printf '%s\\0' \"$@\" > argv.bin\n{write}exit {exit_code}\n"
+
+
+@pytest.mark.parametrize(
+    "exit_code,written,tier,floor",
+    [
+        (0, "HIGH", "HIGH", "HIGH"),
+        (1, "CRITICAL", "unavailable", "MEDIUM"),
+        (2, "LOW", "CRITICAL", "CRITICAL"),
+        (2, None, "CRITICAL", "CRITICAL"),
+    ],
+)
+def test_release_floor_follows_the_validator_exit_code(tmp_path, exit_code, written, tier, floor):
+    res = _risk_floor(tmp_path, _validators_stub(exit_code, written))
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert f"TIER={tier} FLOOR={floor}" in res.stdout
+    assert ("refused its arguments" in res.stdout) == (exit_code == 2)
+    argv = (tmp_path / "argv.bin").read_bytes().decode().split("\0")[:-1]
+    assert argv == ["--", *_OPTION_NAMES]
+
+
+def test_release_floor_option_shaped_names_do_not_choose_the_step(tmp_path):
+    real = _REPO_ROOT / "scripts" / "oversight" / "run_validators.sh"
+    stub = "export RUN_VALIDATORS_FILELIST_ONLY=1\n" f'bash "{real}" "$@" > split.txt\n'
+
+    res = _risk_floor(tmp_path, stub)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "refused" not in res.stdout
+    split = (tmp_path / "split.txt").read_text().splitlines()
+    assert [line for line in split if line.startswith("ALL_FILES")] == [
+        f"ALL_FILES\t{n}" for n in ["./--step", "3", "./--diff", "./-x.py", "\u00e9.py"]
+    ]
