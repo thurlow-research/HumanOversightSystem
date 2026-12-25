@@ -759,6 +759,8 @@ def _body_has_marker(body_text: str, roa, osr) -> bool:
 # ---------------------------------------------------------------------------
 
 _EVENT_STAMP_UNAVAILABLE = "overseer-pin-stamp-unavailable"
+# The deferring reasons, and the name each takes when a head is stuck (D8 item 7).
+_STUCK_REASONS = {"lock_timeout": "lock_stuck", "not_approved": "not_approved_stuck"}
 
 
 class _StampUnavailable(ValueError):
@@ -800,9 +802,12 @@ def _pin_stamp_for(
         raise _StampUnavailable("invalid_record") from None
 
 
-def _lock_timeout_reason(ctx: _Context, pre: _Preamble, pr: int, osr) -> tuple[str, str | None]:
-    """("lock_timeout" or "lock_stuck", audit read failure). Counts the newest unbroken run of
-    lock_timeout refusals for this head; a failed read counts as none (D8 item 7)."""
+def _stuck_reason(
+    ctx: _Context, pre: _Preamble, pr: int, current: str, osr
+) -> tuple[str, str | None]:
+    """(`current`, or its _stuck name, and any audit read failure). `current` is lock_timeout or
+    not_approved. Counts the newest unbroken run of refusals of either reason for this head; a
+    failed read counts as none (D8 item 7, SR4-T1)."""
     count = 0
     failure = None
     try:
@@ -817,7 +822,7 @@ def _lock_timeout_reason(ctx: _Context, pre: _Preamble, pr: int, osr) -> tuple[s
             ):
                 continue
             event = rec.get("event")
-            if event == _EVENT_STAMP_UNAVAILABLE and rec.get("reason") == "lock_timeout":
+            if event == _EVENT_STAMP_UNAVAILABLE and rec.get("reason") in _STUCK_REASONS:
                 count += 1
             elif event in (_EVENT_STAMP_UNAVAILABLE, "overseer-interim-signoff"):
                 count = 0
@@ -825,7 +830,7 @@ def _lock_timeout_reason(ctx: _Context, pre: _Preamble, pr: int, osr) -> tuple[s
         count = 0
         failure = f"audit read failed: {_scrub_exc(exc)}"
         print(f"pr_review_cli: {failure}", file=sys.stderr)
-    reason = "lock_stuck" if count + 1 >= osr.PENDING_STUCK_AT else "lock_timeout"
+    reason = _STUCK_REASONS[current] if count + 1 >= osr.PENDING_STUCK_AT else current
     return reason, failure
 
 
@@ -912,8 +917,10 @@ def _build_pin_stamp(
         return line, record
     except _StampUnavailable as exc:
         reason = exc.reason
+        if reason == "not_approved":  # SR4-T1: bounded, like a lock timeout
+            reason, read_failure = _stuck_reason(ctx, pre, args.pr, reason, osr)
     except osr.KeyedLockTimeout:
-        reason, read_failure = _lock_timeout_reason(ctx, pre, args.pr, osr)
+        reason, read_failure = _stuck_reason(ctx, pre, args.pr, "lock_timeout", osr)
     except osr.KeyedLockUnavailable:
         reason = "lock_unavailable"
     except OSError:

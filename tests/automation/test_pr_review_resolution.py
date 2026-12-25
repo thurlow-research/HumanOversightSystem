@@ -2167,6 +2167,88 @@ def test_b72_the_approve_rules_apply_the_test_to_the_gate_record(kit, monkeypatc
     _unavailable(kit, kit.submit(tier="HIGH"), "not_approved")
 
 
+# B75 (TD-2631-S3 SR4-T1): not_approved is bounded, alone or mixed with lock_timeout.
+_B75_RUN = ["not_approved", "not_approved", "not_approved_stuck", "not_approved"]
+
+
+def _refuse_once(kit, *, tier="MEDIUM", how=_INTERIM):
+    """One refused run: nothing posted, one new audit event. Returns that event."""
+    before = _events(kit)
+    outcome = kit.submit(tier=tier, **how)
+    (event,) = [e for e in _events(kit) if e not in before]
+    _unavailable(kit, outcome, event["reason"])
+    return event
+
+
+def test_b75_the_third_not_approved_in_a_row_is_stuck_then_counting_restarts(kit, ticking):
+    """B75."""
+    _write_request_changes(kit, "agy")
+    events = [_refuse_once(kit) for _ in range(4)]
+    assert [e["reason"] for e in events] == _B75_RUN
+    assert {e["event"] for e in events} == {_STAMP_EVENT}
+    assert [(e["tier"], e["vendors_run"]) for e in events] == [("MEDIUM", ["agy"])] * 4
+
+
+def test_b75_the_approve_path_is_bounded_too(kit, monkeypatch, ticking):
+    """B75: the gate record's refusal counts the same way."""
+    _fake_gate(kit, monkeypatch, kit.record("agy+codex", verdict="request_changes"))
+    events = [_refuse_once(kit, tier="HIGH", how={}) for _ in range(4)]
+    assert [e["reason"] for e in events] == _B75_RUN
+    assert [e["vendors_run"] for e in events] == [["agy", "codex"]] * 4
+
+
+@pytest.mark.parametrize(
+    "run,third",
+    [
+        (["lock_timeout", "not_approved", "lock_timeout"], "lock_stuck"),
+        (["not_approved", "lock_timeout", "not_approved"], "not_approved_stuck"),
+    ],
+    ids=["ends-in-timeout", "ends-in-not-approved"],
+)
+def test_b75_the_two_reasons_extend_one_run(kit, monkeypatch, ticking, run, third):
+    """B75: alternating reasons cannot defer a head for good."""
+    _write_request_changes(kit, "agy")
+    reasons = [
+        _time_out(kit, monkeypatch) if step == "lock_timeout" else _refuse_once(kit)["reason"]
+        for step in run
+    ]
+    assert reasons == run[:2] + [third]
+
+
+def test_b75_a_vendor_shortfall_restarts_the_count(kit, ticking):
+    """B75."""
+    _write_request_changes(kit, "agy")
+    _refuse_once(kit)
+    _refuse_once(kit)
+    assert _refuse_once(kit, tier="HIGH")["reason"] == "vendor_shortfall"
+    assert _refuse_once(kit)["reason"] == "not_approved"
+
+
+def test_b75_a_posted_interim_signoff_restarts_the_count(kit, ticking):
+    """B75."""
+    _write_request_changes(kit, "agy")
+    _refuse_once(kit)
+    _refuse_once(kit)
+    kit.write("agy")
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    kit.posted.clear()
+    _write_request_changes(kit, "agy")
+    assert _refuse_once(kit)["reason"] == "not_approved"
+
+
+def test_b75_an_unreadable_audit_log_leaves_not_approved(kit, monkeypatch):
+    """B75."""
+    from scripts.oversight.lib import audit_log
+
+    monkeypatch.setattr(audit_log, "read_stream", _raising(ValueError("bad record")))
+    _write_request_changes(kit, "agy")
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    _unavailable(kit, outcome, "not_approved")
+    assert any("audit read failed" in n for n in outcome.not_verified)
+    assert [e["reason"] for e in _events(kit)] == ["not_approved"]
+
+
 @pytest.mark.parametrize("path", ["approve", "interim"])
 def test_b73_g1c_and_the_stamp_share_one_record_test(kit, monkeypatch, path):
     """B73: the test is not restated on either path."""

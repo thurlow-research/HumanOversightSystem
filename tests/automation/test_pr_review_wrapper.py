@@ -3358,6 +3358,7 @@ def test_b74_overseer_step_4a_names_not_approved():
     start = text.index("**Codex pin stamp (#2631 S3b-1).**")
     section = text[start : text.index("4c. **Required-content-checks bounce gate**", start)]
     assert "`not_approved`" in section
+    assert "`not_approved_stuck`" in section
 
 
 def test_a_case_variant_repo_is_reported_in_the_origin_spelling(h):
