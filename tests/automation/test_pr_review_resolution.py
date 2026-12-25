@@ -2249,6 +2249,26 @@ def test_b75_an_unreadable_audit_log_leaves_not_approved(kit, monkeypatch):
     assert [e["reason"] for e in _events(kit)] == ["not_approved"]
 
 
+def test_b75_a_reset_restarts_the_count_from_zero(kit, ticking):
+    """B75: after a reset it takes three more refusals to be stuck."""
+    _write_request_changes(kit, "agy")
+    _refuse_once(kit)
+    assert _refuse_once(kit, tier="HIGH")["reason"] == "vendor_shortfall"
+    assert [_refuse_once(kit)["reason"] for _ in range(3)] == _B75_RUN[:3]
+
+
+def test_b75_an_unrelated_event_for_the_head_does_not_restart_the_count(kit, ticking):
+    """B75 (D8 item 7): only refusals and interim sign-offs are kept."""
+    from scripts.oversight.lib import audit_log
+
+    _write_request_changes(kit, "agy")
+    _refuse_once(kit)
+    _refuse_once(kit)
+    other = {"event": "overseer-second-review", "repo": SLUG, "pr": 42, "head_sha": kit.head}
+    audit_log.write_event({**other, "timestamp": cli._now_iso()}, root=str(kit.root))
+    assert _refuse_once(kit)["reason"] == "not_approved_stuck"
+
+
 @pytest.mark.parametrize("path", ["approve", "interim"])
 def test_b73_g1c_and_the_stamp_share_one_record_test(kit, monkeypatch, path):
     """B73: the test is not restated on either path."""
