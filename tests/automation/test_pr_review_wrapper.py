@@ -3331,3 +3331,11 @@ def test_a_case_variant_repo_is_reported_in_the_origin_spelling(h):
     result = _status(h, extra=("--repo", "Test-Owner/TEST-Repo"))
     assert result.returncode == 0, result.stdout + result.stderr
     assert _parse_stdout_json(result)["repo"] == "test-owner/test-repo"
+
+
+def test_a_mixed_case_origin_spelling_is_kept_as_is(h):
+    """CWE-178: the origin's own spelling, not a lower- or upper-cased one."""
+    env = {"GIT_ORIGIN_URL": "https://github.com/Test-Owner/Test-Repo.git"}
+    result = h.run(["stamp-status", "--app", "overseer", "--pr", "42"], env_overrides=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _parse_stdout_json(result)["repo"] == "Test-Owner/Test-Repo"

@@ -4245,6 +4245,7 @@ def test_d7_u1_unbound_reads_are_confined_to_the_floor_helper(h, monkeypatch):
         "find_records",
         "_record_floor_tiers",
         "_tiered_record_exists",
+        "_invalid_record_present",
     }
     allowed_helper_users = {"approval_gate", "stamp_tier", "_refresh_record_floor_locked"}
     definition_nodes = {

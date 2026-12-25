@@ -877,18 +877,19 @@ def _build_pin_stamp(
     args: argparse.Namespace,
     ctx: _Context,
     pre: _Preamble,
-    record: dict | None,
     gate,
     roa,
     osr,
-) -> str | _Outcome:
-    """The stamp line for an authorizing overseer verdict, or the refusal (D8 items 1-7)."""
+) -> tuple[str, dict | None] | _Outcome:
+    """The stamp line for an authorizing overseer verdict and the record it was built from, or
+    the refusal (D8 items 1-7)."""
     interim = args.event != "approve"
     tier = None
+    record = None
     read_failure = None
     try:
         if interim:
-            tier = osr.stamp_tier(
+            state = osr.stamp_tier(
                 ctx.repo_root,
                 repo=pre.repo,
                 pr=args.pr,
@@ -896,11 +897,17 @@ def _build_pin_stamp(
                 base_tip=_base_tip(pre),
                 argv_tier=args.tier,
             )
-        elif gate is None or record is None:
+            tier = state.tier
+            if state.invalid:
+                raise _StampUnavailable("invalid_record")
+            record = state.record
+        elif gate is None or gate.record is None:
             raise _StampUnavailable("no_record")
         else:
+            record = gate.record
             tier = gate.diag["required_tier"]
-        return _pin_stamp_for(record, pre.head_sha, tier, interim=interim, roa=roa, osr=osr)
+        line = _pin_stamp_for(record, pre.head_sha, tier, interim=interim, roa=roa, osr=osr)
+        return line, record
     except _StampUnavailable as exc:
         reason = exc.reason
     except osr.KeyedLockTimeout:
@@ -1185,11 +1192,10 @@ def _cmd_submit_verdict(args: argparse.Namespace, ctx: _Context) -> _Outcome:
     roa = _load_require_overseer_approval()
     stamp_line = None
     if args.event == "approve" and ctx.app_role == "overseer":
-        record = gate.record if gate is not None else None
-        stamp = _build_pin_stamp(args, ctx, pre, record, gate, roa, osr)
+        stamp = _build_pin_stamp(args, ctx, pre, gate, roa, osr)
         if isinstance(stamp, _Outcome):
             return stamp
-        stamp_line = stamp
+        stamp_line, _ = stamp
         base["pin_stamp"] = _pin_stamp_value(stamp_line, roa)
 
     # G3 — the overseer's latest verdict on this exact head already approves it with the same
@@ -1284,13 +1290,15 @@ def _cmd_submit_verdict(args: argparse.Namespace, ctx: _Context) -> _Outcome:
     # added after the interim sign-off so that marker's own parser is unaffected.
     check_marker = None
     if ctx.app_role == "overseer":
-        record = gate.record if gate is not None else _marker_record(osr, ctx, pre, args.pr)
         if marker_appended and action == "APPROVE":
-            stamp = _build_pin_stamp(args, ctx, pre, record, gate, roa, osr)
+            # The check marker names the record the stamp was built from (SR2-T1).
+            stamp = _build_pin_stamp(args, ctx, pre, gate, roa, osr)
             if isinstance(stamp, _Outcome):
                 return stamp
-            stamp_line = stamp
+            stamp_line, record = stamp
             base["pin_stamp"] = _pin_stamp_value(stamp_line, roa)
+        else:
+            record = gate.record if gate is not None else _marker_record(osr, ctx, pre, args.pr)
         # Order: agent body, interim sentence and marker, stamp, check marker (final line).
         if stamp_line is not None:
             body_text = body_text.rstrip("\n") + "\n\n" + stamp_line + "\n"

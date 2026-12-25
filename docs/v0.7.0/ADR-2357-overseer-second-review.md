@@ -506,6 +506,7 @@ Should this have been settled in the initial review? No. The pin (#2616) post-da
   > **Record and tier rules for an interim APPROVE stamp.**
   > - If `_marker_record` returns a hold, refuse with `pin_stamp_unavailable` (a hold never backs an APPROVE).
   > - If it returns `None`: when `--tier` is MEDIUM or above, refuse with `pin_stamp_unavailable`. When `--tier` is below MEDIUM, stamp `codex=none`. This keeps step 4a's `reason=not-installed` LOW path working.
+  > - *Corrected 2026-12-25 (SR2-T1):* the record and tier come from the one `stamp_tier` call, not `_marker_record` and `--tier`. An invalid record file that could matter at that tier is refused, not read as `None`.
   > - A final record that is not codex-bound is stamped `codex=none`.
   > - Tier coverage is S1d's job (#2428).
 
@@ -581,6 +582,8 @@ Should this have been settled in the initial review? No. The pin (#2616) post-da
   Add to S3-2's overseer bullet (TD §7, R4): "G1c, the writer and `stamp-status` keep the local checkout. A lagging or dirty tree can only produce a stamp the tip-reading readers (CI, R7) refuse. That is a stall." Add B42: R7 with a local conf P and a tip conf P2 gives `pin_stamp_stale` for a P stamp.
 - **AC11 (security S3): the stamp tier is G1c's tier.** In D8 item 1, replace "`tier` is `args.tier`" with:
   > `tier` is `osr.stamp_tier(...)`, a new public function in `overseer_second_review.py`. It returns exactly the tier G1c's verdict test uses: `max(argv --tier, current raise via read_raise, _record_floor_tiers)`, with an invalid raise counting as HIGH. It is factored out of `approval_gate` so that one computation serves both. It reads under `head_lock` with G1c's 10 s timeout. A lock or IO failure raises, which gives `pin_stamp_unavailable`.
+  >
+  > *Corrected 2026-12-25 (SR2-T1, CWE-367):* `stamp_tier` returns `StampState(tier, record, invalid)`, all read under that one lock. `tier` is the value described above. TD-2631-S3 D8 item 1 has the contract.
 
   S3b gains `scripts/automation/lib/overseer_second_review.py` and `tests/automation/test_overseer_second_review.py` (§5.1, up to 13 files). Add B43: `--tier LOW` with a HIGH raise file present, `None` record → refused.
 - **AC12 (reliability M1, security S1): the sweep is bounded and loud.** Add to D12 `rerun_gate_checks.py` changes:

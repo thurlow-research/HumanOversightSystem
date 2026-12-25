@@ -83,3 +83,6 @@ CLAUDE.md #1347 reserves agent-definition edits for the top-level session. The t
 
 - unit-test added cases for code-review's findings and for mutation survivors.
 - The coder made one fix for a Codex HIGH (CWE-178): after the scope check, `--repo` takes the origin's spelling, because record, raise and lock lookups are case-sensitive. Two tests cover it.
+- Second review, SR2-T1 / SR2-T1a (CWE-367): `stamp_tier` returns the tier, the record and an invalid-file flag from one locked snapshot, so a review that finishes while it waits for the lock is the one stamped and marked. A record file at or above the needed vendor set that cannot be read refuses the stamp. Tests B68-B71.
+- Two test additions: a mixed-case origin spelling in the wrapper tests, and B10 now compares the shipped conf with the resolved pin instead of a hardcoded one.
+- `overseer.md` (top-level session): the `body_contains_marker` paragraph now also names the `hos:overseer-pin` stamp.

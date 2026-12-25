@@ -692,10 +692,13 @@ def test_b9_a_parse_failure_is_returned_and_is_a_stamp_status():
 
 def test_b10_the_conf_parser_matches_the_shipped_conf_and_corpus_and_never_raises():
     """B10: every A3-A14 invalid case (the A33 corpus) is None; 200 random strings never raise."""
+    from scripts.automation.lib import overseer_second_review as osr
     from tests.oversight.test_codex_pin_conf_bash import CORPUS
 
+    pin = osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)
+    assert pin is not None
     shipped = (roa.REPO_ROOT / roa.CODEX_PIN_CONF_REL).read_text(encoding="ascii")
-    assert roa.parse_codex_pin_conf(shipped) == _P
+    assert roa.parse_codex_pin_conf(shipped) == (pin.model, pin.effort)
     invalid = [raw for _, raw, expected in CORPUS if expected is None and raw.isascii()]
     assert invalid
     for raw in invalid:

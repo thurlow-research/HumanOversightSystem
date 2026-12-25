@@ -2098,6 +2098,46 @@ def _gate_tier(
     return max([argv, *stored], key=TIERS.index)
 
 
+def _invalid_record_present(
+    repo_root: Path, *, repo: str, pr: int, head_sha: str, needed: str
+) -> bool:
+    """True when the records directory is not private, or a record file for this head at or above
+    the `needed` vendor set exists but is not a valid record, so that a failed read is not taken
+    for an absent one (TD-2631-S3 D8 item 1). Returns a bool only; the caller holds head_lock."""
+    directory = records_dir(repo_root)
+    try:
+        os.lstat(directory)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass  # _private_dir_ok refuses it below
+    if not _private_dir_ok(directory):
+        return True
+    for vendorset in VENDORSETS[VENDORSETS.index(needed) :]:
+        path = _record_path(repo_root, pr, head_sha, vendorset)
+        if _read_json_dict(path, RECORD_MAX_BYTES, private=True) is _ABSENT:
+            continue
+        rec = load_record(
+            repo_root,
+            repo=repo,
+            pr=pr,
+            head_sha=head_sha,
+            vendorset=vendorset,
+            codex_pin=_UNBOUND,
+        )
+        if rec is None:
+            return True
+    return False
+
+
+class StampState(NamedTuple):
+    """What an interim APPROVE stamp is built from, read under one head_lock."""
+
+    tier: str
+    record: Optional[dict]
+    invalid: bool
+
+
 def stamp_tier(
     repo_root: Path,
     *,
@@ -2107,20 +2147,34 @@ def stamp_tier(
     base_tip: Optional[str],
     argv_tier: str,
     lock_timeout: float = 10.0,
-) -> str:
-    """The tier an interim APPROVE stamp must cover: G1c's verdict-test tier. Reads only.
-    Raises ValueError for an unpinnable base, and KeyedLockTimeout, KeyedLockUnavailable or
-    OSError when the state cannot be read."""
+) -> StampState:
+    """The tier an interim APPROVE stamp must cover (G1c's verdict-test tier), and the record to
+    build it from, in one snapshot (TD-2631-S3 D8 item 1). Reads only. Raises
+    ValueError for an unpinnable base, and KeyedLockTimeout, KeyedLockUnavailable or OSError when
+    the state cannot be read."""
     base = pinned_base(repo_root, base_tip, head_sha)
     if base is None:
         raise ValueError("base cannot be pinned")
     argv = "LOW" if argv_tier == "SAFE" else argv_tier
+    codex_pin = resolve_codex_pin(_MODULE_TOOLS_ROOT)
     with head_lock(repo_root, repo, pr, head_sha, lock_timeout):
+        # A changed conf makes every codex-bound record a miss; its floor still counts.
+        if codex_pin is not None and _read_pin_conf(_MODULE_TOOLS_ROOT) != codex_pin:
+            codex_pin = None
         raised, raise_invalid = read_raise(repo_root, slug=repo, pr=pr, head=head_sha)
         floor_pairs = _record_floor_tiers(
             repo_root, repo=repo, pr=pr, head_sha=head_sha, base_sha=base
         )
-    return _gate_tier(argv, raised, raise_invalid, floor_pairs)
+        records = find_records(repo_root, repo=repo, pr=pr, head_sha=head_sha, codex_pin=codex_pin)
+        tier = _gate_tier(argv, raised, raise_invalid, floor_pairs)
+        invalid = _invalid_record_present(
+            repo_root,
+            repo=repo,
+            pr=pr,
+            head_sha=head_sha,
+            needed=required_vendorset(tier),
+        )
+    return StampState(tier, _select_marker_record(records, base), invalid)
 
 
 def approval_gate(
@@ -2278,7 +2332,12 @@ def marker_record(
     the base G1c would pin, or a hold written before the tier was known (it carries no base).
     A tiered record never matches when the base cannot be pinned."""
     base = pinned_base(repo_root, base_tip, head_sha)
-    for rec in find_records(repo_root, repo=repo, pr=pr, head_sha=head_sha):
+    return _select_marker_record(find_records(repo_root, repo=repo, pr=pr, head_sha=head_sha), base)
+
+
+def _select_marker_record(records: Sequence[dict], base: Optional[str]) -> Optional[dict]:
+    """marker_record's rule over records already read, newest first (TD-2631-S3 D8 item 1)."""
+    for rec in records:
         if rec.get("tier") is None or (base is not None and rec.get("base_sha") == base):
             return rec
     return None

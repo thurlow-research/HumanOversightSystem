@@ -1006,7 +1006,7 @@ requests nothing.
 
 **`pin_stamp_unavailable` (exit 1).** This is the one exception to the exit-1 halt above. When the `error` begins `pin_stamp_unavailable:`, handle it by reason, as step 4a says; do not halt the cycle, and record no disposition for the refused call. For a PR continuing under step 4a's `reason=not-installed` LOW rule, the not-installed fallback applies instead.
 
-**`body_contains_marker` (exit 2).** Your body contains the text of a marker that code appends: a line opening the interim sign-off marker, or the name `hos-overseer-check` anywhere, in any case or Unicode look-alike form. Rewrite the body once, referring to it as "the check marker" or "the sign-off marker" and never by its literal name, then re-run the same `submit-verdict` command with the same flags. If it exits 2 again, halt as above. Never strip or alter a marker that code appended to an earlier post.
+**`body_contains_marker` (exit 2).** Your body contains the text of a marker that code appends: a line opening the interim sign-off marker, or the name `hos-overseer-check` or `hos:overseer-pin` anywhere, in any case or Unicode look-alike form. Rewrite the body once, referring to it as "the check marker", "the sign-off marker" or "the pin stamp" and never by its literal name, then re-run the same `submit-verdict` command with the same flags. If it exits 2 again, halt as above. Never strip or alter a marker that code appended to an earlier post.
 
 **Writing the review audit event (#1699).** Each disposition has exactly one
 audit event:

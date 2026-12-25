@@ -14,6 +14,7 @@ same idiom as `merge_authority_cli._load_codeowners_module`).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import functools
 import importlib.util
@@ -1598,7 +1599,7 @@ def test_b43_stamp_tier_is_the_tier_g1c_tests(kit, argv, raised, floor):
         osr._atomic_write_json(osr._raise_path(kit.root, 42, kit.head), {"tier": "NOPE"})
     elif raised:
         osr.write_raise(kit.root, repo=SLUG, pr=42, head_sha=kit.head, tier=raised)
-    tier = _stamp_tier(kit, argv)  # before the gate, which may write a raise
+    tier = _stamp_tier(kit, argv).tier  # before the gate, which may write a raise
     gate = osr.approval_gate(
         kit.root,
         repo=SLUG,
@@ -1864,6 +1865,176 @@ def test_b56_a_failed_audit_write_leaves_the_refusal_standing(kit, monkeypatch):
     _unavailable(kit, outcome, "no_record")
     assert outcome.payload == {"audit_record": None}
     assert any("audit write failed" in n for n in outcome.not_verified)
+
+
+def _publish_while_waiting(monkeypatch, publish):
+    """Run `publish` once, just before the next head_lock is taken: a writer that finished while
+    this process was waiting for the lock."""
+    real = osr.head_lock
+
+    def late(*a, **k):
+        monkeypatch.setattr(osr, "head_lock", real)
+        publish()
+        return real(*a, **k)
+
+    monkeypatch.setattr(osr, "head_lock", late)
+
+
+_NEWER = "2026-11-19T01:02:03Z"
+
+
+def test_b68_a_hold_published_during_the_lock_wait_refuses_the_stamp(kit, monkeypatch):
+    """B68 (a)."""
+    kit.write("agy")
+    _publish_while_waiting(monkeypatch, lambda: kit.write_hold("agy+codex", created_at=_NEWER))
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "hold_record")
+
+
+def test_b68_a_record_published_during_the_lock_wait_is_stamped_and_marked(kit, monkeypatch):
+    """B68 (b)."""
+    kit.write("agy")
+    _publish_while_waiting(monkeypatch, lambda: kit.write("agy+codex", created_at=_NEWER))
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    lines = kit.posted[0][1].rstrip("\n").split("\n")
+    assert ROA.render_pin_stamp(kit.head, _pin()) in lines
+    assert "tier=HIGH vendors=agy+codex" in lines[-1]
+
+
+def test_b68_an_interim_approve_never_calls_marker_record(kit, monkeypatch):
+    """B68 (c)."""
+    kit.write("agy")
+    monkeypatch.setattr(osr, "marker_record", _raising(AssertionError("read outside the lock")))
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert len(kit.posted) == 1
+
+
+def _spoil(kit, vendorset, how):
+    """Leave a record file for the head, or the records directory, unfit to be read."""
+    if how == "schema":
+        kit.write(vendorset, schema=99)
+        return
+    kit.write(vendorset)
+    path = osr._record_path(kit.root, 42, kit.head, vendorset)
+    if how == "json":
+        path.write_text("{not json")
+    elif how == "file-mode":
+        path.chmod(0o644)
+    else:
+        osr.records_dir(kit.root).chmod(0o755)
+
+
+_SPOILS = ["json", "file-mode", "schema", "dir-mode"]
+
+
+@pytest.mark.parametrize("beside", [None, "none"], ids=["alone", "beside-valid"])
+@pytest.mark.parametrize("how", _SPOILS)
+def test_b69_an_unreadable_record_is_refused_never_taken_as_absent(kit, how, beside):
+    """B69."""
+    if beside:
+        kit.write(beside)
+    _spoil(kit, "agy", how)
+    _unavailable(kit, kit.submit(tier="LOW", **_INTERIM), "invalid_record")
+    (event,) = _events(kit)
+    assert event["tier"] == "LOW" and event["vendors_run"] is None
+    assert "codex=none" not in json.dumps(event)
+
+
+@pytest.mark.parametrize("other", ["head", "none"], ids=["another-head", "no-directory"])
+def test_b69_a_bad_file_for_another_head_or_no_directory_is_absent(kit, other):
+    """B69."""
+    if other == "head":
+        path = osr._record_path(kit.root, 42, "9" * 40, "agy")
+        osr._atomic_write_json(path, {})
+    else:
+        assert not osr.records_dir(kit.root).exists()
+    outcome = kit.submit(tier="LOW", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, None) in kit.posted[0][1].split("\n")
+
+
+@pytest.mark.parametrize("lower", ["none", "agy"])
+def test_b69_a_bad_file_below_the_needed_set_is_ignored(kit, lower):
+    """B69 (SR2-T1a)."""
+    kit.write("agy+codex")
+    _spoil(kit, lower, "json")
+    outcome = kit.submit(tier="HIGH", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, _pin()) in kit.posted[0][1].split("\n")
+
+
+def test_b69_a_bad_file_above_the_needed_set_is_refused(kit):
+    """B69 (SR2-T1a): it may hide a higher tier floor."""
+    kit.write("agy")
+    _spoil(kit, "agy+codex", "json")
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "invalid_record")
+
+
+def test_b70_a_conf_changed_during_the_lock_wait_is_refused(kit, monkeypatch):
+    """B70."""
+    kit.write("agy+codex")
+    changed = osr.CodexPin("gpt-7", "high")
+
+    def change():
+        monkeypatch.setattr(osr, "_read_pin_conf", lambda root: changed)
+
+    _publish_while_waiting(monkeypatch, change)
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "no_record")
+
+
+def test_b70_no_subprocess_helper_runs_under_the_head_lock(kit, monkeypatch):
+    """B70."""
+    kit.write("agy+codex")
+    held, calls = [False], []
+    real_lock = osr.head_lock
+
+    @contextlib.contextmanager
+    def lock(*a, **k):
+        with real_lock(*a, **k):
+            held[0] = True
+            try:
+                yield
+            finally:
+                held[0] = False
+
+    def spy(name):
+        real = getattr(osr, name)
+
+        def call(*a, **k):
+            calls.append((name, held[0]))
+            return real(*a, **k)
+
+        monkeypatch.setattr(osr, name, call)
+
+    monkeypatch.setattr(osr, "head_lock", lock)
+    spy("resolve_codex_pin")
+    spy("pinned_base")
+    outcome = kit.submit(tier="HIGH", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert {name for name, _ in calls} == {"resolve_codex_pin", "pinned_base"}
+    assert not any(under for _, under in calls)
+
+
+def test_b71_an_interim_other_ignores_a_bad_record_and_never_calls_stamp_tier(kit, monkeypatch):
+    """B71."""
+    _spoil(kit, "agy", "json")
+    monkeypatch.setattr(osr, "stamp_tier", _raising(AssertionError("not an APPROVE")))
+    outcome = kit.submit(event="comment", disposition="HUMAN_REQUIRED", expected_action="OTHER")
+    assert outcome.exit_code == 0, outcome.error
+    assert "verdict=none" in kit.posted[0][1].rstrip("\n").split("\n")[-1]
+
+
+def test_b71_an_approve_uses_the_gate_record_only(kit, monkeypatch):
+    """B71."""
+    _fake_gate(kit, monkeypatch, kit.record("agy+codex"))
+    for name in ("stamp_tier", "marker_record"):
+        monkeypatch.setattr(osr, name, _raising(AssertionError(name)))
+    outcome = kit.submit(tier="HIGH")
+    assert outcome.exit_code == 0, outcome.error
+    lines = kit.posted[0][1].rstrip("\n").split("\n")
+    assert ROA.render_pin_stamp(kit.head, _pin()) in lines
+    assert "tier=HIGH vendors=agy+codex" in lines[-1]
 
 
 def test_a_case_variant_repo_still_finds_the_heads_records(kit):
