@@ -1910,6 +1910,15 @@ def test_b68_an_interim_approve_never_calls_marker_record(kit, monkeypatch):
     assert len(kit.posted) == 1
 
 
+def test_b68_a_newer_record_for_another_base_is_not_the_stamped_one(kit):
+    """B68: D8 item 1 keeps marker_record's pinned-base rule inside the snapshot."""
+    kit.write("agy+codex")
+    kit.write_hold("agy", base_sha="9" * 40, created_at=_NEWER)
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, _pin()) in kit.posted[0][1].split("\n")
+
+
 def _spoil(kit, vendorset, how):
     """Leave a record file for the head, or the records directory, unfit to be read."""
     if how == "schema":
@@ -1969,6 +1978,38 @@ def test_b69_a_bad_file_above_the_needed_set_is_refused(kit):
     kit.write("agy")
     _spoil(kit, "agy+codex", "json")
     _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "invalid_record")
+
+
+def test_b69_a_bad_file_at_the_needed_set_is_refused(kit):
+    """B69 (SR2-T1a): the needed set itself counts, not only the sets above it."""
+    _spoil(kit, "agy", "json")
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "invalid_record")
+
+
+def test_b69_the_needed_set_follows_the_raised_tier_not_argv(kit):
+    """B69 (SR2-T1a): a raise above argv moves the needed set, so a lower bad file is ignored."""
+    kit.write("agy+codex")
+    _spoil(kit, "agy", "json")
+    osr.write_raise(kit.root, repo=SLUG, pr=42, head_sha=kit.head, tier="HIGH")
+    outcome = kit.submit(tier="LOW", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, _pin()) in kit.posted[0][1].split("\n")
+
+
+def test_b69_a_records_directory_that_cannot_be_statted_is_not_absent(tmp_path):
+    """B69: only FileNotFoundError means there is no records directory."""
+    directory = osr.records_dir(tmp_path)
+    directory.parent.parent.mkdir(parents=True, exist_ok=True)
+    directory.parent.write_text("not a directory")
+    assert osr._invalid_record_present(tmp_path, repo=SLUG, pr=42, head_sha="a" * 40, needed="none")
+
+
+def test_b69_a_non_private_records_directory_with_no_record_is_refused(kit):
+    """B69: the directory's own mode is checked, not only that of the files in it."""
+    directory = osr.records_dir(kit.root)
+    directory.mkdir(parents=True)
+    directory.chmod(0o755)
+    _unavailable(kit, kit.submit(tier="LOW", **_INTERIM), "invalid_record")
 
 
 def test_b70_a_conf_changed_during_the_lock_wait_is_refused(kit, monkeypatch):

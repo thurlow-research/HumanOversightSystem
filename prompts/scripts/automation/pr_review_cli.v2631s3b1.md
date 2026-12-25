@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `scripts/automation/pr_review_cli.py`, `scripts/framework/require_overseer_approval.py`, `scripts/automation/lib/overseer_second_review.py`, `bootstrap/pr_review.sh`, `tests/framework/test_require_overseer_approval.py`, `tests/automation/test_pr_review_wrapper.py`, `tests/automation/test_pr_review_resolution.py` (coder); `tests/automation/test_overseer_second_review.py` (one allowlist entry), `.claude/agents/overseer.md`, `bootstrap/overseer-cron-prompt.md`, `docs/AGENTS.md` (top-level worker session) |
+| **Generated file** | `scripts/automation/pr_review_cli.py`, `scripts/framework/require_overseer_approval.py`, `scripts/automation/lib/overseer_second_review.py`, `bootstrap/pr_review.sh`, `tests/framework/test_require_overseer_approval.py`, `tests/automation/test_pr_review_wrapper.py`, `tests/automation/test_pr_review_resolution.py` (coder); `tests/automation/test_overseer_second_review.py` (allowlist entries), `.claude/agents/overseer.md`, `bootstrap/overseer-cron-prompt.md`, `docs/AGENTS.md` (top-level worker session) |
 | **Description** | `submit-verdict` stamps every authorizing overseer verdict with the head and Codex pin behind its second review, and refuses what it cannot stamp. `stamp-status` reports a posted verdict's stamp against the current pin. No merge gate reads the stamp yet (S3b-2). |
 | **Date** | 2026-12-23 |
 | **Model** | claude-opus-5-6 |
@@ -85,4 +85,6 @@ CLAUDE.md #1347 reserves agent-definition edits for the top-level session. The t
 - The coder made one fix for a Codex HIGH (CWE-178): after the scope check, `--repo` takes the origin's spelling, because record, raise and lock lookups are case-sensitive. Two tests cover it.
 - Second review, SR2-T1 / SR2-T1a (CWE-367): `stamp_tier` returns the tier, the record and an invalid-file flag from one locked snapshot, so a review that finishes while it waits for the lock is the one stamped and marked. A record file at or above the needed vendor set that cannot be read refuses the stamp. Tests B68-B71.
 - Two test additions: a mixed-case origin spelling in the wrapper tests, and B10 now compares the shipped conf with the resolved pin instead of a hardcoded one.
-- `overseer.md` (top-level session): the `body_contains_marker` paragraph now also names the `hos:overseer-pin` stamp.
+- `overseer.md` (top-level session): the `body_contains_marker` paragraph now also names the `hos:overseer-pin` stamp, and step 4a says how an `invalid_record` refusal clears.
+- TD-2631-S3 (D8, D9, tests B68-B71) and ADR-2357 were amended for SR2-T1 by technical-design and the architect.
+- unit-test added five more cases after the review of that round.
