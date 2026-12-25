@@ -330,8 +330,9 @@ These notes record how TD-2357-S1b (approved with changes, iteration 1) carries 
 
 #2385 (PR #2433) changed a premise of AD-9 and AD-10. Under its ruling Q2 C, a clean PR on which step 4d requires a lens is not approved by the overseer. The overseer posts a PROPOSE_ONLY `comment` verdict, with Expected action APPROVE, and requests the human. Step 1a then merges on the human's approval, and G1c never sees that path. These notes narrow the decisions above to match. They loosen nothing. The full ruling is TD-2357-S1b §17 (AR28-AR32).
 
-- **AD-3 and AD-10 (`pending`).** AD-10's last sentence, "G1c guarantees it can never become an approval", is replaced by: "`pending`, like every OSR result other than `approve` or `not-required`, ends the PR's handling for the cycle. No step 4d, matrix or step 6 runs, so it cannot become an approval or an approval request (TD AR28). G1c covers the `approve` event. Prose covers the approval request until S1d (#2428)." The AD-3 table's "Do not approve" row is read the same way.
+- **AD-3 and AD-10 (`pending`).** AD-10's last sentence, "G1c guarantees it can never become an approval", is replaced by: "`pending`, like every OSR result other than `approve` or `not-required`, ends the PR's handling for the cycle. No step 4d, matrix or step 6 runs, so it cannot become an approval or an approval request (TD AR28). G1c covers the `approve` event. Prose covers the approval request until S1d (#2428)." *(SR4-T1: from S3b-1 the stamp refusal also backs that prose; see the note under AD-9.)* The AD-3 table's "Do not approve" row is read the same way.
 - **AD-9 (Not covered).** The step 1a exclusion stands: a designated human's approval of a head is a human decision. That holds only if the overseer never asks the human to approve a head that lacks a covering record. So the overseer posts Expected action APPROVE, on any disposition, only when this cycle's OSR line for that exact head is `approve` or `not-required` and covers the vendors for the PR's tier (TD AR29). In S1b this is prose. **S1d (#2428) makes it mechanical before S2.** `pr_review_cli.py` applies G1c's record test to a `comment` event with Expected action `APPROVE`, and to `request-reviewer` on PROPOSE_ONLY (TD AR30).
+  - *Note 2026-12-25 (#2631 SR3-T1):* when S3b-1 lands, it refuses an interim `APPROVE` whose final record fails G1c's verdict test or lacks a required vendor, through the pin stamp (exit 1). S1d will still add G1c's exit 3 reasons, the raise and the `request-reviewer` test.
 
 ## Correction note (TD-2357-S1c review, architect 2026-11-28)
 
@@ -384,7 +385,7 @@ Every overseer verdict that can authorize a merge carries a **pin stamp**. That 
 
 **Writer.** `pr_review_cli.py submit-verdict` is the only writer.
 - It places the stamp before the AD-4 check marker, which stays the final line.
-- It takes the value from the record G1c (or S1d's record test for interim APPROVE) accepted: `codex_model/codex_effort` when `"codex" in vendors_run`, else `none`. It never takes the value from the environment.
+- It takes the value from the record G1c (or S1d's record test for interim APPROVE; until S1d, `stamp_tier(...).record`, TD-2631-S3 D9, *SR4-T1*) accepted: `codex_model/codex_effort` when `"codex" in vendors_run`, else `none`. It never takes the value from the environment.
 - If the stamp cannot be built, it posts nothing. A new deterministic refusal says so, and it never posts an unstamped authorizing verdict.
 - D-4's forgery refusal extends to the stamp prefix after NFKC normalization and case-folding, the same rule as AR27.
 
@@ -506,8 +507,10 @@ Should this have been settled in the initial review? No. The pin (#2616) post-da
   > **Record and tier rules for an interim APPROVE stamp.**
   > - If `_marker_record` returns a hold, refuse with `pin_stamp_unavailable` (a hold never backs an APPROVE).
   > - If it returns `None`: when `--tier` is MEDIUM or above, refuse with `pin_stamp_unavailable`. When `--tier` is below MEDIUM, stamp `codex=none`. This keeps step 4a's `reason=not-installed` LOW path working.
+  > - *Corrected 2026-12-25 (SR2-T1):* the record and tier come from the one `stamp_tier` call, not `_marker_record` and `--tier`. An invalid record file that could matter at that tier is refused, not read as `None`.
   > - A final record that is not codex-bound is stamped `codex=none`.
   > - Tier coverage is S1d's job (#2428).
+  > - *Corrected 2026-12-25 (SR3-T1):* tier coverage (ruling 2631 C) and G1c's verdict and finding test are both applied in S3b-1. A final record that fails the latter is refused with `pin_stamp_unavailable` (`not_approved`). TD-2631-S3 D8 rule (c) and D9 have the contract.
 
   Change `_pin_stamp_for` (D8 item 1) to take `tier` and follow these rules. Its `record is None` branch raises only as stated above. Replace B29 with three cases: `None` at MEDIUM is refused with no POST; `None` at LOW is stamped `codex=none` and posted; a hold at LOW is refused.
 - **C3 (Human Review Required, Q3).** Replace the "Consumer projects (Q3)" bullet with: "**Consumer projects.** Ruled HOS-owned. This is ADR S3-8 item 3, cleared at this design PR's CODEOWNER gate with items 1 and 2."
@@ -581,6 +584,8 @@ Should this have been settled in the initial review? No. The pin (#2616) post-da
   Add to S3-2's overseer bullet (TD §7, R4): "G1c, the writer and `stamp-status` keep the local checkout. A lagging or dirty tree can only produce a stamp the tip-reading readers (CI, R7) refuse. That is a stall." Add B42: R7 with a local conf P and a tip conf P2 gives `pin_stamp_stale` for a P stamp.
 - **AC11 (security S3): the stamp tier is G1c's tier.** In D8 item 1, replace "`tier` is `args.tier`" with:
   > `tier` is `osr.stamp_tier(...)`, a new public function in `overseer_second_review.py`. It returns exactly the tier G1c's verdict test uses: `max(argv --tier, current raise via read_raise, _record_floor_tiers)`, with an invalid raise counting as HIGH. It is factored out of `approval_gate` so that one computation serves both. It reads under `head_lock` with G1c's 10 s timeout. A lock or IO failure raises, which gives `pin_stamp_unavailable`.
+  >
+  > *Corrected 2026-12-25 (SR2-T1, CWE-367):* `stamp_tier` returns `StampState(tier, record, invalid)`, all read under that one lock. `tier` is the value described above. TD-2631-S3 D8 item 1 has the contract.
 
   S3b gains `scripts/automation/lib/overseer_second_review.py` and `tests/automation/test_overseer_second_review.py` (§5.1, up to 13 files). Add B43: `--tier LOW` with a HIGH raise file present, `None` record → refused.
 - **AC12 (reliability M1, security S1): the sweep is bounded and loud.** Add to D12 `rerun_gate_checks.py` changes:
