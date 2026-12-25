@@ -1658,10 +1658,13 @@ def test_b52_a_covering_record_is_stamped_with_what_ran(kit, vendorset, tier, co
 
 
 def test_b52_a_record_that_ran_codex_is_never_stamped_none(kit):
-    """D8 rule (c): the stamp records what ran, even where the tier did not require codex."""
+    """D8 rule (c): the stamp records what ran. Below that record's vendor set it fails G1c's
+    test (SR3-T1), so it is refused there, never stamped codex=none."""
     record = kit.record("agy+codex")
-    stamp = cli._pin_stamp_for(record, kit.head, "MEDIUM", interim=True, roa=ROA, osr=osr)
+    stamp = cli._pin_stamp_for(record, kit.head, "HIGH", interim=True, roa=ROA, osr=osr)
     assert stamp == ROA.render_pin_stamp(kit.head, _pin())
+    with pytest.raises(cli._StampUnavailable, match="not_approved"):
+        cli._pin_stamp_for(record, kit.head, "MEDIUM", interim=True, roa=ROA, osr=osr)
 
 
 def test_b52_the_vendor_rule_is_not_restated(kit, monkeypatch):
@@ -2084,3 +2087,118 @@ def test_a_case_variant_repo_still_finds_the_heads_records(kit):
     outcome = kit.submit(tier="LOW", repo=SLUG.upper(), **_INTERIM)
     _unavailable(kit, outcome, "hold_record")
     assert outcome.repo == SLUG
+
+
+# B72, B73 (TD-2631-S3 SR3-T1): the stamped record must pass G1c's verdict and finding test.
+
+
+def _write_request_changes(kit, vendorset, **over):
+    return kit.write(
+        vendorset,
+        verdict="request_changes",
+        reason="findings",
+        unresolved_findings=1,
+        findings_file=kit.write_findings(),
+        **over,
+    )
+
+
+@pytest.mark.parametrize(
+    "vendorset,tier", [("agy", "MEDIUM"), ("agy+codex", "HIGH")], ids=["medium", "high"]
+)
+def test_b72_a_request_changes_record_backs_no_interim_approve(kit, vendorset, tier):
+    """B72 (a)."""
+    _write_request_changes(kit, vendorset)
+    _unavailable(kit, kit.submit(tier=tier, **_INTERIM), "not_approved")
+    (event,) = _events(kit)
+    assert (event["reason"], event["vendors_run"]) == ("not_approved", osr.vendors_list(vendorset))
+
+
+def test_b72_a_newer_request_changes_published_during_the_lock_wait_is_refused(kit, monkeypatch):
+    """B72 (b)."""
+    kit.write("agy")
+    _publish_while_waiting(
+        monkeypatch, lambda: _write_request_changes(kit, "agy+codex", created_at=_NEWER)
+    )
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "not_approved")
+
+
+def test_b72_an_interim_other_still_posts_over_a_request_changes_record(kit):
+    """B72 (c)."""
+    _write_request_changes(kit, "agy")
+    outcome = kit.submit(
+        tier="MEDIUM", event="comment", disposition="HUMAN_REQUIRED", expected_action="OTHER"
+    )
+    assert outcome.exit_code == 0, outcome.error
+    assert "verdict=request_changes" in kit.posted[0][1].rstrip("\n").split("\n")[-1]
+
+
+@pytest.mark.parametrize("record", [None, "none"], ids=["no-record", "not-required"])
+def test_b72_below_medium_is_still_stamped_none(kit, record):
+    """B72 (d)."""
+    if record:
+        kit.write(record)
+    outcome = kit.submit(tier="LOW", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, None) in kit.posted[0][1].split("\n")
+
+
+def test_b72_the_record_is_tested_at_the_snapshot_tier_not_argv(kit):
+    """The record's floor raises the tier above argv; its vendor set is the one tested."""
+    kit.write("agy")
+    outcome = kit.submit(tier="LOW", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+
+
+def test_b72_a_short_record_is_a_shortfall_before_it_is_not_approved(kit):
+    """D8 rule (c) order: the shortfall has its own step 4a path."""
+    _write_request_changes(kit, "agy")
+    _unavailable(kit, kit.submit(tier="HIGH", **_INTERIM), "vendor_shortfall")
+
+
+@pytest.mark.parametrize(
+    "over",
+    [{"verdict": "request_changes"}, {"unresolved_findings": 1}, {"binary_files": 1}],
+    ids=["verdict", "unresolved", "binary"],
+)
+def test_b72_the_approve_rules_apply_the_test_to_the_gate_record(kit, monkeypatch, over):
+    """D8 rule (c) applies to `approve` too."""
+    _fake_gate(kit, monkeypatch, kit.record("agy+codex", **over))
+    _unavailable(kit, kit.submit(tier="HIGH"), "not_approved")
+
+
+@pytest.mark.parametrize("path", ["approve", "interim"])
+def test_b73_g1c_and_the_stamp_share_one_record_test(kit, monkeypatch, path):
+    """B73: the test is not restated on either path."""
+    kit.write("agy")
+    monkeypatch.setattr(osr, "record_approves", lambda rec, needed: False)
+    if path == "approve":
+        _refused(kit.submit(tier="MEDIUM"), "second_review_not_approved")
+        assert kit.posted == []
+    else:
+        _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "not_approved")
+
+
+@pytest.mark.parametrize(
+    "vendorset,needed,over",
+    [
+        ("agy", "agy", {"status": "hold"}),
+        ("none", "none", {"status": "hold"}),
+        ("agy", "agy", {"verdict": "request_changes"}),
+        ("agy", "agy", {"unresolved_findings": 1}),
+        ("agy", "agy", {"binary_files": 1}),
+        ("agy", "agy+codex", {}),
+        ("agy+codex", "agy", {}),
+        ("none", "none", {"verdict": "approve"}),
+        ("agy", "agy", {"verdict": "not-required"}),
+    ],
+)
+def test_b73_record_approves_refuses(kit, vendorset, needed, over):
+    """B73 unit half."""
+    assert osr.record_approves(kit.record(vendorset, **over), needed) is False
+
+
+@pytest.mark.parametrize("vendorset", ["none", "agy", "agy+codex"])
+def test_b73_record_approves_accepts_a_good_record(kit, vendorset):
+    """B73 unit half."""
+    assert osr.record_approves(kit.record(vendorset), vendorset) is True

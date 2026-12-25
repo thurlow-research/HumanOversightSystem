@@ -3326,6 +3326,40 @@ def test_b67_both_reuse_sections_carry_the_stamp_status_check(path, start, end):
     assert "STAMP-SKIP:" in section
 
 
+@pytest.mark.parametrize(
+    "path,start,end",
+    [
+        (
+            ".claude/agents/overseer.md",
+            "Unchanged head awaiting the human: reuse the record",
+            "Dispatch nothing and create no worktree",
+        ),
+        (
+            "bootstrap/overseer-cron-prompt.md",
+            "- The table has this sweep's digest",
+            "**PR code on disk",
+        ),
+    ],
+)
+def test_b74_stamp_status_reuse_names_the_review_it_covers(path, start, end):
+    """B74: `ok` must be for this head and for the reused review."""
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    section = text[text.index(start) : text.index(end, text.index(start))]
+    command = "bash bootstrap/pr_review.sh stamp-status --app overseer --pr <n>"
+    (line,) = [row for row in section.split("\n") if command in row]
+    after = line[line.index(command) :]
+    assert "`head_sha`" in after
+    assert "`review_id`" in after
+
+
+def test_b74_overseer_step_4a_names_not_approved():
+    """B74."""
+    text = (REPO_ROOT / ".claude/agents/overseer.md").read_text(encoding="utf-8")
+    start = text.index("**Codex pin stamp (#2631 S3b-1).**")
+    section = text[start : text.index("4c. **Required-content-checks bounce gate**", start)]
+    assert "`not_approved`" in section
+
+
 def test_a_case_variant_repo_is_reported_in_the_origin_spelling(h):
     """CWE-178: the last --repo wins over the harness's own."""
     result = _status(h, extra=("--repo", "Test-Owner/TEST-Repo"))

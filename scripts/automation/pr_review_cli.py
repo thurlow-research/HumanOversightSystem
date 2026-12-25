@@ -762,8 +762,8 @@ _EVENT_STAMP_UNAVAILABLE = "overseer-pin-stamp-unavailable"
 
 
 class _StampUnavailable(ValueError):
-    """No stamp can be written; `reason` is hold_record, no_record, vendor_shortfall or
-    invalid_record."""
+    """No stamp can be written; `reason` is hold_record, no_record, vendor_shortfall,
+    not_approved or invalid_record."""
 
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -789,6 +789,8 @@ def _pin_stamp_for(
         raise _StampUnavailable("invalid_record")
     if any(vendor not in ran for vendor in needed):
         raise _StampUnavailable("vendor_shortfall")
+    if not osr.record_approves(record, osr.required_vendorset(tier)):
+        raise _StampUnavailable("not_approved")
     codex = None
     if "codex" in ran:
         codex = (record.get("codex_model"), record.get("codex_effort"))

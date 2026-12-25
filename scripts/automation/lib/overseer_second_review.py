@@ -2280,19 +2280,22 @@ def _gate_refusal(found: dict, needed: str, rec: Optional[dict]) -> Optional[str
         if any(found[v]["status"] == "final" for v in lower if v in found):
             return "second_review_tier_raise"
         return "second_review_record_missing"
+    return None if record_approves(rec, needed) else "second_review_not_approved"
+
+
+def record_approves(rec: dict, needed: str) -> bool:
+    """G1c's verdict and finding test of the record at the `needed` vendor set
+    (TD-2631-S3 D8 rule c)."""
     if rec["status"] != "final":
-        return "second_review_not_approved"
+        return False
     if needed == "none":
-        return None if rec["verdict"] == "not-required" else "second_review_not_approved"
-    if rec["verdict"] != "approve":
-        return "second_review_not_approved"
-    if not (
-        rec["unresolved_findings"] == 0
+        return rec["verdict"] == "not-required"
+    return (
+        rec["verdict"] == "approve"
+        and rec["unresolved_findings"] == 0
         and rec["binary_files"] == 0
         and rec["vendors_run"] == vendors_list(needed)
-    ):
-        return "second_review_not_approved"
-    return None
+    )
 
 
 def check_marker(*, pr: int, head_sha: str, record: Optional[dict], bounced: bool = False) -> str:

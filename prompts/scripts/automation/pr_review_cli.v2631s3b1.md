@@ -88,3 +88,5 @@ CLAUDE.md #1347 reserves agent-definition edits for the top-level session. The t
 - `overseer.md` (top-level session): the `body_contains_marker` paragraph now also names the `hos:overseer-pin` stamp, and step 4a says how an `invalid_record` refusal clears.
 - TD-2631-S3 (D8, D9, tests B68-B71) and ADR-2357 were amended for SR2-T1 by technical-design and the architect.
 - unit-test added five more cases after the review of that round.
+- Final second review, SR3-T1 (CWE-863): an interim APPROVE's record must also pass G1c's verdict and finding test (`osr.record_approves`, refusal `not_approved`). Tests B72-B74.
+- `overseer.md` and `overseer-cron-prompt.md` (top-level session) got the architect's SR3-T1 wording: `not_approved` handling, and `stamp-status` reuse matched on `head_sha` and `review_id`.
