@@ -35,7 +35,9 @@ import copy
 import dataclasses
 import hashlib
 import importlib.util
+import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -80,8 +82,8 @@ def _fake_run_git(
         if len(args) == 4 and args[:3] == ["rev-parse", "--verify", "--quiet"]:
             rev = args[3]
             return rev_parse.get(rev, (1, "", "unknown revision"))
-        if len(args) == 4 and args[:2] == ["diff", "--name-only"]:
-            base, head = args[2], args[3]
+        if args[:4] == ["diff", "-z", "--name-only", "--no-renames"] and args[6:] == ["--"]:
+            base, head = args[4], args[5]
             return diff.get((base, head), (0, "", ""))
         raise AssertionError(f"unexpected git call in fake: {args}")
 
@@ -156,7 +158,7 @@ def test_tr5_diff_lists_only_excluded_paths_is_no_content(tmp_path, monkeypatch)
         shallow=False,
         describe=(0, "v1.0.0", ""),
         rev_parse={"v1.0.0^{commit}": (0, _A40, ""), "HEAD": (0, _B40, "")},
-        diff={(_A40, _B40): (0, "docs/readme.md\ndocs/x.md\n", "")},
+        diff={(_A40, _B40): (0, "docs/readme.md\0docs/x.md\0", "")},
     )
     monkeypatch.setattr(rpl, "run_git", fake)
     rr = rpl.derive_range(cwd=".", exclusions_path=str(excl))
@@ -187,7 +189,7 @@ def test_tr7_happy_path_mixed_included_and_excluded(tmp_path, monkeypatch):
         shallow=False,
         describe=(0, "v1.0.0", ""),
         rev_parse={"v1.0.0^{commit}": (0, _A40, ""), "HEAD": (0, _B40, "")},
-        diff={(_A40, _B40): (0, "src/b.py\ndocs/x.md\nsrc/a.py\n", "")},
+        diff={(_A40, _B40): (0, "src/b.py\0docs/x.md\0src/a.py\0", "")},
     )
     monkeypatch.setattr(rpl, "run_git", fake)
     rr = rpl.derive_range(cwd=".", exclusions_path=str(excl))
@@ -240,7 +242,7 @@ def test_tr9_changed_files_uses_two_dot_never_three_dot(tmp_path, monkeypatch):
     monkeypatch.setattr(rpl, "run_git", fake)
     rpl.derive_range(cwd=".", exclusions_path=str(excl))
     diff_calls = [c for c in fake.calls if c and c[0] == "diff"]
-    assert diff_calls == [["diff", "--name-only", _A40, _B40]]
+    assert diff_calls == [["diff", "-z", "--name-only", "--no-renames", _A40, _B40, "--"]]
     assert not any(f"{_A40}...{_B40}" in " ".join(c) for c in fake.calls)
 
 
@@ -404,8 +406,9 @@ def _range_ok(reviewed, excluded=(), base_ref="v1.0.0", base_sha=None, head_sha=
     )
 
 
-def _panel(**overrides):
+def _panel(rr, **overrides):
     base = {
+        "files_reviewed": list(rr.reviewed),
         "chunks_attempted": 2,
         "chunks_completed": 2,
         "findings": {"total": 0, "tier1": 0, "tier2": 0, "tier1_undispositioned": 0},
@@ -446,7 +449,7 @@ def test_tc1_happy_panel_every_ad4_field_present_with_exact_names(excl_file):
     rr = _range_ok(["a.py", "b.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="run-1",
         issue=42,
@@ -459,14 +462,14 @@ def test_tc1_happy_panel_every_ad4_field_present_with_exact_names(excl_file):
     assert verdict["range"]["derivation"] == "since-tag"
     assert verdict["result"] == "PASS"
     assert verdict["coverage"]["exclusion_globs"] == rpl.load_exclusions(excl_file)
-    assert verdict["risk"]["sqc"] == _panel()["sqc"]
+    assert verdict["risk"]["sqc"] == _panel(rr)["sqc"]
 
 
 def test_tc2_tier1_undispositioned_fails(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(findings={"total": 2, "tier1": 2, "tier2": 0, "tier1_undispositioned": 2}),
+        panel=_panel(rr, findings={"total": 2, "tier1": 2, "tier2": 0, "tier1_undispositioned": 2}),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -480,7 +483,7 @@ def test_tc3_arbiter_salvaged_fails(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(arbiter_salvaged=True),
+        panel=_panel(rr, arbiter_salvaged=True),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -494,7 +497,7 @@ def test_tc4_chunk_shortfall_fails(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(chunks_attempted=3, chunks_completed=2),
+        panel=_panel(rr, chunks_attempted=3, chunks_completed=2),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -522,7 +525,7 @@ def test_tc5_coverage_mismatch_fails(excl_file):
     )
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -536,7 +539,7 @@ def test_tc6_panel_exit_nonzero_fails(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -564,7 +567,7 @@ def test_tc7_no_content_range_never_pass(excl_file):
     # record and must never read PASS.
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -578,7 +581,7 @@ def test_tc8_completed_at_format():
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=_REAL_EXCLUSIONS,
         run_id="r",
         issue=1,
@@ -593,7 +596,7 @@ def test_tc9_render_comment_body_has_prose_coverage_paragraph(excl_file):
     rr = _range_ok(["a.py", "b.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -613,7 +616,7 @@ def test_tc10_marker_own_line_before_fence_and_json_roundtrips(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -632,7 +635,7 @@ def test_tc11_body_never_starts_at_sign_slash(excl_file):
     rr = _range_ok(["a.py"])
     verdict = rpl.compose_verdict(
         range_result=rr,
-        panel=_panel(),
+        panel=_panel(rr),
         exclusions_path=excl_file,
         run_id="r",
         issue=1,
@@ -640,6 +643,47 @@ def test_tc11_body_never_starts_at_sign_slash(excl_file):
     )
     body = rpl.render_comment_body(verdict=verdict, panel_summary_md="@/looks/like/a/path")
     assert not body.startswith("@/")
+
+
+_ABSENT = object()
+
+
+def _compose_with_files_reviewed(excl_file, files_reviewed, panel_exit_code=0):
+    rr = _range_ok(["a.py", "b.py"])
+    panel = _panel(rr, files_reviewed=files_reviewed)
+    if files_reviewed is _ABSENT:
+        del panel["files_reviewed"]
+    return rpl.compose_verdict(
+        range_result=rr,
+        panel=panel,
+        exclusions_path=excl_file,
+        run_id="r",
+        issue=1,
+        panel_exit_code=panel_exit_code,
+    )
+
+
+@pytest.mark.parametrize(
+    "files_reviewed",
+    [["a.py"], ["a.py", "b.py", "c.py"], _ABSENT, "a.py\nb.py"],
+    ids=["missing-file", "extra-file", "absent", "string"],
+)
+def test_the_panel_must_report_exactly_the_reviewed_list(excl_file, files_reviewed):
+    verdict = _compose_with_files_reviewed(excl_file, files_reviewed)
+
+    assert (verdict["result"], verdict["verdict_reason"]) == ("FAIL", "coverage-mismatch")
+
+
+def test_the_panel_reporting_the_reviewed_list_passes(excl_file):
+    verdict = _compose_with_files_reviewed(excl_file, ["a.py", "b.py"])
+
+    assert (verdict["result"], verdict["verdict_reason"]) == ("PASS", "")
+
+
+def test_panel_exit_nonzero_comes_before_a_files_reviewed_mismatch(excl_file):
+    verdict = _compose_with_files_reviewed(excl_file, ["a.py"], panel_exit_code=1)
+
+    assert (verdict["result"], verdict["verdict_reason"]) == ("FAIL", "panel-exit-nonzero")
 
 
 # --------------------------------------------------------------------------- #
@@ -1065,3 +1109,113 @@ def test_tv18_flipping_result_to_pass_does_not_forge_a_pass(verify_fixture):
     vr = _verify(verify_fixture, v)
     assert vr.result == "FAIL"
     assert vr.reason == "tier1-undispositioned"
+
+
+# --------------------------------------------------------------------------- #
+# File names keep their real spelling (#2730) — real git, no fake             #
+# --------------------------------------------------------------------------- #
+def _derive_with(root: Path, *names: str):
+    _make_tagged_repo(root)
+    for name in names:
+        (root / name).write_bytes(b"z = 3\n")
+    _git("add", "-A", cwd=root)
+    _git("commit", "-q", "-m", "names", cwd=root)
+    return rpl.derive_range(cwd=str(root), exclusions_path=_REAL_EXCLUSIONS)
+
+
+def test_reviewed_names_keep_their_real_spelling(tmp_path):
+    names = [" lead.py", "trail.py ", "\u00e9.py", 'q"uote.py']
+
+    rr = _derive_with(tmp_path, *names)
+
+    assert rr.state == "OK", rr.reason
+    assert list(rr.reviewed) == sorted(["b.py", *names])
+
+
+@pytest.mark.parametrize("name", ["a\nb.py", "a\rb.py", os.fsdecode(b"\xff.py")])
+def test_a_name_that_is_not_one_utf8_line_refuses_the_range(tmp_path, name):
+    rr = _derive_with(tmp_path, name)
+
+    assert (rr.state, rr.reviewed) == ("NO_TAG", ())
+    assert "newline or carriage return, or is not UTF-8" in rr.reason
+    # ascii() of the name, backslashes doubled for the `echo -e` sink.
+    assert rr.reason.endswith(ascii(name).replace("\\", "\\\\"))
+    assert "\n" not in rr.reason and "\r" not in rr.reason
+    assert rr.base_ref == "v0.1.0"
+    assert rr.base_sha == rpl.rev_parse("v0.1.0^{commit}", cwd=str(tmp_path))
+    assert rr.head_sha == rpl.rev_parse("HEAD", cwd=str(tmp_path))
+    assert rr.files_in_range == 2
+    assert "until a newer tag no longer has it" in rr.remediation
+
+
+def test_runner_and_verifier_agree_on_the_digest(tmp_path):
+    rr = _derive_with(tmp_path, " lead.py", "\u00e9.py")
+    verdict = rpl.compose_verdict(
+        range_result=rr,
+        panel=_panel(rr),
+        exclusions_path=_REAL_EXCLUSIONS,
+        run_id="r",
+        issue=1,
+        panel_exit_code=0,
+    )
+
+    again = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
+    result = rpl.verify_verdict(
+        verdict, range_result=again, exclusions_path=_REAL_EXCLUSIONS, cwd=str(tmp_path)
+    )
+
+    assert result.result == "PASS", result
+
+
+def test_files_digest_command_keeps_the_names_as_given(monkeypatch, capsys):
+    names = [" lead.py", "u\u2028x.py"]
+    monkeypatch.setattr("sys.stdin", io.StringIO("".join(n + "\n" for n in names)))
+
+    assert rpl.main(["files-digest"]) == 0
+    assert capsys.readouterr().out == rpl.files_digest(names)
+
+
+def test_a_move_into_an_excluded_directory_still_lists_the_old_path(tmp_path):
+    _make_tagged_repo(tmp_path)
+    (tmp_path / "docs" / "releases").mkdir(parents=True)
+    _git("mv", "a.py", "docs/releases/a.py", cwd=tmp_path)
+    _git("commit", "-q", "-m", "move", cwd=tmp_path)
+
+    rr = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
+
+    assert "a.py" in rr.reviewed
+    assert "docs/releases/a.py" in rr.excluded
+
+
+def test_a_file_named_like_the_base_sha_does_not_break_the_diff(tmp_path):
+    _make_tagged_repo(tmp_path)
+    (tmp_path / rpl.rev_parse("v0.1.0^{commit}", cwd=str(tmp_path))).write_text("x\n")
+
+    rr = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
+
+    assert (rr.state, rr.reviewed) == ("OK", ("b.py",)), rr.reason
+
+
+def test_a_failed_diff_is_not_reported_as_no_content(monkeypatch):
+    fake = _fake_run_git(
+        describe=(0, "v1.0.0", ""),
+        rev_parse={"v1.0.0^{commit}": (0, _A40, ""), "HEAD": (0, _B40, "")},
+        diff={(_A40, _B40): (128, "", "fatal: bad object")},
+    )
+    monkeypatch.setattr(rpl, "run_git", fake)
+
+    rr = rpl.derive_range(cwd=".", exclusions_path=_REAL_EXCLUSIONS)
+
+    assert rr.state == "NO_TAG"
+    assert rr.reason == f"range-derivation-failed: git diff failed for {_A40[:12]}..{_B40[:12]}"
+    assert (rr.base_ref, rr.base_sha, rr.head_sha) == ("v1.0.0", _A40, _B40)
+    assert (rr.files_in_range, rr.remediation) == (0, "")
+
+
+def test_run_git_survives_stderr_that_is_not_utf8(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    code, _, err = rpl.run_git(["show", os.fsdecode(b"\xff")], cwd=str(tmp_path))
+
+    assert code != 0
+    assert "\ufffd" in err

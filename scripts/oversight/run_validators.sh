@@ -32,6 +32,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Every path given to git here or in a validator is a changed file's name, so a
+# file named "*.py" must not match others (#2730).
+export GIT_LITERAL_PATHSPECS=1
 VALIDATORS_DIR="$SCRIPT_DIR/validators"
 OUT_DIR=".claudetmp/oversight/validators"
 
@@ -301,7 +304,17 @@ run_validator() {
         VALIDATOR_SUCCEEDED=$(( VALIDATOR_SUCCEEDED + 1 ))
     else
         # run_with_retry already printed the ✘/⏸ line and emitted the audit event.
-        echo '{"dimension":"'"$name"'","score":0,"error":"validator exhausted retries"}' > "$outfile"
+        # Its own error says why, so keep that when it is a whole JSON object.
+        # Either way a non-empty "error" keeps it out of the composite.
+        if "$PYTHON" -I -c '
+import json, sys
+d = json.load(open(sys.argv[1], "rb"))  # bytes: any locale
+sys.exit(0 if isinstance(d, dict) and d.get("error") else 1)
+' "$tmpout" 2>/dev/null; then
+            cat "$tmpout" > "$outfile"
+        else
+            echo '{"dimension":"'"$name"'","score":0,"error":"validator exhausted retries"}' > "$outfile"
+        fi
         if [[ $rc -eq 1 ]]; then
             VALIDATOR_FAILED=$(( VALIDATOR_FAILED + 1 ))
         else
@@ -401,14 +414,17 @@ run_validator "migration_risk"   "$VALIDATORS_DIR/migration_scorer.py"         6
 # failure → pass 0/0 and empty list so the floor does not fire (data
 # unavailable), never a false CRITICAL.
 DS_BASE_REF=""
-if git rev-parse --verify origin/main >/dev/null 2>&1; then
-    DS_BASE_REF="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+# The full ref name: a tag called origin/main must not replace the base.
+if git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
+    DS_BASE_REF="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || true)"
 fi
 if [[ -z "$DS_BASE_REF" ]]; then
     # A tag name is repository data and may look like a git option
     # ("--output=<path>"), so only the commit ID it resolves to is passed on.
     _ds_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
-    if [[ -n "$_ds_tag" ]]; then
+    # A renamed annotated tag is described as <name>-N-g<sha>, which rev-parse
+    # resolves to HEAD, so require the tag ref itself (#2730).
+    if [[ -n "$_ds_tag" ]] && git show-ref --verify --quiet "refs/tags/${_ds_tag}"; then
         DS_BASE_REF="$(git rev-parse --verify --quiet "refs/tags/${_ds_tag}^{commit}" || true)"
     fi
 fi
