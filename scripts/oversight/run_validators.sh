@@ -10,6 +10,7 @@
 #   ./scripts/oversight/run_validators.sh file.py [file2.py ...]
 #   ./scripts/oversight/run_validators.sh --step 3    (reads step 3 changed files from git)
 #   ./scripts/oversight/run_validators.sh --diff HEAD~1
+#   ./scripts/oversight/run_validators.sh -- <path>...   (nothing after -- is a selector)
 #
 # Output:
 #   .claudetmp/oversight/validators/<dimension>.json   per-validator results
@@ -31,6 +32,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Every path given to git here or in a validator is a changed file's name, so a
+# file named "*.py" must not match others (#2730).
+export GIT_LITERAL_PATHSPECS=1
 VALIDATORS_DIR="$SCRIPT_DIR/validators"
 OUT_DIR=".claudetmp/oversight/validators"
 
@@ -63,14 +67,47 @@ NETWORK_TIMEOUT="${NETWORK_TIMEOUT:-30}"           # shorter for network-depende
 
 FILES=()
 STEP=""
+DIFF_SEEN=""
 
-# Parse args
+# Refuse the arguments. Writes the fail-closed summary first, so one left by an
+# earlier run cannot be read as this run's result.
+_refuse_args() {
+    echo "run_validators: $1" >&2
+    mkdir -p "$OUT_DIR"
+    # Removed first: if the write below fails, no stale result is left behind.
+    rm -f "$OUT_DIR/summary.json" || true
+    PYTHONSAFEPATH=1 "$PYTHON" -c '
+import json, sys; from pathlib import Path
+summary = {"composite_score": 1.0, "tier": "CRITICAL", "validator_count": 0,
+           "successful_validators": 0,
+           "error": "run_validators.sh refused its arguments (see stderr) — defaulting to CRITICAL (fail-closed)"}
+Path(sys.argv[1]).write_text(json.dumps(summary, indent=2))
+print("CRITICAL summary written to " + sys.argv[1])
+' "$OUT_DIR/summary.json" 2>/dev/null || true
+    exit 2
+}
+
+# Parse args. Callers pass changed files by name, so any argument may be a file
+# name that looks like a selector (#2728).
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --step)
+            # get_step_range evaluates the value in $(( )), which runs commands
+            # embedded in it. Same rule as lib/changeset.sh.
+            # No leading zero: bash arithmetic reads 08 as a bad octal number.
+            [[ "${2:-}" =~ ^(0|[1-9][0-9]*)$ ]] || _refuse_args "--step requires a non-negative integer"
+            # A file named "--step" must not replace the step the caller passed.
+            [[ -z "$STEP" ]] || _refuse_args "--step given more than once"
             STEP="$2"; shift 2
             ;;
         --diff)
+            [[ -n "${2:-}" ]] || _refuse_args "--diff requires a <ref> argument"
+            # git would read such a value as an option; --output=<path> overwrites
+            # that path.
+            [[ "$2" != -* ]] || _refuse_args "--diff value '$2' begins with '-' — refusing to pass it to git"
+            [[ -z "$DIFF_SEEN" ]] || _refuse_args "--diff given more than once"
+            [[ ${#FILES[@]} -eq 0 ]] || _refuse_args "--diff cannot be combined with explicit paths"
+            DIFF_SEEN=1
             DIFF_REF="$2"; shift 2
             # Collect the FULL changed-file list — NOT just *.py (#981). ALL_FILES
             # drives ip_check (license/provenance gate) and issue_query, whose
@@ -80,11 +117,22 @@ while [[ $# -gt 0 ]]; do
             # into PY_FILES for the Python-only validators.
             # bash 3.2 (macOS default) has no `mapfile` — use a portable read loop.
             FILES=()
-            while IFS= read -r _f; do
+            # -z: otherwise git C-quotes a non-ASCII or quoted name, which then
+            # matches no file and is never scored.
+            while IFS= read -r -d '' _f; do
                 [[ -n "$_f" ]] && FILES+=("$_f")
-            done < <(git diff --name-only "$DIFF_REF" 2>/dev/null || true)
+            done < <(git diff -z --name-only "$DIFF_REF" -- 2>/dev/null || true)
+            ;;
+        --)
+            shift
+            if [[ $# -gt 0 ]]; then
+                [[ -z "$DIFF_SEEN" ]] || _refuse_args "--diff cannot be combined with explicit paths"
+                FILES+=("$@")
+            fi
+            break
             ;;
         *)
+            [[ -z "$DIFF_SEEN" ]] || _refuse_args "--diff cannot be combined with explicit paths"
             FILES+=("$1"); shift
             ;;
     esac
@@ -125,6 +173,9 @@ PKG_JSON_FILES=()
 # code in front of tested Python — a directional signal, not a security check.
 SH_FILES=()
 for f in ${FILES[@]+"${FILES[@]}"}; do  # bash 3.2: unguarded expansion crashes on empty array
+    # A changed name starting with '-' would be read as an option by basename and
+    # by the validators' parsers, some of which drop it silently (#2728).
+    [[ "$f" == -* ]] && f="./$f"
     ALL_FILES+=("$f")
     [[ "$f" == *.py && -f "$f" ]] && PY_FILES+=("$f")
     [[ "$f" =~ $JS_EXTS_RE && -f "$f" ]] && JS_FILES+=("$f")
@@ -253,7 +304,17 @@ run_validator() {
         VALIDATOR_SUCCEEDED=$(( VALIDATOR_SUCCEEDED + 1 ))
     else
         # run_with_retry already printed the ✘/⏸ line and emitted the audit event.
-        echo '{"dimension":"'"$name"'","score":0,"error":"validator exhausted retries"}' > "$outfile"
+        # Its own error says why, so keep that when it is a whole JSON object.
+        # Either way a non-empty "error" keeps it out of the composite.
+        if "$PYTHON" -I -c '
+import json, sys
+d = json.load(open(sys.argv[1], "rb"))  # bytes: any locale
+sys.exit(0 if isinstance(d, dict) and d.get("error") else 1)
+' "$tmpout" 2>/dev/null; then
+            cat "$tmpout" > "$outfile"
+        else
+            echo '{"dimension":"'"$name"'","score":0,"error":"validator exhausted retries"}' > "$outfile"
+        fi
         if [[ $rc -eq 1 ]]; then
             VALIDATOR_FAILED=$(( VALIDATOR_FAILED + 1 ))
         else
@@ -353,11 +414,19 @@ run_validator "migration_risk"   "$VALIDATORS_DIR/migration_scorer.py"         6
 # failure → pass 0/0 and empty list so the floor does not fire (data
 # unavailable), never a false CRITICAL.
 DS_BASE_REF=""
-if git rev-parse --verify origin/main >/dev/null 2>&1; then
-    DS_BASE_REF="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+# The full ref name: a tag called origin/main must not replace the base.
+if git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
+    DS_BASE_REF="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || true)"
 fi
 if [[ -z "$DS_BASE_REF" ]]; then
-    DS_BASE_REF="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+    # A tag name is repository data and may look like a git option
+    # ("--output=<path>"), so only the commit ID it resolves to is passed on.
+    _ds_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+    # A renamed annotated tag is described as <name>-N-g<sha>, which rev-parse
+    # resolves to HEAD, so require the tag ref itself (#2730).
+    if [[ -n "$_ds_tag" ]] && git show-ref --verify --quiet "refs/tags/${_ds_tag}"; then
+        DS_BASE_REF="$(git rev-parse --verify --quiet "refs/tags/${_ds_tag}^{commit}" || true)"
+    fi
 fi
 if [[ -z "$DS_BASE_REF" ]]; then
     DS_BASE_REF="$(git rev-parse --verify HEAD~1 2>/dev/null || true)"
@@ -368,12 +437,15 @@ DS_CHANGED_FILES=0
 DS_FILE_LIST=()
 if [[ -n "$DS_BASE_REF" ]]; then
     # changed_lines = sum of added + deleted (numstat cols 1+2); binary "-" skipped.
-    DS_CHANGED_LINES="$(git diff --numstat "$DS_BASE_REF" 2>/dev/null \
+    DS_CHANGED_LINES="$(git diff --numstat "$DS_BASE_REF" -- 2>/dev/null \
         | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { s += $1 + $2 } END { print s + 0 }' \
         || echo 0)"
-    while IFS= read -r _df; do
+    while IFS= read -r -d '' _df; do
+        # Same spelling as ALL_FILES. Consistency only: diff_size.py reads every
+        # argument after --changed-file-list as a path.
+        [[ "$_df" == -* ]] && _df="./$_df"
         [[ -n "$_df" ]] && DS_FILE_LIST+=("$_df")
-    done < <(git diff --name-only "$DS_BASE_REF" 2>/dev/null || true)
+    done < <(git diff -z --name-only "$DS_BASE_REF" -- 2>/dev/null || true)
     DS_CHANGED_FILES=${#DS_FILE_LIST[@]}
 fi
 # Guard against non-numeric awk output.

@@ -36,7 +36,7 @@ import urllib.request
 from pathlib import Path
 
 _hos_sys.path.insert(0, str(_hos_pl.Path(__file__).resolve().parent))
-from schema import WEIGHTS, make_finding, make_result  # noqa: E402
+from schema import WEIGHTS, make_finding, make_result, tool_path_args  # noqa: E402
 
 # ── License classification ────────────────────────────────────────────────────
 
@@ -99,7 +99,7 @@ def _scancode_license(file_path: str) -> str | None:
     """
     try:
         result = subprocess.run(
-            ["scancode", "--license", "--json-pp", "-", file_path],
+            ["scancode", "--license", "--json-pp", "-", *tool_path_args([file_path])],
             capture_output=True,
             text=True,
             timeout=30,
@@ -291,7 +291,7 @@ def check_prompt_cleanroom(prompts_dir: str, changed_files: list[str]) -> list[d
     - Absence of clean-room signals: purely spec-derived prompts
     Returns findings for prompts that warrant IP review.
     """
-    findings = []
+    findings: list[dict] = []
     prompts_root = Path(prompts_dir)
     if not prompts_root.exists():
         return findings

@@ -76,10 +76,15 @@ _shr_preferred_head() {
 #   - If step N-1 has no event (e.g. step 1) -> BASE is empty -> "..HEAD_SHA";
 #     the caller owns the merge-base fallback for an empty base.
 #   - Missing audit/log directory -> empty output, exit 0.
+#   - step_n that is not ^(0|[1-9][0-9]*)$ (e.g. "2631-S3b-1") -> empty output,
+#     exit 0, as for a step with no event. Such a value must never reach $(( )),
+#     which runs commands embedded in it, or the grep pattern (#2730).
 get_step_range() {
     local step_n="$1"
     local root="${2:-$(_audit_log_repo_root)}"
     local head base
+
+    [[ "$step_n" =~ ^(0|[1-9][0-9]*)$ ]] || return 0
 
     head=$(_shr_preferred_head "$step_n" "$root")
 

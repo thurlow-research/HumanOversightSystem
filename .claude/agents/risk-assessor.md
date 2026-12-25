@@ -84,10 +84,12 @@ Record which rules fired.
 Run all scoring validators against the changed files:
 
 ```bash
-bash scripts/oversight/run_validators.sh [changed files...]
+bash scripts/oversight/run_validators.sh -- [changed files...]
 ```
 
-Additionally run the prompt-specific validators:
+Always pass the `--`. A changed file may be named like an option (`--step`, `--diff`), and without it that name is read as one. If the script exits 2, it refused its arguments and scored nothing: fix the command and run it again. If you cannot, treat the validator tier as CRITICAL.
+
+Additionally run the prompt-specific validators. They do not accept `--`, so write any file name that starts with `-` as `./<name>`:
 
 ```bash
 # Prompt ambiguity + fidelity surface (structural, deterministic)

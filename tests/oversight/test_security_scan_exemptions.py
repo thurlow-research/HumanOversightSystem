@@ -17,8 +17,8 @@ The gate tests drive the real shell path through the `HOS_PIP_AUDIT_BIN` stub
 seam and skip when the oversight venv is absent.
 
 Two tests are deliberately environment- or date-sensitive: M5 (this repo is the
-HOS source repo) and X5 (a dated cliff — from 2027-04-01 all 11 shipped
-records are expired (renewed from 2026-12-31 / 2027-01-31 by #2704), and the
+HOS source repo) and X5 (a dated cliff — from 2027-04-01 all 12 shipped
+records are expired (11 renewed from 2026-12-31 / 2027-01-31 by #2704), and the
 required `tests` check turns red until a human renews or removes them; that is
 the forcing function, #1776 H3).
 
@@ -98,6 +98,7 @@ _MCP_59951 = _vuln("CVE-2026-59951", ("1.30.0", "2.2.0"), ("GHSA-84m7-p3x7-pcfv"
 _OTEL_114603 = _vuln("CVE-2026-114603", ("1.45.1",))
 _OTEL_126360 = _vuln("CVE-2026-126360", ("1.45.2",))
 _WCMATCH_132276 = _vuln("CVE-2026-132276", ("11.2",), ("GHSA-53pm-wgxf-c6qf",))
+_WCMATCH_141598 = _vuln("CVE-2026-141598", ("13.0.0",), ("GHSA-5fhc-4v76-7q52",))
 _MCP_115563 = _vuln("CVE-2026-115563", ("1.30.0", "2.2.0"), ("GHSA-qx49-fqc8-xw99",))
 _MCP_2194 = (
     _vuln("CVE-2026-116684", ("1.30.0", "2.2.0"), ("GHSA-w4fh-qvv9-3v23",)),
@@ -120,7 +121,7 @@ _NOFIX = sl.Exemption(
 # ── Roster pins ─────────────────────────────────────────────────────────────
 
 
-def test_r1_roster_is_exactly_the_eleven_authorized_records():
+def test_r1_roster_is_exactly_the_twelve_authorized_records():
     got = [
         (r.package, r.advisory_id, r.fixed_in, r.expires, r.tracking_issue) for r in sl.SUPPRESSIONS
     ]
@@ -136,6 +137,7 @@ def test_r1_roster_is_exactly_the_eleven_authorized_records():
         ("opentelemetry-api", "CVE-2026-114603", "1.45.1", _EXPIRES, 2179),
         ("opentelemetry-api", "CVE-2026-126360", "1.45.2", _EXPIRES, 2179),
         ("wcmatch", "CVE-2026-132276", "11.2", _EXPIRES_MCP_2194, 2120),
+        ("wcmatch", "CVE-2026-141598", "13.0.0", _EXPIRES, 2120),
     ]
 
 
@@ -234,6 +236,16 @@ def test_s2i_wcmatch_132276_is_suppressed_at_8_5_2_and_kept_once_fixed():
     out, _, status = _run(_audit(_dep("wcmatch", "11.2", _WCMATCH_132276)))
     assert status == 1
     assert "wcmatch 11.2 [CVE-2026-132276]" in out
+
+
+def test_s2j_wcmatch_141598_is_suppressed_at_8_5_2_and_kept_once_fixed():
+    out, _, status = _run(_audit(_dep("wcmatch", "8.5.2", _WCMATCH_141598)))
+    assert status == 0, out
+    line = next(ln for ln in out.splitlines() if "wcmatch 8.5.2 [CVE-2026-141598]" in ln)
+    assert "exempt until 2027-03-31 (#2120)" in line
+    out, _, status = _run(_audit(_dep("wcmatch", "13.0.0", _WCMATCH_141598)))
+    assert status == 1
+    assert "wcmatch 13.0.0 [CVE-2026-141598]" in out
 
 
 def test_s2e_otel_114603_is_suppressed_at_1_37_0_and_kept_once_fixed():
@@ -981,11 +993,11 @@ def test_pr8_installed_semgrep_extracts_only_from_its_own_environment():
     assert "os.getenv(_SEMGREP_TRACE_PARENT_TRACE_ID)" in body, _PREMISE_126360
 
 
-_PREMISE_132276 = (
-    "the CVE-2026-132276 exemption's premise no longer holds (wcmatch must stay "
-    "semgrep's path include/exclude matcher only, fed no multi-star pattern) — remove "
-    "the exemption (upgrade wcmatch once semgrep unpins it, #2120) rather than "
-    "editing this test"
+_PREMISE_WCMATCH = (
+    "the CVE-2026-132276 and CVE-2026-141598 exemptions' premise no longer holds "
+    "(wcmatch must stay semgrep's path include/exclude matcher only, fed no multi-star "
+    "pattern) — remove the exemptions (upgrade wcmatch once semgrep unpins it, #2120) "
+    "rather than editing this test"
 )
 _SEMGREP_RULES_DIR = "scripts/oversight/validators/semgrep_rules"
 # A semgrep mention that can launch it, in any tracked text file: a quoted argv
@@ -1021,8 +1033,9 @@ _SEMGREP_FLAG = re.compile(r"(?:--config|-[cf])(?:=.*)?", re.DOTALL)
 # launches.
 _SEMGREP_CALL_SITES = {
     "scripts/oversight/validators/static_analysis.py": [
-        "['semgrep', '--config', 'p/django', '--json', '--quiet'] + files",
-        "['semgrep', '--version']",
+        "['semgrep', '--config', 'p/django', '--json', '--quiet'] + "
+        "['--metrics=off', '--disable-version-check'] + tool_path_args(files)",
+        "['semgrep', '--version', '--disable-version-check']",
         # Not launches: user-facing text passed to a call. The shell-word rule cannot
         # tell it from a command string, so it is pinned verbatim; a changed message
         # fails PR9c and is reviewed there.
@@ -1033,7 +1046,11 @@ _SEMGREP_CALL_SITES = {
         "severity='medium')",
     ],
     "scripts/oversight/validators/static_analysis_js.py": [
-        "['semgrep', '--config', str(_RULESET), '--json', '--quiet'] + files",
+        "['semgrep', '--config', str(_RULESET), '--json', '--quiet'] + "
+        "['--metrics=off', '--disable-version-check'] + tool_path_args(files)",
+        # Not a launch: the failed-scan checklist text, pinned like the one above.
+        "checklist_items=[f'⚠ semgrep did not complete ({error}) — this is not a clean "
+        "JS/TS scan result; verify manually']",
     ],
 }
 # static_analysis.py counts 2: the semgrep --config plus bandit's `-f json`.
@@ -1186,7 +1203,7 @@ def _as_pattern_list(value: Any) -> list:
         return []
     if isinstance(value, str):
         return [value]
-    assert isinstance(value, list), f"paths value {value!r} is not a list: {_PREMISE_132276}"
+    assert isinstance(value, list), f"paths value {value!r} is not a list: {_PREMISE_WCMATCH}"
     return value
 
 
@@ -1208,6 +1225,8 @@ def _as_pattern_list(value: Any) -> list:
         ("****_****", 8),
         ("foo/**/bar*", 3),
         ("foo\\**\\bar*", 3),
+        # #2723: three `**` separated by other text must be refused (count > 1).
+        ("**/src/**/test/**/*.py", 5),
     ],
 )
 def test_pr9d_star_count_frees_only_leading_and_trailing_globstars(pattern, expected):
@@ -1347,15 +1366,15 @@ def test_pr9h_import_detector_matches_the_module_and_its_submodules(source, name
 
 def test_pr9_no_tracked_python_file_imports_wcmatch():
     bad, unparsed = _tracked_py_importing("wcmatch")
-    assert not unparsed, f"cannot parse {unparsed} to check for wcmatch imports: {_PREMISE_132276}"
-    assert not bad, f"{bad} import wcmatch: {_PREMISE_132276}"
+    assert not unparsed, f"cannot parse {unparsed} to check for wcmatch imports: {_PREMISE_WCMATCH}"
+    assert not bad, f"{bad} import wcmatch: {_PREMISE_WCMATCH}"
 
 
 def test_pr9g_no_tracked_python_file_imports_semgrep():
     # In-process use (semgrep.* APIs) would bypass the launch checks in PR9c.
     bad, unparsed = _tracked_py_importing("semgrep")
-    assert not unparsed, f"cannot parse {unparsed} to check for semgrep imports: {_PREMISE_132276}"
-    assert not bad, f"{bad} import semgrep in-process: {_PREMISE_132276}"
+    assert not unparsed, f"cannot parse {unparsed} to check for semgrep imports: {_PREMISE_WCMATCH}"
+    assert not bad, f"{bad} import semgrep in-process: {_PREMISE_WCMATCH}"
 
 
 @pytest.mark.parametrize(
@@ -1507,6 +1526,17 @@ def test_pr9i2_a_second_launch_in_a_call_site_file_breaks_the_pin():
     assert extra != pinned and len(extra) == len(pinned) + 1
 
 
+def test_pr9c2_pinned_scan_calls_pass_files_through_tool_path_args():
+    # #2728: a changed file name must never be readable as a semgrep option.
+    for rel, pins in _SEMGREP_CALL_SITES.items():
+        scans = [pin for pin in pins if pin.startswith("['semgrep', '--config'")]
+        assert len(scans) == 1, rel
+        # The network-call switches sit before "--", or semgrep reads them as paths.
+        assert scans[0].endswith(
+            "+ ['--metrics=off', '--disable-version-check'] + tool_path_args(files)"
+        ), rel
+
+
 def test_pr9i3_real_call_sites_are_extracted_by_the_ast_not_the_pin_text():
     for rel, pin in _SEMGREP_CALL_SITES.items():
         assert _semgrep_launches((_REPO / rel).read_text()) == pin
@@ -1563,12 +1593,14 @@ def test_pr9b_installed_semgrep_uses_wcmatch_only_for_one_globmatch():
     for path in sorted(root.rglob("*.py")):
         if imp.search(path.read_text(errors="replace")):
             hits.append(path.relative_to(root).as_posix())
-    assert hits == ["target_manager.py"], f"{hits}: {_PREMISE_132276}"
+    assert hits == ["target_manager.py"], f"{hits}: {_PREMISE_WCMATCH}"
     body = (root / "target_manager.py").read_text(errors="replace")
-    assert re.search(r"^\s*from\s+wcmatch\s+import\s+glob\s*$", body, re.MULTILINE), _PREMISE_132276
-    assert len(imp.findall(body)) == 1, _PREMISE_132276
-    assert re.findall(r"\bglob\.(\w+)\s*\(", body) == ["globmatch"], _PREMISE_132276
-    assert not re.search(r"\bfnmatch\b", body), _PREMISE_132276
+    assert re.search(
+        r"^\s*from\s+wcmatch\s+import\s+glob\s*$", body, re.MULTILINE
+    ), _PREMISE_WCMATCH
+    assert len(imp.findall(body)) == 1, _PREMISE_WCMATCH
+    assert re.findall(r"\bglob\.(\w+)\s*\(", body) == ["globmatch"], _PREMISE_WCMATCH
+    assert not re.search(r"\bfnmatch\b", body), _PREMISE_WCMATCH
     # The call must pass GLOBSTAR: without it `**` is an ordinary `*` and the star
     # counts in _star_count would not describe what wcmatch compiles.
     calls = [
@@ -1578,14 +1610,14 @@ def test_pr9b_installed_semgrep_uses_wcmatch_only_for_one_globmatch():
         and isinstance(n.func, ast.Attribute)
         and n.func.attr == "globmatch"
     ]
-    assert len(calls) == 1, _PREMISE_132276
+    assert len(calls) == 1, _PREMISE_WCMATCH
     flags = [
         n
         for n in ast.walk(calls[0])
         if (isinstance(n, ast.Attribute) and n.attr == "GLOBSTAR")
         or (isinstance(n, ast.Name) and n.id == "GLOBSTAR")
     ]
-    assert flags, f"globmatch is not called with GLOBSTAR: {_PREMISE_132276}"
+    assert flags, f"globmatch is not called with GLOBSTAR: {_PREMISE_WCMATCH}"
 
 
 def _ruleset_is_vendored_file(source: str) -> bool:
@@ -1701,26 +1733,26 @@ def test_pr9c_semgrep_runs_only_tracked_or_django_rulesets_with_no_multi_star_pa
             mentions[rel] = len(found)
             if _SEMGREP_FILTER.search(text):
                 filtered.append(rel)
-    assert not unreadable, f"cannot scan {unreadable} for semgrep calls: {_PREMISE_132276}"
+    assert not unreadable, f"cannot scan {unreadable} for semgrep calls: {_PREMISE_WCMATCH}"
     assert sorted(mentions) == sorted(
         _SEMGREP_CALL_SITES
-    ), f"semgrep call sites {sorted(mentions)}: {_PREMISE_132276}"
-    assert launches == _SEMGREP_CALL_SITES, f"{launches}: {_PREMISE_132276}"
-    assert not any(shell_configs.values()), f"{shell_configs}: {_PREMISE_132276}"
+    ), f"semgrep call sites {sorted(mentions)}: {_PREMISE_WCMATCH}"
+    assert launches == _SEMGREP_CALL_SITES, f"{launches}: {_PREMISE_WCMATCH}"
+    assert not any(shell_configs.values()), f"{shell_configs}: {_PREMISE_WCMATCH}"
     flag_counts = {
         rel: _semgrep_flag_count((_REPO / rel).read_text()) for rel in _SEMGREP_CALL_SITES
     }
-    assert flag_counts == _SEMGREP_FLAG_COUNTS, f"{flag_counts}: {_PREMISE_132276}"
-    assert not filtered, f"{filtered} pass --include/--exclude: {_PREMISE_132276}"
+    assert flag_counts == _SEMGREP_FLAG_COUNTS, f"{flag_counts}: {_PREMISE_WCMATCH}"
+    assert not filtered, f"{filtered} pass --include/--exclude: {_PREMISE_WCMATCH}"
     for rel in _SEMGREP_NON_LAUNCH:
-        assert (_REPO / rel).is_file(), f"stale non-launch entry {rel}: {_PREMISE_132276}"
+        assert (_REPO / rel).is_file(), f"stale non-launch entry {rel}: {_PREMISE_WCMATCH}"
     js = (_REPO / "scripts/oversight/validators/static_analysis_js.py").read_text()
-    assert _ruleset_is_vendored_file(js), _PREMISE_132276
+    assert _ruleset_is_vendored_file(js), _PREMISE_WCMATCH
     vendored = f"{_SEMGREP_RULES_DIR}/js_ts_security.yaml"
-    assert _tracked_files(vendored), f"{vendored} is not tracked: {_PREMISE_132276}"
-    assert not _tracked_files(".semgrepignore", "**/.semgrepignore"), _PREMISE_132276
+    assert _tracked_files(vendored), f"{vendored} is not tracked: {_PREMISE_WCMATCH}"
+    assert not _tracked_files(".semgrepignore", "**/.semgrepignore"), _PREMISE_WCMATCH
     rulesets = _tracked_files(_SEMGREP_RULES_DIR)
-    assert rulesets, f"no tracked rulesets under {_SEMGREP_RULES_DIR}: {_PREMISE_132276}"
+    assert rulesets, f"no tracked rulesets under {_SEMGREP_RULES_DIR}: {_PREMISE_WCMATCH}"
     bad = []
     for ruleset in rulesets:
         doc = yaml.safe_load(ruleset.read_text())
@@ -1730,9 +1762,9 @@ def test_pr9c_semgrep_runs_only_tracked_or_django_rulesets_with_no_multi_star_pa
                 bad += [
                     (ruleset.name, rule.get("id"), p)
                     for p in _as_pattern_list(paths.get(key))
-                    if _star_count(str(p)) > 1
+                    if "**" in str(p) or _star_count(str(p)) > 1
                 ]
-    assert not bad, f"multi-star path patterns {bad}: {_PREMISE_132276}"
+    assert not bad, f"path patterns with `**` or multiple stars {bad}: {_PREMISE_WCMATCH}"
 
 
 # ── Gate (shell path, via the HOS_PIP_AUDIT_BIN stub seam) ──────────────────

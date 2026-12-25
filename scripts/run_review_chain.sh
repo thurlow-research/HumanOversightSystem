@@ -15,7 +15,7 @@
 #   1. Explicit paths   bare positional args, or after `--` — passed to validators as-is
 #   2. --since-main     auto-detect via `git diff origin/main..HEAD --name-only`
 #   3. --since-tag      auto-detect via `git diff <last-tag>..HEAD --name-only`;
-#                       falls back to HEAD~1..HEAD (with a warning) when no tag exists
+#                       falls back to HEAD~1..HEAD (with a warning) when no usable tag exists
 #   Default when no paths and no --since-* flag: --since-tag.
 #   --since-tag and --since-main cannot be combined. All changed files are passed
 #   unfiltered; the validators handle file-type filtering themselves.
@@ -46,6 +46,12 @@ info() { echo -e "  ${CYAN}→${RESET}  $*"; }
 warn() { echo -e "  ${YELLOW}⚠${RESET}  $*"; }
 err()  { echo -e "  ${RED}✘${RESET}  $*" >&2; }
 die()  { err "$*"; exit 1; }
+# A command on one line, each word shell-quoted: a file name in it cannot add
+# lines or terminal escapes. Not echo -e, which would undo the quoting.
+info_cmd() {
+  printf '  %b→%b  %s:' "$CYAN" "$RESET" "$1"; shift
+  printf ' %q' "$@"; printf '\n'
+}
 
 # ── Locate repo root (script lives in scripts/, one level below root) ─────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -107,39 +113,52 @@ done
 # changed file paths to EXTRA_VALIDATOR_ARGS. Validators do their own type
 # filtering, so the list is passed unfiltered. Logs the mode used and the count.
 autodetect_files() {
-  local mode="$1" base head files n
+  local mode="$1" base head n f status
+  local -a names=()
   head="$(git rev-parse --verify --quiet HEAD || true)"
   [[ -n "$head" ]] || die "auto-detect: cannot resolve HEAD — run inside a git repo or pass explicit file paths"
 
   if [[ "$mode" == "main" ]]; then
-    base="$(git rev-parse --verify --quiet origin/main || true)"
+    # The full ref name: a tag called origin/main must not replace the base.
+    base="$(git rev-parse --verify --quiet refs/remotes/origin/main || true)"
     [[ -n "$base" ]] || die "auto-detect: cannot resolve origin/main (no remote?) — use explicit paths or --since-tag"
     info "auto-detect mode: since-main (git diff ${base:0:8}..${head:0:8})"
   else
     # mode == tag (also the default)
     local tag
     tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+    # A renamed annotated tag is described as <name>-N-g<sha>, which rev-parse
+    # resolves to HEAD, so the change would look empty (#2730).
+    if [[ -n "$tag" ]] && ! git show-ref --verify --quiet "refs/tags/${tag}"; then
+      tag=""
+    fi
     if [[ -n "$tag" ]]; then
-      base="$(git rev-parse --verify --quiet "${tag}^{commit}" || true)"
+      base="$(git rev-parse --verify --quiet "refs/tags/${tag}^{commit}" || true)"
       [[ -n "$base" ]] || die "auto-detect: tag '$tag' could not be resolved to a commit"
       info "auto-detect mode: since-tag (tag=$tag → ${base:0:8}..HEAD)"
     else
-      warn "no git tag reachable from HEAD — falling back to HEAD~1..HEAD"
+      warn "no usable git tag reachable from HEAD — falling back to HEAD~1..HEAD"
       base="$(git rev-parse --verify --quiet HEAD~1 || true)"
       [[ -n "$base" ]] || die "auto-detect: cannot resolve HEAD~1 (shallow clone or single commit) — re-run with explicit file paths"
       info "auto-detect mode: since-tag (fallback ${base:0:8}..HEAD)"
     fi
   fi
 
-  files="$(git diff --name-only "$base" "$head")"
-  n="$(printf '%s\n' "$files" | grep -c . || true)"
+  # -z: otherwise git C-quotes some names, which then match no file. The last
+  # record is git's exit status, so a failed diff cannot read as an empty one.
+  while IFS= read -r -d '' f; do
+    names+=("$f")
+  done < <(rc=0; git diff -z --name-only "$base" "$head" -- || rc=$?; printf '%s\0' "$rc")
+  # No record at all: the subshell died before reporting git's status.
+  [[ ${#names[@]} -gt 0 ]] || die "auto-detect: git diff failed for ${base:0:8}..${head:0:8}"
+  status="${names[${#names[@]}-1]}"
+  [[ "$status" == "0" ]] || die "auto-detect: git diff failed for ${base:0:8}..${head:0:8}"
+  n=$(( ${#names[@]} - 1 ))
   if [[ "$n" -eq 0 ]]; then
     warn "auto-detect: diff range was empty (0 changed files) — validators will run with no file arguments"
     return 0
   fi
-  while IFS= read -r f; do
-    [[ -n "$f" ]] && EXTRA_VALIDATOR_ARGS+=("$f")
-  done <<< "$files"
+  EXTRA_VALIDATOR_ARGS+=("${names[@]:0:$n}")
   info "auto-detect: $n changed file(s) detected"
 }
 
@@ -214,14 +233,16 @@ else
 
   VALIDATOR_CMD=("$VALIDATORS_SCRIPT")
   [[ -n "$STEP_ARG" ]] && VALIDATOR_CMD+=("--step" "$STEP_ARG")
+  # "--": a changed file name must never be read as a selector (#2730).
+  VALIDATOR_CMD+=("--")
   [[ ${#EXTRA_VALIDATOR_ARGS[@]} -gt 0 ]] && VALIDATOR_CMD+=("${EXTRA_VALIDATOR_ARGS[@]}")
 
   if (( DRY_RUN )); then
-    info "[dry-run] would run: ${VALIDATOR_CMD[*]}"
+    info_cmd "[dry-run] would run" "${VALIDATOR_CMD[@]}"
     mark_done "validators"
     ok "validators (dry-run)"
   else
-    info "running: ${VALIDATOR_CMD[*]}"
+    info_cmd "running" "${VALIDATOR_CMD[@]}"
     if "${VALIDATOR_CMD[@]}"; then
       mark_done "validators"
       ok "validators passed"

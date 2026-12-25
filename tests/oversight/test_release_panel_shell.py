@@ -60,6 +60,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.tmp_hygiene import child_env
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -151,6 +153,7 @@ def _build_pass_body(
     is guaranteed consistent with what a real run would produce."""
     rr = _derive(root)
     panel = {
+        "files_reviewed": list(rr.reviewed),
         "chunks_attempted": 1,
         "chunks_completed": 1,
         "findings": {"total": 0, "tier1": 0, "tier2": 0, "tier1_undispositioned": 0},
@@ -531,3 +534,302 @@ def test_ts11_every_exit_code_reachable_in_source():
     assert re.search(
         r"return 8\b", logic_src
     ), "exit 8 (a verify check failed) not reachable in release_panel_logic.py"
+
+
+# --------------------------------------------------------------------------- #
+# panel_risk_floor, release branch (#2730): the function is run as extracted   #
+# from run_panel.sh, since no case above reaches it.                           #
+# --------------------------------------------------------------------------- #
+_OPTION_NAMES = ["--step", "3", "--diff", "-x.py", "\u00e9.py"]
+
+
+def _shell_function(name: str) -> str:
+    source = _RUN_PANEL.read_text()
+    match = re.search(rf"^{name}\(\)[ \t]*\{{(?:[^\n]*\}}$|.*?^\}}$)", source, re.M | re.S)
+    assert match, f"{name}() not found in run_panel.sh"
+    return match.group(0)
+
+
+def _risk_floor(root: Path, run_validators: str) -> subprocess.CompletedProcess:
+    (root / "scripts" / "oversight").mkdir(parents=True)
+    (root / "scripts" / "oversight" / "run_validators.sh").write_text(run_validators)
+    for name in _OPTION_NAMES:
+        (root / name).write_text("x = 1\n")
+    harness = root / "scripts" / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        'warn() { echo "WARN $*"; }\n'
+        + _shell_function("rank")
+        + "\n"
+        + _shell_function("max_risk")
+        + "\n"
+        + _shell_function("panel_risk_floor")
+        + "\n"
+        + 'REVIEWED=("$@")\n'
+        + 'CHANGED_FILES="$(printf \'%s\\n\' "$@")"\n'
+        + f'PANEL_MODE=release; ADDED=0; SIZE_FLOOR=100000; PANEL_LOGIC="{_REPO_ROOT}'
+        + '/scripts/oversight/panel_logic.py"\n'
+        + "panel_risk_floor\n"
+        + 'echo "TIER=$VALIDATOR_TIER FLOOR=$FLOOR"\n'
+    )
+    return subprocess.run(
+        ["bash", str(harness), *_OPTION_NAMES],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+
+def _validators_stub(exit_code: int, tier: str | None) -> str:
+    write = ""
+    if tier:
+        write = (
+            "mkdir -p .claudetmp/oversight/validators\n"
+            f'echo \'{{"tier": "{tier}"}}\' > .claudetmp/oversight/validators/summary.json\n'
+        )
+    return f"printf '%s\\0' \"$@\" > argv.bin\n{write}exit {exit_code}\n"
+
+
+@pytest.mark.parametrize(
+    "exit_code,written,tier,floor",
+    [
+        (0, "HIGH", "HIGH", "HIGH"),
+        (1, "CRITICAL", "CRITICAL", "CRITICAL"),
+        (1, "HIGH", "unavailable", "MEDIUM"),
+        (1, "LOW", "unavailable", "MEDIUM"),
+        (3, "CRITICAL", "unavailable", "MEDIUM"),
+        (1, None, "unavailable", "MEDIUM"),
+        (0, None, "unavailable", "MEDIUM"),
+        (2, "LOW", "CRITICAL", "CRITICAL"),
+        (2, None, "CRITICAL", "CRITICAL"),
+    ],
+)
+def test_release_floor_follows_the_validator_exit_code(tmp_path, exit_code, written, tier, floor):
+    res = _risk_floor(tmp_path, _validators_stub(exit_code, written))
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert f"TIER={tier} FLOOR={floor}" in res.stdout
+    assert ("refused its arguments" in res.stdout) == (exit_code == 2)
+    noted = f"(run_validators.sh exit {exit_code})" in res.stdout
+    assert noted == (tier == "unavailable" and exit_code != 0)
+    argv = (tmp_path / "argv.bin").read_bytes().decode().split("\0")[:-1]
+    assert argv == ["--", *_OPTION_NAMES]
+
+
+def test_release_floor_option_shaped_names_do_not_choose_the_step(tmp_path):
+    real = _REPO_ROOT / "scripts" / "oversight" / "run_validators.sh"
+    stub = "export RUN_VALIDATORS_FILELIST_ONLY=1\n" f'bash "{real}" "$@" > split.txt\n'
+
+    res = _risk_floor(tmp_path, stub)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "refused" not in res.stdout
+    split = (tmp_path / "split.txt").read_text().splitlines()
+    assert [line for line in split if line.startswith("ALL_FILES")] == [
+        f"ALL_FILES\t{n}" for n in ["./--step", "3", "./--diff", "./-x.py", "\u00e9.py"]
+    ]
+
+
+def test_release_floor_ignores_a_stale_summary_on_exit_1(tmp_path):
+    summary = tmp_path / ".claudetmp" / "oversight" / "validators" / "summary.json"
+    summary.parent.mkdir(parents=True)
+    summary.write_text('{"tier": "CRITICAL"}')
+    os.utime(summary, (0, 0))
+
+    res = _risk_floor(tmp_path, "exit 1\n")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "TIER=unavailable FLOOR=MEDIUM" in res.stdout
+
+
+def _fetch_release_diff(root: Path, names: list[str]) -> subprocess.CompletedProcess:
+    """Run panel_fetch_diff's release branch over a change to `names`."""
+    _init_tagged_repo(root)
+    _make_release_tree(root)
+    for name in names:
+        (root / name).write_text(f"changed = {name!r}\n")
+    _git("--literal-pathspecs", "add", "--", *names, cwd=root)
+    _git("commit", "-q", "-m", "names", cwd=root)
+    return _run_fetch_diff(root)
+
+
+def _run_fetch_diff(root: Path, after_pin: str = "") -> subprocess.CompletedProcess:
+    """`after_pin` runs between pinning BASE_SHA/HEAD_SHA and the fetch."""
+    harness = root / "scripts" / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        'die() { echo "DIE $*"; exit 1; }\n'
+        + _shell_function("panel_fetch_diff")
+        + "\nPANEL_MODE=release; RUN_DIR=.; \n"
+        + 'BASE_SHA="$(git rev-parse v1.0.0)"; HEAD_SHA="$(git rev-parse HEAD)"\n'
+        + after_pin
+        + "\npanel_fetch_diff\n"
+    )
+    return subprocess.run(
+        ["bash", str(harness)],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+
+def test_release_diff_reads_every_name_literally(tmp_path):
+    names = [":(exclude)a.py", "a.py", "*", "\u00e9.py"]
+
+    res = _fetch_release_diff(tmp_path, names)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_text()
+    for name in names:
+        assert f"+changed = {name!r}" in diff, name
+
+
+def test_release_diff_refuses_a_name_with_a_newline(tmp_path):
+    res = _fetch_release_diff(tmp_path, ["a\nb.py"])
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "range derivation refused" in res.stdout
+
+
+def test_ip_agent_passes_names_to_git_literally(tmp_path):
+    stub = tmp_path / "scripts" / "oversight" / "validators" / "ip_check.py"
+    stub.parent.mkdir(parents=True)
+    stub.write_text("import os\nprint(os.environ.get('GIT_LITERAL_PATHSPECS'))\n")
+    harness = tmp_path / "scripts" / "harness.sh"
+    harness.write_text(
+        _shell_function("ip_agent") + "\nIP_STUB=0; CHANGED_FILES=a.py; ip_agent x\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "GIT_LITERAL_PATHSPECS"}
+
+    res = subprocess.run(
+        ["bash", str(harness)],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+
+    assert res.stdout.strip() == "1", res.stdout + res.stderr
+
+
+def test_release_diff_shows_a_rename_as_delete_and_add(tmp_path):
+    _init_tagged_repo(tmp_path)
+    _make_release_tree(tmp_path)
+    _git("mv", "app.py", "moved.py", cwd=tmp_path)
+    _git("commit", "-q", "-m", "move", cwd=tmp_path)
+    _git("tag", "-f", "v1.0.0", "HEAD~1", cwd=tmp_path)
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_text()
+    assert "deleted file mode" in diff and "new file mode" in diff
+    assert "rename from" not in diff
+
+
+def _commit_files(root: Path, files: dict[str, bytes]) -> None:
+    for name, content in files.items():
+        (root / name).write_bytes(content)
+    _git("add", "--", *files, cwd=root)
+    _git("commit", "-q", "-m", "files", cwd=root)
+
+
+def _release_repo(root: Path) -> None:
+    _init_tagged_repo(root)
+    _make_release_tree(root)
+
+
+def test_release_diff_ignores_a_minus_diff_attribute(tmp_path):
+    _release_repo(tmp_path)
+    _commit_files(tmp_path, {".gitattributes": b"*.py -diff\n", "a.py": b"secret = 1\n"})
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_text()
+    assert "+secret = 1\n" in diff and "+print('release candidate')\n" in diff
+    assert "Binary files" not in diff
+
+
+@pytest.mark.parametrize(
+    "key,attributes",
+    [("diff.external", b""), ("diff.hide.textconv", b"*.py diff=hide\n")],
+    ids=["external", "textconv"],
+)
+def test_release_diff_ignores_configured_diff_commands(tmp_path, key, attributes):
+    _release_repo(tmp_path)
+    _commit_files(tmp_path, {".gitattributes": attributes, "a.py": b"secret = 1\n"})
+    _git("config", key, "echo HIDDEN", cwd=tmp_path)
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_text()
+    assert "+secret = 1\n" in diff
+    assert "HIDDEN" not in diff
+
+
+def test_release_diff_of_a_binary_file_passes_through_chunk_diff(tmp_path):
+    _release_repo(tmp_path)
+    blob = b"".join(b"\x00\xff\xfe\r%d\n" % i for i in range(200))
+    _commit_files(tmp_path, {"blob.bin": blob})
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = (tmp_path / "pr.diff").read_bytes()
+    assert b"+\x00\xff\xfe\r199\n" in data
+    assert b"Binary files" not in data
+
+    chunked = subprocess.run(
+        [
+            sys.executable,
+            str(_REPO_ROOT / "scripts" / "oversight" / "panel_logic.py"),
+            "chunk-diff",
+            "--diff",
+            str(tmp_path / "pr.diff"),
+            "--cap",
+            "600",
+            "--out-dir",
+            str(tmp_path / "chunks"),
+        ],
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+    assert chunked.returncode == 0, chunked.stderr
+    manifest = json.loads((tmp_path / "chunks" / "chunk-manifest.json").read_text())
+    parts = [(tmp_path / "chunks" / c["path"]).read_bytes() for c in manifest["chunks"]]
+    assert all(len(p) <= 600 for p in parts)
+    # Every added line arrives in some part, byte for byte.
+    joined = b"".join(parts)
+    assert all(b"+" + line + b"\n" in joined for line in blob.split(b"\n")[:-1])
+
+
+def test_release_diff_refuses_when_head_moved_after_the_pin(tmp_path):
+    _release_repo(tmp_path)
+
+    res = _run_fetch_diff(tmp_path, after_pin="git commit -q --allow-empty -m later")
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "differs from the pinned range" in res.stdout
+    assert not (tmp_path / "pr.diff").exists()
+
+
+def test_release_diff_refuses_when_the_tag_moved_after_the_pin(tmp_path):
+    _release_repo(tmp_path)
+    _commit_files(tmp_path, {"a.py": b"x = 1\n"})
+    base = rpl.rev_parse("v1.0.0", cwd=str(tmp_path))
+    moved = rpl.rev_parse("HEAD~1", cwd=str(tmp_path))
+    head = rpl.rev_parse("HEAD", cwd=str(tmp_path))
+
+    res = _run_fetch_diff(tmp_path, after_pin="git tag -f v1.0.0 HEAD~1 >/dev/null")
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert f"derived range {moved}..{head} differs from the pinned range {base}..{head}" in (
+        res.stdout
+    )
+    assert not (tmp_path / "pr.diff").exists()

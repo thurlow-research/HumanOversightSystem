@@ -39,7 +39,7 @@ import sys as _hos_sys
 from pathlib import Path
 
 _hos_sys.path.insert(0, str(_hos_pl.Path(__file__).resolve().parent))
-from schema import WEIGHTS, make_finding, make_result, normalize  # noqa: E402
+from schema import WEIGHTS, make_finding, make_result, normalize, tool_path_args  # noqa: E402
 
 _JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".astro", ".mjs", ".cjs")
 
@@ -48,6 +48,8 @@ _RULESET = _hos_pl.Path(__file__).resolve().parent / "semgrep_rules" / "js_ts_se
 # An ERROR-severity semgrep finding weighs this many WARNING findings toward
 # the numeric score — mirrors the Python sibling's HIGH:MEDIUM 3:1 ratio (#997).
 _ERROR_FINDING_WEIGHT = 3
+
+_TIMEOUT_ERROR = "semgrep scan timed out after 90s — cannot assess security risk"
 
 
 def _run_semgrep(files: list[str]) -> tuple[list[dict], str | None]:
@@ -66,12 +68,17 @@ def _run_semgrep(files: list[str]) -> tuple[list[dict], str | None]:
         return [], f"vendored semgrep ruleset missing: {_RULESET}"
     try:
         result = subprocess.run(
-            ["semgrep", "--config", str(_RULESET), "--json", "--quiet"] + files,
+            ["semgrep", "--config", str(_RULESET), "--json", "--quiet"]
+            # Both make network calls that can outlast the timeout below (#2728).
+            + ["--metrics=off", "--disable-version-check"] + tool_path_args(files),
             capture_output=True,
             text=True,
+            timeout=90,  # below run_validators' 120 s wrapper
         )
     except FileNotFoundError:
         return [], "semgrep not installed — run: pip install semgrep"
+    except subprocess.TimeoutExpired:
+        return [], _TIMEOUT_ERROR
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -107,6 +114,11 @@ def analyse_files(file_paths: list[str]) -> dict:
             score=0.0,
             raw_value={"error": error},
             weight=WEIGHTS["static_analysis"],
+            # A failed scan must be visible to reviewers, not only excluded (#1087).
+            checklist_items=[
+                f"⚠ semgrep did not complete ({error}) — this is not a clean JS/TS "
+                "scan result; verify manually"
+            ],
             error=error,
         )
 
@@ -174,7 +186,14 @@ def main() -> None:
             )
         )
         return
-    print(json.dumps(analyse_files(files), indent=2))
+    result = analyse_files(files)
+    print(json.dumps(result, indent=2))
+    # A timeout must reach the callers as a failure (retry, SKIPPED line, audit
+    # record; CI would otherwise print score=0.00). Other errors exit 0.
+    if result["error"] == _TIMEOUT_ERROR:
+        # The CI lane logs only stderr for a failed validator.
+        print(result["error"], file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

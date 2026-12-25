@@ -78,11 +78,14 @@ name: Oversight validators
 # Failure semantics differ from oversight-gates.yml's gates, which are
 # genuinely pass/fail (exit 0/1). These validators each emit a JSON
 # {"dimension": ..., "score": 0.0-1.0, ...} signal, not a verdict — a job
-# below only ever treats a validator as "failed" when the script errors,
-# crashes, or times out, never based on the score value (score-threshold
-# judgment is the risk-assessor's job). Every validator's dimension + score
-# is printed for visibility; the job fails ONLY when a validator script
-# itself errors/crashes/times out. Per-validator timeouts match
+# below only ever treats a validator as "failed" when it produced no usable
+# signal: the script exits non-zero (crash or timeout), or exits 0 with output
+# that is not a JSON object or has a non-empty "error" (#2730). It never fails
+# on the score value (score-threshold judgment is the risk-assessor's job).
+# Every validator's dimension + score is printed for visibility. One case is
+# reported as a WARNING and does not fail: static_analysis.py records a failed
+# semgrep run as raw_value.semgrep_error, because semgrep is only an extra
+# signal there (bandit is the primary tool). Per-validator timeouts match
 # run_validators.sh's VALIDATOR_TIMEOUT (60s, 120s for the two
 # static_analysis variants).
 #
@@ -127,6 +130,35 @@ concurrency:
   group: oversight-validators-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  # Exit 0 is not enough: a validator reports a failed scan in "error".
+  # The two values this prints (which may hold a file name) are JSON-escaped,
+  # so each stays on one line after our own text and cannot begin a "::"
+  # command; "##[", which the runner reads anywhere in a line, is broken up.
+  # Nothing else the jobs print is covered by this.
+  RESULT_CHECK: |
+    import json, math, sys
+    try:
+        d = json.load(sys.stdin)
+    except Exception:
+        d = None
+    if not isinstance(d, dict):
+        print("    error: output is not a JSON object")
+        sys.exit(1)
+    if d.get("error"):
+        print("    error: " + json.dumps(d["error"]).replace("##[", "#\\u0023["))
+        sys.exit(1)
+    dimension, score = d.get("dimension"), d.get("score")
+    if not (isinstance(dimension, str) and dimension):
+        print('    error: "dimension" is not a non-empty string')
+        sys.exit(1)
+    if type(score) not in (int, float) or not math.isfinite(score):
+        print('    error: "score" is not a finite number')
+        sys.exit(1)
+    raw = d.get("raw_value")
+    if isinstance(raw, dict) and raw.get("semgrep_error"):
+        print("  WARNING semgrep_error (scan did not complete): " + json.dumps(raw["semgrep_error"]).replace("##[", "#\\u0023["))
+
 jobs:
   oversight-validator-python:
     name: oversight-validator-python
@@ -163,9 +195,23 @@ jobs:
           # via a PATH lookup, not a Python import.
           export PATH="$VENV_BIN:$PATH"
 
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          BASE_RANGE="origin/$GITHUB_BASE_REF...HEAD"
-          mapfile -t ALL_FILES < <(git diff --name-only "$BASE_RANGE")
+          git fetch origin "$GITHUB_BASE_REF"
+          BASE_RANGE="refs/remotes/origin/$GITHUB_BASE_REF...HEAD"
+          # -z: otherwise git C-quotes some names, which then match no file.
+          # "--": a tracked file named like the range would make git fail as
+          # ambiguous. Via a file, so a failed diff never reads as "no changes".
+          list="$(mktemp)"
+          if ! git diff -z --name-only "$BASE_RANGE" -- >"$list"; then
+            echo "  FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t ALL_FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!ALL_FILES[@]}"; do
+            if [[ "${ALL_FILES[$i]}" == -* ]]; then ALL_FILES[$i]="./${ALL_FILES[$i]}"; fi
+          done
 
           PY_FILES=()
           for f in "${ALL_FILES[@]}"; do
@@ -198,15 +244,21 @@ jobs:
               rc=$?
             fi
 
-            if [[ $rc -eq 0 ]]; then
+            local note=""
+            if [[ $rc -eq 0 ]] && ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
+              echo "  FAILED  $name (exit=0, no usable result)"
+              echo "$note"
+              RC=1
+            elif [[ $rc -eq 0 ]]; then
               local score dim
-              score=$(PYTHONSAFEPATH=1 "$PYTHON" -c \
+              score=$("$PYTHON" -I -c \
                 "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" \
                 <"$out" 2>/dev/null || echo "?")
-              dim=$(PYTHONSAFEPATH=1 "$PYTHON" -c \
+              dim=$("$PYTHON" -I -c \
                 "import json,sys; d=json.load(sys.stdin); print(d.get('dimension','?'))" \
                 <"$out" 2>/dev/null || echo "$name")
               printf "  %-24s score=%s\n" "$dim" "$score"
+              if [[ -n "$note" ]]; then echo "$note"; fi
             else
               echo "  FAILED  $name (exit=$rc, timeout=${timeout_s}s)"
               echo "  ---- stderr ----"
@@ -268,9 +320,23 @@ jobs:
           export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
           export PATH="$VENV_BIN:$PATH"
 
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          BASE_RANGE="origin/$GITHUB_BASE_REF...HEAD"
-          mapfile -t ALL_FILES < <(git diff --name-only "$BASE_RANGE")
+          git fetch origin "$GITHUB_BASE_REF"
+          BASE_RANGE="refs/remotes/origin/$GITHUB_BASE_REF...HEAD"
+          # -z: otherwise git C-quotes some names, which then match no file.
+          # "--": a tracked file named like the range would make git fail as
+          # ambiguous. Via a file, so a failed diff never reads as "no changes".
+          list="$(mktemp)"
+          if ! git diff -z --name-only "$BASE_RANGE" -- >"$list"; then
+            echo "  FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t ALL_FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!ALL_FILES[@]}"; do
+            if [[ "${ALL_FILES[$i]}" == -* ]]; then ALL_FILES[$i]="./${ALL_FILES[$i]}"; fi
+          done
 
           JS_FILES=(); PKG_JSON_FILES=()
           JS_EXTS_RE='\.(ts|tsx|js|jsx|astro|mjs|cjs)$'
@@ -305,15 +371,21 @@ jobs:
               rc=$?
             fi
 
-            if [[ $rc -eq 0 ]]; then
+            local note=""
+            if [[ $rc -eq 0 ]] && ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
+              echo "  FAILED  $name (exit=0, no usable result)"
+              echo "$note"
+              RC=1
+            elif [[ $rc -eq 0 ]]; then
               local score dim
-              score=$(PYTHONSAFEPATH=1 "$PYTHON" -c \
+              score=$("$PYTHON" -I -c \
                 "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" \
                 <"$out" 2>/dev/null || echo "?")
-              dim=$(PYTHONSAFEPATH=1 "$PYTHON" -c \
+              dim=$("$PYTHON" -I -c \
                 "import json,sys; d=json.load(sys.stdin); print(d.get('dimension','?'))" \
                 <"$out" 2>/dev/null || echo "$name")
               printf "  %-24s score=%s\n" "$dim" "$score"
+              if [[ -n "$note" ]]; then echo "$note"; fi
             else
               echo "  FAILED  $name (exit=$rc, timeout=${timeout_s}s)"
               echo "  ---- stderr ----"
@@ -379,18 +451,47 @@ jobs:
           VALIDATORS_DIR="scripts/oversight/validators"
           export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t ALL_FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          git fetch origin "$GITHUB_BASE_REF"
+          # -z: otherwise git C-quotes some names, which then match no file.
+          # "--": a tracked file named like the range would make git fail as
+          # ambiguous. Via a file, so a failed diff never reads as "no changes".
+          list="$(mktemp)"
+          if ! git diff -z --name-only "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "  FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t ALL_FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!ALL_FILES[@]}"; do
+            if [[ "${ALL_FILES[$i]}" == -* ]]; then ALL_FILES[$i]="./${ALL_FILES[$i]}"; fi
+          done
 
-          if [[ ${#ALL_FILES[@]} -eq 0 ]]; then
-            echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
+          # Deleted files cannot be read; with nothing else changed the validator
+          # would report "no input files", which now fails the job.
+          PRESENT=()
+          for f in "${ALL_FILES[@]}"; do
+            # -f: a changed submodule is a directory, which cannot be read.
+            if [[ -f "$f" ]]; then PRESENT+=("$f"); fi
+          done
+
+          if [[ ${#PRESENT[@]} -eq 0 ]]; then
+            echo "No changed files present against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
 
           out="$(mktemp)"; err="$(mktemp)"
-          if timeout 60 "$PYTHON" "$VALIDATORS_DIR/migration_scorer.py" "${ALL_FILES[@]}" >"$out" 2>"$err"; then
-            score=$("$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
+          if timeout 60 "$PYTHON" "$VALIDATORS_DIR/migration_scorer.py" "${PRESENT[@]}" >"$out" 2>"$err"; then
+            if ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
+              echo "  FAILED  migration_risk (exit=0, no usable result)"
+              echo "$note"
+              rm -f "$out" "$err"
+              exit 1
+            fi
+            score=$("$PYTHON" -I -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  migration_risk           score=$score"
+            if [[ -n "$note" ]]; then echo "$note"; fi
             rm -f "$out" "$err"
           else
             rc=$?
@@ -433,8 +534,22 @@ jobs:
           VALIDATORS_DIR="scripts/oversight/validators"
           export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t ALL_FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          git fetch origin "$GITHUB_BASE_REF"
+          # -z: otherwise git C-quotes some names, which then match no file.
+          # "--": a tracked file named like the range would make git fail as
+          # ambiguous. Via a file, so a failed diff never reads as "no changes".
+          list="$(mktemp)"
+          if ! git diff -z --name-only "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "  FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t ALL_FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!ALL_FILES[@]}"; do
+            if [[ "${ALL_FILES[$i]}" == -* ]]; then ALL_FILES[$i]="./${ALL_FILES[$i]}"; fi
+          done
 
           SH_FILES=()
           for f in "${ALL_FILES[@]}"; do
@@ -448,8 +563,15 @@ jobs:
 
           out="$(mktemp)"; err="$(mktemp)"
           if timeout 60 "$PYTHON" "$VALIDATORS_DIR/shell_logic_check.py" "${SH_FILES[@]}" >"$out" 2>"$err"; then
-            score=$("$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
+            if ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
+              echo "  FAILED  shell_logic (exit=0, no usable result)"
+              echo "$note"
+              rm -f "$out" "$err"
+              exit 1
+            fi
+            score=$("$PYTHON" -I -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  shell_logic              score=$score"
+            if [[ -n "$note" ]]; then echo "$note"; fi
             rm -f "$out" "$err"
           else
             rc=$?
@@ -492,9 +614,23 @@ jobs:
           VALIDATORS_DIR="scripts/oversight/validators"
           export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          BASE_RANGE="origin/$GITHUB_BASE_REF...HEAD"
-          mapfile -t ALL_FILES < <(git diff --name-only "$BASE_RANGE")
+          git fetch origin "$GITHUB_BASE_REF"
+          BASE_RANGE="refs/remotes/origin/$GITHUB_BASE_REF...HEAD"
+          # -z: otherwise git C-quotes some names, which then match no file.
+          # "--": a tracked file named like the range would make git fail as
+          # ambiguous. Via a file, so a failed diff never reads as "no changes".
+          list="$(mktemp)"
+          if ! git diff -z --name-only "$BASE_RANGE" -- >"$list"; then
+            echo "  FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t ALL_FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!ALL_FILES[@]}"; do
+            if [[ "${ALL_FILES[$i]}" == -* ]]; then ALL_FILES[$i]="./${ALL_FILES[$i]}"; fi
+          done
 
           if [[ ${#ALL_FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
@@ -506,8 +642,11 @@ jobs:
           # DS_BASE_REF/DS_CHANGED_LINES/DS_CHANGED_FILES/DS_FILE_LIST block),
           # with base-ref resolution simplified to origin/$GITHUB_BASE_REF
           # since CI already fetched it above.
-          DS_CHANGED_LINES=$(git diff --numstat "$BASE_RANGE" \
-            | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { s += $1 + $2 } END { print s + 0 }')
+          if ! DS_CHANGED_LINES=$(git diff --numstat "$BASE_RANGE" -- \
+            | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { s += $1 + $2 } END { print s + 0 }'); then
+            echo "  FAILED  git diff could not count the changed lines against origin/$GITHUB_BASE_REF"
+            exit 1
+          fi
           [[ "$DS_CHANGED_LINES" =~ ^[0-9]+$ ]] || DS_CHANGED_LINES=0
           DS_CHANGED_FILES=${#ALL_FILES[@]}
 
@@ -515,9 +654,16 @@ jobs:
           if timeout 30 "$PYTHON" "$VALIDATORS_DIR/diff_size.py" \
               --changed-lines "$DS_CHANGED_LINES" --changed-files "$DS_CHANGED_FILES" \
               --changed-file-list "${ALL_FILES[@]}" >"$out" 2>"$err"; then
-            score=$("$PYTHON" -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
+            if ! note=$("$PYTHON" -I -c "$RESULT_CHECK" <"$out"); then
+              echo "  FAILED  diff_size (exit=0, no usable result)"
+              echo "$note"
+              rm -f "$out" "$err"
+              exit 1
+            fi
+            score=$("$PYTHON" -I -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  diff_size                score=$score"
             cat "$err"
+            if [[ -n "$note" ]]; then echo "$note"; fi
             rm -f "$out" "$err"
           else
             rc=$?
