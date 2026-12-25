@@ -931,6 +931,42 @@ def test_T1_39b_timeout_3600_is_usage_error(repo_root, capsys):
     assert rc == 2
 
 
+@pytest.mark.parametrize("flag", ["--head-sha", "--base-sha"])
+@pytest.mark.parametrize(
+    "value",
+    ["", "abc1234", "g" * 40, "A" * 40, "a" * 39, "a" * 41],
+)
+def test_empty_or_malformed_sha_flag_is_usage_error(
+    repo_root, monkeypatch, capsys, flag, value
+):
+    """AD-17.11: an empty or malformed --head-sha/--base-sha is a usage
+    error (exit 2), never recorded/digested verbatim."""
+    spy = _RunCappedSpy(None)
+    monkeypatch.setattr(cli, "run_capped", spy)
+    argv = _base_argv(repo_root) + [flag, value]
+    rc = cli.main(argv, repo_root=repo_root)
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.out == ""
+    assert flag in captured.err
+    assert spy.calls == []
+
+
+def test_valid_sha_flags_are_recorded_verbatim(repo_root, monkeypatch, capsys, claude_available):
+    envelope = _clean_envelope()
+    monkeypatch.setattr(cli, "run_capped", _RunCappedSpy(_proc(envelope)))
+    base = "a" * 40
+    head = "0123456789abcdef" * 2 + "01234567"
+    rc = cli.main(
+        _base_argv(repo_root) + ["--base-sha", base, "--head-sha", head],
+        repo_root=repo_root,
+    )
+    doc = _record(capsys)
+    assert rc == 0
+    assert doc["input"]["base_sha"] == base
+    assert doc["input"]["head_sha"] == head
+
+
 def test_T1_40_require_env_auth_with_no_token_no_subprocess(
     repo_root, monkeypatch, capsys, claude_available
 ):
