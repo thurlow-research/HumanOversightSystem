@@ -2,21 +2,28 @@
 """
 pr_review_cli.py — L2 PR-review write primitive (#1657).
 
-Two subcommands: `submit-verdict` posts exactly one review object (APPROVE
-or COMMENT — never REQUEST_CHANGES, ADR-1657 AD-2) recording the overseer's
-verdict on a PR; `request-reviewer` requests the CODEOWNERS human as a
-required reviewer, on the three conditions ADR-1657 AD-3 pins
-(above-ceiling tier, CRITICAL tier, or a protected-surface / CODEOWNERS-
-human-owned path) — or, per ADR-1657-AMENDMENT-1 AM-1 and #2174, whenever
-the caller passes `--disposition HUMAN_REQUIRED|PROPOSE_ONLY`. The overseer
-must pass `--disposition` on both subcommands (D-0); `AUTO_MERGE` is accepted
-only by `submit-verdict`, so the merge path can never summon a human. On a
-`comment` verdict with a non-merge disposition this module appends the
-head-bound interim sign-off marker that require_overseer_approval.py reads
-(#2174), and writes an audit record per GitHub write. `--expected-head` binds
-the verdict to the head the caller reviewed; it is required with `--event
-approve` or `--expected-action APPROVE`, and a mismatch is refused (exit 3,
+Three subcommands:
+
+1. `submit-verdict` posts exactly one review object (APPROVE or COMMENT, never
+REQUEST_CHANGES, ADR-1657 AD-2) recording the overseer's verdict on a PR. It
+stamps every overseer verdict that authorizes with the Codex pin (TD-2631-S3 D8).
+On a `comment` verdict with a non-merge disposition it appends the head-bound
+interim sign-off marker that require_overseer_approval.py reads (#2174), and it
+writes an audit record per GitHub write. `--expected-head` binds the verdict to
+the head the caller reviewed; it is required with `--event approve` or
+`--expected-action APPROVE`, and a mismatch is refused (exit 3,
 `expected_head_mismatch`) before anything is posted (#2601).
+2. `request-reviewer` requests the CODEOWNERS human as a required reviewer, on
+the three conditions ADR-1657 AD-3 pins (above-ceiling tier, CRITICAL tier, or a
+protected-surface / CODEOWNERS-human-owned path), or, per ADR-1657-AMENDMENT-1
+AM-1 and #2174, whenever the caller passes `--disposition
+HUMAN_REQUIRED|PROPOSE_ONLY`.
+3. `stamp-status` is read-only: it reports whether the overseer's latest
+authorizing verdict on the head carries a current Codex pin stamp (D11).
+
+The overseer must pass `--disposition` on both write subcommands (D-0);
+`AUTO_MERGE` is accepted only by `submit-verdict`, so the merge path can never
+summon a human.
 
 This module decides the review event and the reviewer trigger itself (it is
 the sole author of both, per ADR-1357-AMENDMENT-1 FC-2 — slice 4 calls this
@@ -60,7 +67,7 @@ from scripts.automation.lib import github, merge_authority, merge_config  # noqa
 
 SCHEMA_VERSION = 1
 
-SUBCOMMANDS = ("submit-verdict", "request-reviewer")
+SUBCOMMANDS = ("submit-verdict", "request-reviewer", "stamp-status")
 
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _PR_RE = re.compile(r"^[0-9]+$")
@@ -274,7 +281,7 @@ class _EnvelopeArgumentParser(argparse.ArgumentParser):
 
 def _build_parser() -> _EnvelopeArgumentParser:
     """Build the argv contract (§4.1). --tier is required on both
-    subcommands, uniformly. The one identity-keyed exception is --disposition
+    write subcommands, uniformly (stamp-status takes none). The one identity-keyed exception is --disposition
     (required for --app overseer, refused otherwise: ADR-1657-AM1 AM-6). Help is disabled
     everywhere so an unrecognised -h/--help is a plain usage error (exit 2
     via error()) rather than argparse's own sys.exit(0) help path, keeping
@@ -299,6 +306,11 @@ def _build_parser() -> _EnvelopeArgumentParser:
     request_p = subparsers.add_parser("request-reviewer", parents=[common], add_help=False)
     request_p.add_argument("--reviewer", default=None)
     request_p.add_argument("--disposition", choices=_NON_MERGE_DISPOSITIONS, default=None)
+
+    status_p = subparsers.add_parser("stamp-status", add_help=False)
+    status_p.add_argument("--app", required=True, choices=("worker", "overseer", "human"))
+    status_p.add_argument("--repo", type=_repo_type, default=None)
+    status_p.add_argument("--pr", type=_pr_type, required=True)
 
     return parser
 
@@ -382,6 +394,8 @@ def _resolve_repo_or_fail(
                 exit_code=3,
                 repo=repo,
             )
+        # One spelling: record, raise and lock lookups are case-sensitive (CWE-178).
+        repo = origin_repo
 
     owner, repo_name = repo.split("/", 1)
     return repo, owner, repo_name
@@ -705,6 +719,8 @@ def _verdict_payload_base(
         "overseer_ceiling": ceiling,
         "pr_author": pr_author,
         "body_bytes": None,
+        "pin_stamp": None,
+        "prior_stamp_status": None,
     }
 
 
@@ -730,11 +746,207 @@ def _marker_record(osr, ctx: _Context, pre: _Preamble, pr: int) -> dict | None:
 
 def _body_has_marker(body_text: str, roa, osr) -> bool:
     """True when the body opens the interim sign-off marker on a line, or names the check marker
-    anywhere (NFKC-normalized, case-folded)."""
+    or the pin stamp anywhere (NFKC-normalized, case-folded)."""
     if any(line.lstrip().startswith(roa.MARKER_PREFIX) for line in body_text.splitlines()):
         return True
+    normalized = unicodedata.normalize("NFKC", body_text).casefold()
     needle = osr.CHECK_MARKER_PREFIX.removeprefix("<!-- ")
-    return needle in unicodedata.normalize("NFKC", body_text).casefold()
+    return needle in normalized or roa.PIN_STAMP_NEEDLE in normalized
+
+
+# ---------------------------------------------------------------------------
+# The Codex pin stamp (#2631 S3, TD-2631-S3 D8/D9)
+# ---------------------------------------------------------------------------
+
+_EVENT_STAMP_UNAVAILABLE = "overseer-pin-stamp-unavailable"
+# The deferring reasons, and the name each takes when a head is stuck (D8 item 7).
+_STUCK_REASONS = {"lock_timeout": "lock_stuck", "not_approved": "not_approved_stuck"}
+
+
+class _StampUnavailable(ValueError):
+    """No stamp can be written; `reason` is hold_record, no_record, vendor_shortfall,
+    not_approved or invalid_record."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _pin_stamp_for(
+    record: dict | None, head_sha: str, tier: str, *, interim: bool, roa, osr
+) -> str:
+    """The stamp line `record` supports at `tier` (D8 rules a-c). Reads no environment and
+    resolves no pin: the record's own values are what ran."""
+    if record is not None and record.get("status") != "final":
+        raise _StampUnavailable("hold_record")
+    if record is None and not interim:
+        raise _StampUnavailable("no_record")
+    needed = osr.vendors_list(osr.required_vendorset(tier))
+    if record is None:
+        if needed:
+            raise _StampUnavailable("no_record")
+        return roa.render_pin_stamp(head_sha, None)
+    ran = record.get("vendors_run")
+    if not isinstance(ran, (list, tuple)) or not all(isinstance(v, str) for v in ran):
+        raise _StampUnavailable("invalid_record")
+    if any(vendor not in ran for vendor in needed):
+        raise _StampUnavailable("vendor_shortfall")
+    if not osr.record_approves(record, osr.required_vendorset(tier)):
+        raise _StampUnavailable("not_approved")
+    codex = None
+    if "codex" in ran:
+        codex = (record.get("codex_model"), record.get("codex_effort"))
+    try:
+        return roa.render_pin_stamp(head_sha, codex)
+    except ValueError:
+        raise _StampUnavailable("invalid_record") from None
+
+
+def _stuck_reason(
+    ctx: _Context, pre: _Preamble, pr: int, current: str, osr
+) -> tuple[str, str | None]:
+    """(`current`, or its _stuck name, and any audit read failure). `current` is lock_timeout or
+    not_approved. Counts the newest unbroken run of refusals of either reason for this head; a
+    failed read counts as none (D8 item 7, SR4-T1)."""
+    count = 0
+    failure = None
+    try:
+        from scripts.oversight.lib import audit_log
+
+        for line in audit_log.read_stream(str(ctx.repo_root)):
+            rec = json.loads(line)
+            if (rec.get("repo"), rec.get("pr"), rec.get("head_sha")) != (
+                pre.repo,
+                pr,
+                pre.head_sha,
+            ):
+                continue
+            event = rec.get("event")
+            if event == _EVENT_STAMP_UNAVAILABLE and rec.get("reason") in _STUCK_REASONS:
+                count += 1
+            elif event in (_EVENT_STAMP_UNAVAILABLE, "overseer-interim-signoff"):
+                count = 0
+    except Exception as exc:  # noqa: BLE001 — the refusal never depends on this read
+        count = 0
+        failure = f"audit read failed: {_scrub_exc(exc)}"
+        print(f"pr_review_cli: {failure}", file=sys.stderr)
+    reason = _STUCK_REASONS[current] if count + 1 >= osr.PENDING_STUCK_AT else current
+    return reason, failure
+
+
+def _refuse_pin_stamp(
+    args: argparse.Namespace,
+    ctx: _Context,
+    pre: _Preamble,
+    reason: str,
+    tier: str | None,
+    record: dict | None,
+    read_failure: str | None,
+) -> _Outcome:
+    """Exit 1, nothing posted, one audit event. A failed audit write changes neither."""
+    not_verified = list(pre.not_verified)
+    if read_failure:
+        not_verified.append(read_failure)
+    vendors_run = record.get("vendors_run") if record is not None else None
+    audit_record, failure = _write_audit(
+        {
+            "event": _EVENT_STAMP_UNAVAILABLE,
+            "pr": args.pr,
+            "repo": pre.repo,
+            "head_sha": pre.head_sha,
+            "head12": pre.head_sha[:12],
+            "reason": reason,
+            "event_requested": args.event,
+            "expected_action": args.expected_action,
+            "tier": tier,
+            "vendors_run": vendors_run,
+            "actor": pre.bot_login,
+            "timestamp": _now_iso(),
+        },
+        ctx,
+    )
+    if failure:
+        not_verified.append(failure)
+    return _Outcome(
+        payload={"audit_record": audit_record},
+        exit_code=1,
+        error=(
+            f"pin_stamp_unavailable: {reason}: could not build the Codex pin stamp; "
+            "refusing to post an unstamped authorizing verdict"
+        ),
+        not_verified=not_verified,
+        repo=pre.repo,
+        pr=args.pr,
+    )
+
+
+def _build_pin_stamp(
+    args: argparse.Namespace,
+    ctx: _Context,
+    pre: _Preamble,
+    gate,
+    roa,
+    osr,
+) -> tuple[str, dict | None] | _Outcome:
+    """The stamp line for an authorizing overseer verdict and the record it was built from, or
+    the refusal (D8 items 1-7)."""
+    interim = args.event != "approve"
+    tier = None
+    record = None
+    read_failure = None
+    try:
+        if interim:
+            state = osr.stamp_tier(
+                ctx.repo_root,
+                repo=pre.repo,
+                pr=args.pr,
+                head_sha=pre.head_sha,
+                base_tip=_base_tip(pre),
+                argv_tier=args.tier,
+            )
+            tier = state.tier
+            if state.invalid:
+                raise _StampUnavailable("invalid_record")
+            record = state.record
+        elif gate is None or gate.record is None:
+            raise _StampUnavailable("no_record")
+        else:
+            record = gate.record
+            tier = gate.diag["required_tier"]
+        line = _pin_stamp_for(record, pre.head_sha, tier, interim=interim, roa=roa, osr=osr)
+        return line, record
+    except _StampUnavailable as exc:
+        reason = exc.reason
+        if reason == "not_approved":  # SR4-T1: bounded, like a lock timeout
+            reason, read_failure = _stuck_reason(ctx, pre, args.pr, reason, osr)
+    except osr.KeyedLockTimeout:
+        reason, read_failure = _stuck_reason(ctx, pre, args.pr, "lock_timeout", osr)
+    except osr.KeyedLockUnavailable:
+        reason = "lock_unavailable"
+    except OSError:
+        reason = "io_error"
+    except ValueError:
+        reason = "base_unpinned"
+    return _refuse_pin_stamp(args, ctx, pre, reason, tier, record, read_failure)
+
+
+def _pin_stamp_value(stamp_line: str, roa) -> str:
+    codex = roa.parse_pin_stamp(stamp_line).codex
+    return "none" if codex is None else f"{codex[0]}/{codex[1]}"
+
+
+def _prior_stamp_status(body: object, stamp_line: str | None, roa) -> str:
+    """How an earlier verdict's stamp differs from the new one (D8 item 10). Compares stamps
+    only, so it is never pin_unavailable."""
+    old = roa.parse_pin_stamp(body)
+    new = roa.parse_pin_stamp(stamp_line)
+    if isinstance(old, str):
+        return old
+    if old.head != new.head:
+        return "head_mismatch"
+    if (old.codex is None) != (new.codex is None):
+        return "mismatch"
+    return "stale"
 
 
 def _record_signoff(
@@ -763,6 +975,8 @@ def _record_signoff(
             "review_id": payload.get("review_id"),
             "review_state": payload.get("review_state"),
             "marker_appended": payload.get("marker_appended"),
+            "pin_stamp": payload.get("pin_stamp"),
+            "prior_stamp_status": payload.get("prior_stamp_status"),
             "actor": pre.bot_login,
             "timestamp": _now_iso(),
         },
@@ -981,22 +1195,33 @@ def _cmd_submit_verdict(args: argparse.Namespace, ctx: _Context) -> _Outcome:
                 pr=args.pr,
             )
 
-    # G3 — already approved this exact head: skip, no POST.
+    # The pin stamp (#2631 S3 D8). An approve needs it here, because G3 compares it; an
+    # interim APPROVE builds it at the check-marker step. Only the overseer's verdicts are
+    # read by anything, so no other role is stamped.
+    roa = _load_require_overseer_approval()
+    stamp_line = None
+    if args.event == "approve" and ctx.app_role == "overseer":
+        stamp = _build_pin_stamp(args, ctx, pre, gate, roa, osr)
+        if isinstance(stamp, _Outcome):
+            return stamp
+        stamp_line, _ = stamp
+        base["pin_stamp"] = _pin_stamp_value(stamp_line, roa)
+
+    # G3 — the overseer's latest verdict on this exact head already approves it with the same
+    # stamp: skip, no POST. The same selection as G6 and R7; an older match never suppresses.
     if args.event == "approve":
-        for review in pre.reviews:
-            reviewer_login = (review.get("user") or {}).get("login", "")
-            if (
-                review.get("state") == "APPROVED"
-                and reviewer_login.lower() == pre.bot_login.lower()
-                and review.get("commit_id") == pre.head_sha
-            ):
+        verdict = roa.latest_overseer_verdict_on_head(
+            pre.reviews, ctx.config.overseer_handle, pre.head_sha
+        )
+        if verdict is not None and str(verdict.get("state", "")).upper() == "APPROVED":
+            if roa.parse_pin_stamp(verdict["body"]) == roa.parse_pin_stamp(stamp_line):
                 payload = {
                     **base,
                     "skipped": True,
                     "skip_reason": "already_approved_on_head",
-                    "review_id": review.get("id"),
-                    "review_state": review.get("state"),
-                    "review_url": review.get("html_url"),
+                    "review_id": verdict.get("id"),
+                    "review_state": verdict.get("state"),
+                    "review_url": verdict.get("html_url"),
                     "commit_id": pre.head_sha,
                 }
                 return _Outcome(
@@ -1006,6 +1231,7 @@ def _cmd_submit_verdict(args: argparse.Namespace, ctx: _Context) -> _Outcome:
                     repo=pre.repo,
                     pr=args.pr,
                 )
+            base["prior_stamp_status"] = _prior_stamp_status(verdict["body"], stamp_line, roa)
 
     # Read and validate the body file. Logically this is G5 ("body file
     # absent, unreadable, or empty"), evaluated here — ahead of G4 — because
@@ -1036,8 +1262,7 @@ def _cmd_submit_verdict(args: argparse.Namespace, ctx: _Context) -> _Outcome:
     # D-4 — defence in depth: the agent never writes a marker; this wrapper appends them. A line
     # that opens the interim sign-off marker is refused on every disposition (a mere mention of
     # it mid-line is fine). Any mention of the check marker's name is refused, anywhere in the
-    # body, after NFKC normalization and case-folding (#2357 AR27).
-    roa = _load_require_overseer_approval()
+    # body, after NFKC normalization and case-folding (#2357 AR27). The pin stamp's name too.
     if _body_has_marker(body_text, roa, osr):
         return _Outcome(
             payload={},
@@ -1074,7 +1299,18 @@ def _cmd_submit_verdict(args: argparse.Namespace, ctx: _Context) -> _Outcome:
     # added after the interim sign-off so that marker's own parser is unaffected.
     check_marker = None
     if ctx.app_role == "overseer":
-        record = gate.record if gate is not None else _marker_record(osr, ctx, pre, args.pr)
+        if marker_appended and action == "APPROVE":
+            # The check marker names the record the stamp was built from (SR2-T1).
+            stamp = _build_pin_stamp(args, ctx, pre, gate, roa, osr)
+            if isinstance(stamp, _Outcome):
+                return stamp
+            stamp_line, record = stamp
+            base["pin_stamp"] = _pin_stamp_value(stamp_line, roa)
+        else:
+            record = gate.record if gate is not None else _marker_record(osr, ctx, pre, args.pr)
+        # Order: agent body, interim sentence and marker, stamp, check marker (final line).
+        if stamp_line is not None:
+            body_text = body_text.rstrip("\n") + "\n\n" + stamp_line + "\n"
         try:
             check_marker = osr.check_marker(pr=args.pr, head_sha=pre.head_sha, record=record)
         except ValueError:
@@ -1134,7 +1370,14 @@ def _cmd_submit_verdict(args: argparse.Namespace, ctx: _Context) -> _Outcome:
             pre.reviews, ctx.config.overseer_handle, pre.head_sha
         )
         signoff = roa.valid_interim_signoff(verdict, pre.head_sha) if verdict else None
-        if signoff is not None and signoff[1] == action:
+        same_action = signoff is not None and signoff[1] == action
+        # An APPROVE sign-off stands only with the same stamp (D8 item 9).
+        same_stamp = action != "APPROVE" or (
+            same_action and roa.parse_pin_stamp(verdict["body"]) == roa.parse_pin_stamp(stamp_line)
+        )
+        if same_action and not same_stamp:
+            base["prior_stamp_status"] = _prior_stamp_status(verdict["body"], stamp_line, roa)
+        if same_action and same_stamp:
             payload = {
                 **base,
                 "skipped": True,
@@ -1666,9 +1909,58 @@ def _cmd_request_reviewer(args: argparse.Namespace, ctx: _Context) -> _Outcome:
     )
 
 
+# ---------------------------------------------------------------------------
+# stamp-status
+# ---------------------------------------------------------------------------
+
+
+def _cmd_stamp_status(args: argparse.Namespace, ctx: _Context) -> _Outcome:
+    """Does the overseer's latest authorizing verdict on the head carry a current stamp?
+    Strictly read-only: no post, label or audit write (TD-2631-S3 D11 item 1)."""
+    pre = _resolve_preamble(args, ctx)
+    if isinstance(pre, _Outcome):
+        return pre
+
+    roa = _load_require_overseer_approval()
+    verdict = roa.latest_overseer_verdict_on_head(
+        pre.reviews, ctx.config.overseer_handle, pre.head_sha
+    )
+    payload = {
+        "stamp_status": "no_verdict",
+        "head_sha": pre.head_sha,
+        "review_id": None,
+        "stamp_pin": None,
+        "local_pin": None,
+    }
+    if verdict is not None:
+        payload["review_id"] = verdict.get("id")
+        signoff = roa.valid_interim_signoff(verdict, pre.head_sha)
+        approved = str(verdict.get("state", "")).upper() == "APPROVED"
+        if not (approved or (signoff is not None and signoff[1] == "APPROVE")):
+            payload["stamp_status"] = "not_authorizing"
+        else:
+            osr = _load_osr()
+            local = osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)
+            payload["stamp_status"] = roa.check_pin_stamp(
+                verdict["body"], pre.head_sha, lambda: local
+            )
+            stamp = roa.parse_pin_stamp(verdict["body"])
+            if not isinstance(stamp, str):
+                payload["stamp_pin"] = "none" if stamp.codex is None else "/".join(stamp.codex)
+            payload["local_pin"] = None if local is None else "/".join(local)
+    return _Outcome(
+        payload=payload,
+        exit_code=0,
+        not_verified=pre.not_verified,
+        repo=pre.repo,
+        pr=args.pr,
+    )
+
+
 _HANDLERS = {
     "submit-verdict": _cmd_submit_verdict,
     "request-reviewer": _cmd_request_reviewer,
+    "stamp-status": _cmd_stamp_status,
 }
 
 

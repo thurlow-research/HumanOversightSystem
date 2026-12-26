@@ -229,6 +229,14 @@ DEFAULT_PROTECTED_SURFACES = ".claude/agents/**\n"
 DEFAULT_CODEOWNERS = "/.claude/agents/    @hos-default-human\n"
 
 
+ROA = cli._load_require_overseer_approval()
+
+
+def _stamp(codex=None, head=DEFAULT_HEAD_SHA):
+    """The stamp line for `codex` (None is codex=none) on the stub PR's head."""
+    return ROA.render_pin_stamp(head, codex)
+
+
 def _write_exec(path: Path, body: str) -> None:
     path.write_text(body)
     path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
@@ -287,14 +295,15 @@ class Harness:
             REPO_ROOT / "scripts" / "oversight" / "codeowners.py",
             oversight_dir / "codeowners.py",
         )
-        for fname in ("second_review_logic.py", "validation_logic.py"):
+        for fname in ("second_review_logic.py", "validation_logic.py", "run_with_retry.sh"):
             shutil.copy(REPO_ROOT / "scripts" / "oversight" / fname, oversight_dir / fname)
         oversight_lib_dir = oversight_dir / "lib"
         oversight_lib_dir.mkdir()
-        shutil.copy(
-            REPO_ROOT / "scripts" / "oversight" / "lib" / "audit_log.py",
-            oversight_lib_dir / "audit_log.py",
-        )
+        # The CLI resolves the Codex pin in this tree (#2631 S3): bash resolver, chain, conf.
+        for fname in ("audit_log.py", "audit_log.sh", "vendor_invoke.sh"):
+            shutil.copy(
+                REPO_ROOT / "scripts" / "oversight" / "lib" / fname, oversight_lib_dir / fname
+            )
 
         framework_dir = scripts_dir / "framework"
         framework_dir.mkdir()
@@ -303,6 +312,7 @@ class Harness:
             "require_overseer_approval.py",
             "require_human_approval.py",
             "requester_trust.py",  # imported at module top by merge_authority
+            "codex-pin.conf",
         ):
             shutil.copy(REPO_ROOT / "scripts" / "framework" / fname, framework_dir / fname)
         (framework_dir / "machine-accounts.env").write_text(DEFAULT_ENV)
@@ -372,7 +382,7 @@ class Harness:
         default's --expected-head."""
         if "--no-default-disposition" in args:
             return [a for a in args if a != "--no-default-disposition"]
-        if "--disposition" in args or "overseer" not in args:
+        if "--disposition" in args or "overseer" not in args or args[0] == "stamp-status":
             return list(args)
         if args[0] == "request-reviewer":
             return [*args, "--disposition", "HUMAN_REQUIRED"]
@@ -1613,6 +1623,7 @@ case "$PATH_ARG" in
 import json, os
 print(json.dumps({
     "head": {"sha": os.environ.get("PR_HEAD_SHA", "cccccccccccccccccccccccccccccccccccccccc")},
+    "base": {"sha": os.environ.get("PR_BASE_SHA", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")},
     "user": {"login": os.environ.get("PR_AUTHOR", "hos-worker-hos[bot]")},
     "requested_reviewers": [],
     "review_comments": 0,
@@ -1653,6 +1664,8 @@ def test_w18_ambiguous_post_response_recovers_without_duplicate_post(h):
                 "body": cli._with_interim_signoff(
                     VALID_OVERSEER_BODY, "PROPOSE_ONLY", "APPROVE", DEFAULT_HEAD_SHA
                 ).rstrip("\n")
+                + "\n\n"
+                + _stamp(None)
                 + "\n\n"
                 + osr.check_marker(pr=42, head_sha=DEFAULT_HEAD_SHA, record=None)
                 + "\n",
@@ -2437,6 +2450,7 @@ def test_w_ceil_1_hr_approve_above_ceiling_still_refused(h):
 
 def _prior_signoff(h, action, *, suffix="", rid=7001, rtype="Bot"):
     body = cli._with_interim_signoff(f"old narrative {suffix}\n", "PROPOSE_ONLY", action, HEAD40)
+    body += "\n" + _stamp(None) + "\n"
     return {
         "id": rid,
         "user": {"login": DEFAULT_BOT_LOGIN, "type": rtype},
@@ -2507,6 +2521,7 @@ def _signoff_of_current_body(h, action="APPROVE"):
     body file currently on disk."""
     old = _prior_signoff(h, action)
     old["body"] = cli._with_interim_signoff(h.body_file.read_text(), "PROPOSE_ONLY", action, HEAD40)
+    old["body"] += "\n" + _stamp(None) + "\n"
     return old
 
 
@@ -2889,7 +2904,7 @@ def test_eh_06a_h0_precedes_the_already_approved_skip_g3(h):
         "user": {"login": DEFAULT_BOT_LOGIN, "type": "Bot"},
         "state": "APPROVED",
         "commit_id": DEFAULT_HEAD_SHA,
-        "body": "earlier approval\n",
+        "body": f"earlier approval\n\n{_stamp(None)}\n",
         "submitted_at": "2026-01-01T00:00:01Z",
         "html_url": "https://example.test/r/7100",
     }
@@ -2956,3 +2971,406 @@ def test_eh_11_mismatch_refusal_carries_the_preamble_not_verified_notes(h):
     record = _parse_stdout_json(result)
     assert record["refusal_reason"] == "expected_head_mismatch"
     assert any("possible inconsistent read" in nv for nv in record["not_verified"])
+
+
+# --------------------------------------------------------------------------- #
+# #2631 S3b-1: the pin stamp on authorizing verdicts and stamp-status
+# (TD-2631-S3 D8, D11; B23-B33, B45, B47, B51, B67)
+# --------------------------------------------------------------------------- #
+P2 = ("gpt-7", "high")
+
+
+def _pin():
+    pin = osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)
+    assert pin is not None
+    return (pin.model, pin.effort)
+
+
+def _review(body, *, state="APPROVED", rid=8001, at="2026-01-01T00:00:01Z", head=DEFAULT_HEAD_SHA):
+    return {
+        "id": rid,
+        "user": {"login": DEFAULT_BOT_LOGIN, "type": "Bot"},
+        "state": state,
+        "commit_id": head,
+        "body": body,
+        "submitted_at": at,
+        "html_url": f"https://example.test/r/{rid}",
+    }
+
+
+def _approve(h, tier, *reviews, extra=()):
+    env = {"PR_REVIEWS_JSON": json.dumps(list(reviews))}
+    result = h.run(_approve_args(h, tier, *extra), env_overrides=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return _parse_stdout_json(result)
+
+
+def _assert_nothing_posted(h):
+    assert "GH_STDIN_BODY:" not in h.capture()
+
+
+def test_b23_an_approve_body_is_text_then_stamp_then_check_marker(h):
+    """B23."""
+    _body(h, "APPROVE")
+    record = _approve(h, "HIGH")
+    blocks = _posted_body(h).rstrip("\n").split("\n\n")
+    assert blocks[-3] == h.body_file.read_text().rstrip("\n")
+    assert blocks[-2] == _stamp(_pin())
+    assert blocks[-1] == record["check_marker"]
+    assert osr.parse_check_marker(_posted_body(h))["verdict"] == "approve"
+    assert record["pin_stamp"] == "/".join(_pin())
+    assert record["prior_stamp_status"] is None
+
+
+def test_b24_an_agy_only_record_stamps_codex_none(h):
+    """B24."""
+    record = _approve(h, "MEDIUM")
+    assert _stamp(None) in _posted_body(h).split("\n")
+    assert record["pin_stamp"] == "none"
+
+
+def test_b26_g3_skips_an_approval_carrying_the_same_stamp(h):
+    """B26."""
+    record = _approve(h, "HIGH", _review(f"old\n\n{_stamp(_pin())}\n"))
+    assert record["skip_reason"] == "already_approved_on_head"
+    assert record["review_id"] == 8001
+    assert record["pin_stamp"] == "/".join(_pin())
+    assert record["prior_stamp_status"] is None
+    _assert_nothing_posted(h)
+
+
+@pytest.mark.parametrize(
+    "prior,status",
+    [(None, "unstamped"), (P2, "stale"), ("none", "mismatch")],
+    ids=["unstamped", "stale", "none-vs-model"],
+)
+def test_b27_g3_posts_over_an_approval_whose_stamp_differs(h, prior, status):
+    """B27."""
+    line = "" if prior is None else _stamp(None if prior == "none" else prior)
+    record = _approve(h, "HIGH", _review(f"old\n\n{line}\n"))
+    assert record["posted"] is True
+    assert record["prior_stamp_status"] == status
+    assert _stamp(_pin()) in _posted_body(h).split("\n")
+
+
+def test_g3_posts_an_approval_over_a_stamped_commented_interim_signoff(h):
+    """G3 suppresses only on an APPROVED latest verdict: a COMMENTED interim sign-off with the
+    very same stamp is not an approval."""
+    interim = _signoff_review(_stamp(_pin()))
+    record = _approve(h, "HIGH", interim)
+    assert record["posted"] is True
+    assert record.get("skip_reason") is None
+    assert record["prior_stamp_status"] is None
+    assert _stamp(_pin()) in _posted_body(h).split("\n")
+
+
+@pytest.mark.parametrize(
+    "lines,status",
+    [
+        (lambda: [_stamp(_pin(), head="d" * 40)], "head_mismatch"),
+        (lambda: [_stamp(_pin()), _stamp(_pin())], "duplicate"),
+        (lambda: [_stamp(_pin()) + " "], "malformed"),
+    ],
+    ids=["head_mismatch", "duplicate", "malformed"],
+)
+def test_g3_posts_and_names_why_an_earlier_stamp_does_not_count(h, lines, status):
+    """D8 item 10: an approval on this head with an unusable stamp never suppresses."""
+    body = "old\n\n" + "\n".join(lines()) + "\n"
+    record = _approve(h, "HIGH", _review(body))
+    assert record["posted"] is True
+    assert record["prior_stamp_status"] == status
+
+
+def test_b28_an_interim_approve_orders_text_sentence_marker_stamp_check_marker(h):
+    """B28."""
+    _body(h, "APPROVE")
+    result = _verdict(h, "PROPOSE_ONLY", "APPROVE")
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    body = _posted_body(h)
+    blocks = body.rstrip("\n").split("\n\n")
+    assert blocks[0] == h.body_file.read_text().rstrip("\n")
+    assert blocks[1].startswith("Overseer interim sign-off (#2174)")
+    assert blocks[2].startswith(MARKER_PREFIX)
+    assert blocks[3] == _stamp(None)
+    assert blocks[4] == record["check_marker"] and len(blocks) == 5
+    verdict = _review(body, state="COMMENTED")
+    assert ROA.valid_interim_signoff(verdict, DEFAULT_HEAD_SHA)[1] == "APPROVE"
+    (event,) = _audit_records(h)
+    assert event["pin_stamp"] == "none" and event["prior_stamp_status"] is None
+
+
+def _interim(h, tier="LOW"):
+    _body(h, "APPROVE")
+    return _verdict(h, "PROPOSE_ONLY", "APPROVE", tier=tier)
+
+
+@pytest.mark.parametrize(
+    "tier,hold,reason",
+    [("MEDIUM", False, "no_record"), ("LOW", True, "hold_record")],
+    ids=["a-none-at-medium", "c-hold-at-low"],
+)
+def test_b29_an_unstampable_interim_approve_posts_nothing(h, tier, hold, reason):
+    """B29 (a) and (c)."""
+    if hold:
+        h.osr_record(
+            42,
+            "agy",
+            status="hold",
+            verdict="hold",
+            reason="binary-unreviewed",
+            vendors_run=[],
+            files_reviewed=2,
+            binary_files=1,
+            hold_label_applied=False,
+        )
+    result = _interim(h, tier)
+    assert result.returncode == 1, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["error"].startswith(f"pin_stamp_unavailable: {reason}: ")
+    _assert_nothing_posted(h)
+
+
+def test_b29_no_record_below_medium_is_stamped_codex_none(h):
+    """B29 (b)."""
+    result = _interim(h, "LOW")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _stamp(None) in _posted_body(h).split("\n")
+
+
+def _signoff_review(stamp_line, action="APPROVE"):
+    body = cli._with_interim_signoff("old\n", "PROPOSE_ONLY", action, DEFAULT_HEAD_SHA)
+    if stamp_line:
+        body += "\n" + stamp_line + "\n"
+    return _review(body, state="COMMENTED")
+
+
+@pytest.mark.parametrize(
+    "stamp,posts,status",
+    [
+        (_stamp(None), False, None),
+        (None, True, "unstamped"),
+        (_stamp(("gpt-7", "high")), True, "mismatch"),
+    ],
+    ids=["same", "unstamped", "different"],
+)
+def test_b30_g6_skips_an_interim_approve_only_with_the_same_stamp(h, stamp, posts, status):
+    """B30."""
+    _body(h, "APPROVE")
+    reviews = json.dumps([_signoff_review(stamp)])
+    result = _verdict(h, "PROPOSE_ONLY", "APPROVE", env={"PR_REVIEWS_JSON": reviews})
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["prior_stamp_status"] == status
+    assert record["pin_stamp"] == "none"
+    if posts:
+        assert record["posted"] is True
+    else:
+        assert record["skip_reason"] == "interim_signoff_on_head"
+        _assert_nothing_posted(h)
+
+
+def test_b30_an_unstamped_interim_request_changes_still_skips(h):
+    """B30: only an APPROVE sign-off compares stamps."""
+    _body(h, "REQUEST CHANGES")
+    reviews = json.dumps([_signoff_review(None, "REQUEST_CHANGES")])
+    result = _verdict(h, "HUMAN_REQUIRED", "REQUEST_CHANGES", env={"PR_REVIEWS_JSON": reviews})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _parse_stdout_json(result)["skip_reason"] == "interim_signoff_on_head"
+    _assert_nothing_posted(h)
+
+
+@pytest.mark.parametrize("action", ["REQUEST_CHANGES", "DECIDE", "OTHER"])
+def test_b31_a_verdict_that_authorizes_nothing_carries_no_stamp(h, action):
+    """B31."""
+    _body(h, action.replace("_", " "))
+    result = _verdict(h, "HUMAN_REQUIRED", action)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ROA.PIN_STAMP_NEEDLE not in _posted_body(h)
+    assert _parse_stdout_json(result)["pin_stamp"] is None
+
+
+@pytest.mark.parametrize(
+    "mention", ["hos:overseer-pin", "HOS:OVERSEER-PIN", "\uff48\uff4f\uff53:overseer-pin"]
+)
+def test_b32_a_body_naming_the_stamp_is_refused(h, mention):
+    """B32."""
+    _body(h, "APPROVE", extra=f"it mentions {mention} mid-line\n")
+    result = _verdict(h, "PROPOSE_ONLY", "APPROVE")
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert _parse_stdout_json(result)["error"].startswith("body_contains_marker")
+    _assert_nothing_posted(h)
+
+
+def _status(h, *reviews, extra=()):
+    env = {"PR_REVIEWS_JSON": json.dumps(list(reviews))}
+    return h.run(["stamp-status", "--app", "overseer", "--pr", "42", *extra], env_overrides=env)
+
+
+@pytest.mark.parametrize(
+    "case,expected,stamp_pin,has_local",
+    [
+        ("no_verdict", "no_verdict", None, False),
+        ("not_authorizing", "not_authorizing", None, False),
+        ("ok", "ok", "pin", True),
+        ("ok-interim", "ok", "none", True),
+        ("stale", "stale", "gpt-7/high", True),
+        ("unstamped", "unstamped", None, True),
+        ("pin_unavailable", "pin_unavailable", "pin", False),
+    ],
+)
+def test_b33_stamp_status_reports_and_never_writes(h, case, expected, stamp_pin, has_local):
+    """B33."""
+    local = "/".join(_pin())
+    reviews = {
+        "no_verdict": [],
+        "not_authorizing": [_signoff_review(None, "DECIDE")],
+        "ok": [_review(f"x\n\n{_stamp(_pin())}\n")],
+        "ok-interim": [_signoff_review(_stamp(None))],
+        "stale": [_review(f"x\n\n{_stamp(P2)}\n")],
+        "unstamped": [_review("x\n")],
+        "pin_unavailable": [_review(f"x\n\n{_stamp(_pin())}\n")],
+    }[case]
+    if case == "pin_unavailable":
+        (h.repo_root / "scripts" / "framework" / "codex-pin.conf").unlink()
+    result = _status(h, *reviews)
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["stamp_status"] == expected
+    assert record["head_sha"] == DEFAULT_HEAD_SHA
+    assert record["review_id"] == (reviews[0]["id"] if reviews else None)
+    assert record["stamp_pin"] == (local if stamp_pin == "pin" else stamp_pin)
+    assert record["local_pin"] == (local if has_local else None)
+    assert "trusted_pin" not in record and "pin_lag" not in record
+    _assert_nothing_posted(h)
+    assert "--method POST" not in h.capture()
+    assert not (h.repo_root / "audit").exists()
+
+
+def test_b45_a_worker_is_refused_by_g0_and_its_comment_is_unstamped(h):
+    """B45."""
+    args = _approve_args(h, "LOW")
+    args[args.index("overseer")] = "worker"
+    refused = h.run(args)
+    assert refused.returncode == 3, refused.stdout + refused.stderr
+    assert _parse_stdout_json(refused)["refusal_reason"] == "approve_requires_overseer_identity"
+    args[args.index("approve")] = "comment"
+    posted = h.run(args)
+    assert posted.returncode == 0, posted.stdout + posted.stderr
+    assert ROA.PIN_STAMP_NEEDLE not in _posted_body(h)
+
+
+@pytest.mark.parametrize("extra", [("--tier", "LOW"), ("--event", "approve")])
+def test_b47_stamp_status_takes_no_write_flags(h, extra):
+    """B47."""
+    result = _status(h, extra=extra)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert _parse_stdout_json(result)["error"].startswith("usage:")
+
+
+def test_b47_the_stamp_status_envelope_names_the_subcommand(h):
+    """B47."""
+    record = _parse_stdout_json(_status(h))
+    assert record["subcommand"] == "stamp-status"
+    assert _ENVELOPE_KEYS <= record.keys()
+
+
+def test_b33_stamp_status_on_another_repo_is_refused_before_any_status(h):
+    """A preamble refusal is returned as is: no status is reported for a foreign repo."""
+    result = _status(h, extra=("--repo", "other-owner/other-repo"))
+    assert result.returncode == 3, result.stdout + result.stderr
+    record = _parse_stdout_json(result)
+    assert record["refusal_reason"] == "repo_scope_mismatch"
+    assert "stamp_status" not in record
+
+
+@pytest.mark.parametrize("newest_matches", [False, True], ids=["a-b-a", "newest-current"])
+def test_b51_only_the_latest_verdict_can_suppress_a_post(h, newest_matches):
+    """B51."""
+    older, newer = (P2, _pin()) if newest_matches else (_pin(), P2)
+    record = _approve(
+        h,
+        "HIGH",
+        _review(f"x\n\n{_stamp(older)}\n", rid=8001, at="2026-01-01T00:00:01Z"),
+        _review(f"x\n\n{_stamp(newer)}\n", rid=8002, at="2026-01-01T00:00:02Z"),
+    )
+    if newest_matches:
+        assert record["skip_reason"] == "already_approved_on_head"
+        assert record["review_id"] == 8002
+        _assert_nothing_posted(h)
+    else:
+        assert record["posted"] is True
+        assert record["prior_stamp_status"] == "stale"
+
+
+@pytest.mark.parametrize(
+    "path,start,end",
+    [
+        (
+            ".claude/agents/overseer.md",
+            "Unchanged head awaiting the human: reuse the record",
+            "Dispatch nothing and create no worktree",
+        ),
+        (
+            "bootstrap/overseer-cron-prompt.md",
+            "- The table has this sweep's digest",
+            "**PR code on disk",
+        ),
+    ],
+)
+def test_b67_both_reuse_sections_carry_the_stamp_status_check(path, start, end):
+    """B67."""
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    section = text[text.index(start) : text.index(end, text.index(start))]
+    assert "bash bootstrap/pr_review.sh stamp-status --app overseer --pr <n>" in section
+    assert "STAMP-SKIP:" in section
+
+
+@pytest.mark.parametrize(
+    "path,start,end",
+    [
+        (
+            ".claude/agents/overseer.md",
+            "Unchanged head awaiting the human: reuse the record",
+            "Dispatch nothing and create no worktree",
+        ),
+        (
+            "bootstrap/overseer-cron-prompt.md",
+            "- The table has this sweep's digest",
+            "**PR code on disk",
+        ),
+    ],
+)
+def test_b74_stamp_status_reuse_names_the_review_it_covers(path, start, end):
+    """B74: `ok` must be for this head and for the reused review."""
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    section = text[text.index(start) : text.index(end, text.index(start))]
+    command = "bash bootstrap/pr_review.sh stamp-status --app overseer --pr <n>"
+    (line,) = [row for row in section.split("\n") if command in row]
+    after = line[line.index(command) :]
+    assert "`head_sha`" in after
+    assert "`review_id`" in after
+
+
+def test_b74_overseer_step_4a_names_not_approved():
+    """B74."""
+    text = (REPO_ROOT / ".claude/agents/overseer.md").read_text(encoding="utf-8")
+    start = text.index("**Codex pin stamp (#2631 S3b-1).**")
+    section = text[start : text.index("4c. **Required-content-checks bounce gate**", start)]
+    assert "`not_approved`" in section
+    assert "`not_approved_stuck`" in section
+
+
+def test_a_case_variant_repo_is_reported_in_the_origin_spelling(h):
+    """CWE-178: the last --repo wins over the harness's own."""
+    result = _status(h, extra=("--repo", "Test-Owner/TEST-Repo"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _parse_stdout_json(result)["repo"] == "test-owner/test-repo"
+
+
+def test_a_mixed_case_origin_spelling_is_kept_as_is(h):
+    """CWE-178: the origin's own spelling, not a lower- or upper-cased one."""
+    env = {"GIT_ORIGIN_URL": "https://github.com/Test-Owner/Test-Repo.git"}
+    result = h.run(["stamp-status", "--app", "overseer", "--pr", "42"], env_overrides=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _parse_stdout_json(result)["repo"] == "Test-Owner/Test-Repo"

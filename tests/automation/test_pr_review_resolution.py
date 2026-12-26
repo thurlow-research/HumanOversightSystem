@@ -14,9 +14,11 @@ same idiom as `merge_authority_cli._load_codeowners_module`).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import functools
 import importlib.util
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -1100,7 +1102,7 @@ def test_g1c_15b_a_missing_base_is_missing(kit):
 
 
 def test_g1c_16_a_comment_never_runs_g1c_and_still_gets_a_marker(kit):
-    outcome = kit.submit(event="comment", disposition="PROPOSE_ONLY", expected_action="APPROVE")
+    outcome = kit.submit(event="comment", disposition="HUMAN_REQUIRED", expected_action="OTHER")
     assert outcome.exit_code == 0, outcome.error
     assert "second_review" not in outcome.payload
     assert outcome.payload["check_marker"] == kit.expected_marker("-", "-", "none")
@@ -1191,7 +1193,7 @@ def test_mk_01_an_approve_body_ends_with_the_marker_after_the_interim_signoff(ki
 
 
 def test_mk_02_a_comment_with_no_record_says_none(kit):
-    outcome = kit.submit(event="comment", disposition="PROPOSE_ONLY", expected_action="APPROVE")
+    outcome = kit.submit(event="comment", disposition="HUMAN_REQUIRED", expected_action="OTHER")
     assert outcome.payload["check_marker"] == kit.expected_marker("-", "-", "none")
 
 
@@ -1199,12 +1201,12 @@ def test_mk_03_a_tier_null_hold_renders_dashes(kit):
     kit.write_hold(
         "agy+codex", tier=None, reason="pending-stuck", base_sha=None, range=None, binary_files=None
     )
-    outcome = kit.submit(event="comment", disposition="PROPOSE_ONLY", expected_action="APPROVE")
+    outcome = kit.submit(event="comment", disposition="HUMAN_REQUIRED", expected_action="OTHER")
     assert outcome.payload["check_marker"] == kit.expected_marker("-", "-", "hold")
 
 
 def test_mk_03b_a_comment_marker_reports_the_newest_record_for_the_pinned_base(kit):
-    comment = {"event": "comment", "disposition": "PROPOSE_ONLY", "expected_action": "APPROVE"}
+    comment = {"event": "comment", "disposition": "HUMAN_REQUIRED", "expected_action": "OTHER"}
     kit.write("agy", base_sha="9" * 40)
     outcome = kit.submit(**comment)
     assert outcome.payload["check_marker"] == kit.expected_marker("-", "-", "none")
@@ -1217,6 +1219,7 @@ def test_mk_03b_a_comment_marker_reports_the_newest_record_for_the_pinned_base(k
 
 def test_mk_04_the_interim_signoff_marker_still_parses(kit):
     roa = cli._load_require_overseer_approval()
+    kit.write("agy")
     outcome = kit.submit(event="comment", disposition="PROPOSE_ONLY", expected_action="APPROVE")
     body = kit.posted[0][1]
     assert outcome.payload["marker_appended"] is True
@@ -1392,7 +1395,7 @@ def test_mk_11_marker_record_ignores_a_tiered_record_when_the_base_cannot_be_pin
 ):
     kit.write("agy", base_sha=None)
     monkeypatch.setattr(osr, "pinned_base", lambda *a, **k: None)
-    outcome = kit.submit(event="comment", disposition="PROPOSE_ONLY", expected_action="APPROVE")
+    outcome = kit.submit(event="comment", disposition="HUMAN_REQUIRED", expected_action="OTHER")
     assert outcome.payload["check_marker"] == kit.expected_marker("-", "-", "none")
     rec = osr.marker_record(
         kit.root, repo=SLUG, pr=42, head_sha=kit.head, base_tip=kit.pull["base"]["sha"]
@@ -1457,7 +1460,7 @@ def test_mk_12_a_check_marker_failure_refuses_with_check_marker_unavailable(kit,
         raise ValueError("no")
 
     monkeypatch.setattr(osr, "check_marker", bad)
-    outcome = kit.submit(event="comment", disposition="PROPOSE_ONLY", expected_action="APPROVE")
+    outcome = kit.submit(event="comment", disposition="HUMAN_REQUIRED", expected_action="OTHER")
     assert outcome.exit_code == 1
     assert outcome.error.startswith("check_marker_unavailable:")
     assert kit.posted == []
@@ -1472,3 +1475,832 @@ def test_g4e_a_refused_approve_reports_the_resolved_pin(kit):
     diag = outcome.payload["second_review"]
     assert diag["codex_pin"] == "ok"
     assert diag["codex_pin_value"] == f"{pin.model}|{pin.effort}"
+
+
+# --------------------------------------------------------------------------- #
+# #2631 S3b-1: the pin stamp's record rules, tier and refusals
+# (TD-2631-S3 D8, D9; B25, B43, B46, B52, B54-B56)
+# --------------------------------------------------------------------------- #
+ROA = cli._load_require_overseer_approval()
+_INTERIM = {"event": "comment", "disposition": "PROPOSE_ONLY", "expected_action": "APPROVE"}
+_STAMP_EVENT = "overseer-pin-stamp-unavailable"
+
+
+def _pin():
+    pin = osr.resolve_codex_pin(osr._MODULE_TOOLS_ROOT)
+    assert pin is not None
+    return (pin.model, pin.effort)
+
+
+def _events(kit) -> list[dict]:
+    root = kit.root / "audit" / "log"
+    return [json.loads(p.read_text()) for p in sorted(root.rglob("*.json"))]
+
+
+def _unavailable(kit, outcome, reason):
+    assert outcome.exit_code == 1, (outcome.error, outcome.payload)
+    assert outcome.error == (
+        f"pin_stamp_unavailable: {reason}: could not build the Codex pin stamp; "
+        "refusing to post an unstamped authorizing verdict"
+    )
+    assert kit.posted == []
+
+
+def _fake_gate(kit, monkeypatch, record):
+    diag = {"required_tier": "HIGH"}
+    monkeypatch.setattr(
+        osr, "approval_gate", lambda *a, **k: osr.GateResult(True, None, diag, record, False)
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"codex_model": 7},
+        {"codex_effort": ...},
+        {"vendors_run": ...},
+        {"vendors_run": None},
+        {"vendors_run": "codex"},
+        {"vendors_run": ["codex", 1]},
+    ],
+    ids=["model-int", "no-effort", "no-vendors", "vendors-none", "vendors-str", "vendors-mixed"],
+)
+def test_b25_an_unstampable_record_is_refused_never_stamped_none(kit, monkeypatch, change):
+    """B25: `...` removes the key."""
+    record = kit.record("agy+codex", **change)
+    record = {k: v for k, v in record.items() if v is not ...}
+    _fake_gate(kit, monkeypatch, record)
+    _unavailable(kit, kit.submit(tier="HIGH"), "invalid_record")
+
+
+@pytest.mark.parametrize(
+    "record_over,reason",
+    [({"status": "hold"}, "hold_record"), ({"vendors_run": ["agy"]}, "vendor_shortfall")],
+)
+def test_b25_approve_record_rules_apply_to_the_gate_record(kit, monkeypatch, record_over, reason):
+    """B25: rules (a) and (c) on an approve."""
+    _fake_gate(kit, monkeypatch, kit.record("agy+codex", **record_over))
+    _unavailable(kit, kit.submit(tier="HIGH"), reason)
+
+
+def test_b25_an_approve_over_a_record_that_is_not_final_is_refused(kit, monkeypatch):
+    """D8 rule (a): anything other than `final` backs no APPROVE, not only `hold`."""
+    _fake_gate(kit, monkeypatch, kit.record("agy+codex", status="pending"))
+    _unavailable(kit, kit.submit(tier="HIGH"), "hold_record")
+
+
+@pytest.mark.parametrize("tier", ["LOW", "HIGH"])
+def test_b46_the_approve_rules_never_stamp_codex_none_for_a_missing_record(tier):
+    """D8 rule (b): only an interim APPROVE may be stamped without a record."""
+    with pytest.raises(cli._StampUnavailable, match="no_record"):
+        cli._pin_stamp_for(None, "a" * 40, tier, interim=False, roa=ROA, osr=osr)
+
+
+def test_b46_an_approve_without_a_gate_record_is_refused(kit, monkeypatch):
+    """B46."""
+    _fake_gate(kit, monkeypatch, None)
+    outcome = kit.submit(tier="HIGH")
+    _unavailable(kit, outcome, "no_record")
+    assert outcome.payload["audit_record"]
+
+
+def test_b46_an_approve_with_no_gate_at_all_is_refused(kit, monkeypatch):
+    """B46: `gate is None`."""
+    monkeypatch.setattr(cli, "REQUIRED_OVERSEER_CHECKS", {})
+    _unavailable(kit, kit.submit(tier="LOW"), "no_record")
+
+
+def test_b43_an_interim_approve_covers_a_raise_above_argv(kit):
+    """B43."""
+    osr.write_raise(kit.root, repo=SLUG, pr=42, head_sha=kit.head, tier="HIGH")
+    _unavailable(kit, kit.submit(tier="LOW", **_INTERIM), "no_record")
+
+
+def _stamp_tier(kit, argv, **over):
+    return osr.stamp_tier(
+        kit.root,
+        repo=SLUG,
+        pr=42,
+        head_sha=kit.head,
+        base_tip=kit.base,
+        argv_tier=argv,
+        **over,
+    )
+
+
+@pytest.mark.parametrize("floor", [None, "none", "agy", "agy+codex"])
+@pytest.mark.parametrize("raised", [None, "LOW", "HIGH", "CRITICAL", "invalid"])
+@pytest.mark.parametrize("argv", ["SAFE", "LOW", "MEDIUM", "CRITICAL"])
+def test_b43_stamp_tier_is_the_tier_g1c_tests(kit, argv, raised, floor):
+    """B43 unit half: one computation."""
+    if floor:
+        kit.write(floor)
+    if raised == "invalid":
+        osr._atomic_write_json(osr._raise_path(kit.root, 42, kit.head), {"tier": "NOPE"})
+    elif raised:
+        osr.write_raise(kit.root, repo=SLUG, pr=42, head_sha=kit.head, tier=raised)
+    tier = _stamp_tier(kit, argv).tier  # before the gate, which may write a raise
+    gate = osr.approval_gate(
+        kit.root,
+        repo=SLUG,
+        pr=42,
+        head_sha=kit.head,
+        base_tip=kit.base,
+        argv_tier=argv,
+    )
+    assert tier == gate.diag["required_tier"]
+    assert tier in osr.TIERS
+    if raised == "invalid":
+        assert osr.TIERS.index(tier) >= osr.TIERS.index("HIGH")
+
+
+def test_b43_stamp_tier_raises_on_a_held_lock_and_an_unpinnable_base(kit):
+    """B43."""
+    with kit.lock(), pytest.raises(osr.KeyedLockTimeout):
+        _stamp_tier(kit, "LOW", lock_timeout=0.2)
+    with pytest.raises(ValueError):
+        osr.stamp_tier(
+            kit.root,
+            repo=SLUG,
+            pr=42,
+            head_sha=kit.head,
+            base_tip="not-a-sha",
+            argv_tier="LOW",
+        )
+
+
+@pytest.mark.parametrize(
+    "vendorset,tier,raised",
+    [("agy", "MEDIUM", "HIGH"), ("agy", "HIGH", None), ("none", "MEDIUM", None)],
+    ids=["a-raise", "b-argv", "d-not-required"],
+)
+def test_b52_a_record_short_of_the_tier_is_refused(kit, vendorset, tier, raised):
+    """B52 (a), (b), (d)."""
+    kit.write(vendorset)
+    if raised:
+        osr.write_raise(kit.root, repo=SLUG, pr=42, head_sha=kit.head, tier=raised)
+    _unavailable(kit, kit.submit(tier=tier, **_INTERIM), "vendor_shortfall")
+    assert "codex=none" not in json.dumps(_events(kit))
+
+
+@pytest.mark.parametrize(
+    "vendorset,tier,codex",
+    [("agy", "MEDIUM", None), ("agy+codex", "HIGH", "pin")],
+    ids=["c-agy", "e-codex"],
+)
+def test_b52_a_covering_record_is_stamped_with_what_ran(kit, vendorset, tier, codex):
+    """B52 (c), (e)."""
+    kit.write(vendorset)
+    outcome = kit.submit(tier=tier, **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    expected = ROA.render_pin_stamp(kit.head, _pin() if codex else None)
+    assert expected in kit.posted[0][1].split("\n")
+
+
+def test_b52_a_record_that_ran_codex_is_never_stamped_none(kit):
+    """D8 rule (c): the stamp records what ran. Below that record's vendor set it fails G1c's
+    test (SR3-T1), so it is refused there, never stamped codex=none."""
+    record = kit.record("agy+codex")
+    stamp = cli._pin_stamp_for(record, kit.head, "HIGH", interim=True, roa=ROA, osr=osr)
+    assert stamp == ROA.render_pin_stamp(kit.head, _pin())
+    with pytest.raises(cli._StampUnavailable, match="not_approved"):
+        cli._pin_stamp_for(record, kit.head, "MEDIUM", interim=True, roa=ROA, osr=osr)
+
+
+def test_b52_the_vendor_rule_is_not_restated(kit, monkeypatch):
+    """B52: the tier's vendors come from second_review_logic.select_reviewers. Called directly,
+    because the record loader applies the same rule and would drop the record first."""
+    record = kit.record("agy")
+    call = functools.partial(
+        cli._pin_stamp_for, record, kit.head, "MEDIUM", interim=True, roa=ROA, osr=osr
+    )
+    assert call() == ROA.render_pin_stamp(kit.head, None)
+    monkeypatch.setattr(osr.second_review_logic, "select_reviewers", lambda *a: (True, True))
+    with pytest.raises(cli._StampUnavailable, match="vendor_shortfall"):
+        call()
+
+
+def _model_stamped(kit, *, state, body):
+    return {
+        "id": 77,
+        "user": {"login": DEFAULT_OVERSEER_HANDLE, "type": "Bot"},
+        "state": state,
+        "commit_id": kit.head,
+        "body": body,
+        "submitted_at": "2026-01-01T00:00:01Z",
+    }
+
+
+@pytest.mark.parametrize("event", ["approve", "interim"])
+@pytest.mark.parametrize("same", [False, True], ids=["replaces-model-stamp", "skip"])
+def test_b54_prior_stamp_status_compares_stamps_only(kit, monkeypatch, event, same):
+    """B54: never pin_unavailable, even with no resolvable pin; null on a skip."""
+    kit.write("agy")
+    stamp = ROA.render_pin_stamp(kit.head, None if same else ("gpt-7", "high"))
+    if event == "approve":
+        prior = _model_stamped(kit, state="APPROVED", body=f"x\n\n{stamp}\n")
+    else:
+        body = cli._with_interim_signoff("x\n", "PROPOSE_ONLY", "APPROVE", kit.head)
+        prior = _model_stamped(kit, state="COMMENTED", body=f"{body}\n{stamp}\n")
+    monkeypatch.setattr(gh, "list_pull_reviews", lambda o, r, n: [prior])
+    monkeypatch.setattr(osr, "resolve_codex_pin", lambda root: None)
+    outcome = kit.submit(tier="MEDIUM", **(_INTERIM if event == "interim" else {}))
+    assert outcome.exit_code == 0, outcome.error
+    if same:
+        assert outcome.payload["skipped"] is True
+        assert outcome.payload["prior_stamp_status"] is None
+        assert kit.posted == []
+    else:
+        assert outcome.payload["posted"] is True
+        assert outcome.payload["prior_stamp_status"] == "mismatch"
+    if event == "interim" and not same:
+        (audit,) = _events(kit)
+        assert (audit["pin_stamp"], audit["prior_stamp_status"]) == ("none", "mismatch")
+
+
+def _raising(exc):
+    def raise_it(*a, **k):
+        raise exc
+
+    return raise_it
+
+
+@pytest.mark.parametrize(
+    "exc,reason",
+    [
+        (osr.KeyedLockTimeout("t"), "lock_timeout"),
+        (osr.KeyedLockUnavailable("u"), "lock_unavailable"),
+        (OSError("io"), "io_error"),
+        (ValueError("base"), "base_unpinned"),
+    ],
+    ids=["timeout", "unavailable", "os", "value"],
+)
+def test_b55_each_stamp_tier_failure_has_its_reason(kit, monkeypatch, exc, reason):
+    """B55."""
+    monkeypatch.setattr(osr, "stamp_tier", _raising(exc))
+    _unavailable(kit, kit.submit(tier="LOW", **_INTERIM), reason)
+
+
+def test_b55_a_real_unpinnable_base_is_base_unpinned(kit):
+    """B55."""
+    kit.pull["base"] = {"sha": "not-a-sha"}
+    _unavailable(kit, kit.submit(tier="LOW", **_INTERIM), "base_unpinned")
+
+
+@pytest.fixture
+def ticking(monkeypatch):
+    """Distinct audit timestamps, so the stream order is the run order."""
+    ticks = iter(f"2026-12-23T00:{m:02d}:{s:02d}Z" for m in range(60) for s in range(60))
+    monkeypatch.setattr(cli, "_now_iso", lambda: next(ticks))
+
+
+def _time_out(kit, monkeypatch):
+    """One run that hits the lock timeout; returns its reason token."""
+    with monkeypatch.context() as m:
+        m.setattr(osr, "stamp_tier", _raising(osr.KeyedLockTimeout("t")))
+        outcome = kit.submit(tier="LOW", **_INTERIM)
+    assert outcome.exit_code == 1 and kit.posted == []
+    return outcome.error.split(": ")[1]
+
+
+def test_b55_the_third_timeout_in_a_row_is_lock_stuck_then_counting_restarts(
+    kit, monkeypatch, ticking
+):
+    """B55."""
+    reasons = [_time_out(kit, monkeypatch) for _ in range(4)]
+    assert reasons == ["lock_timeout", "lock_timeout", "lock_stuck", "lock_timeout"]
+
+
+def test_b55_an_interim_signoff_restarts_the_count(kit, monkeypatch, ticking):
+    """B55."""
+    _time_out(kit, monkeypatch)
+    _time_out(kit, monkeypatch)
+    assert kit.submit(tier="LOW", **_INTERIM).exit_code == 0
+    kit.posted.clear()
+    assert _time_out(kit, monkeypatch) == "lock_timeout"
+
+
+def test_b55_other_heads_prs_and_repos_are_not_counted(kit, monkeypatch, ticking):
+    """B55."""
+    from scripts.oversight.lib import audit_log
+
+    mine = {"event": _STAMP_EVENT, "reason": "lock_timeout", "repo": SLUG, "pr": 42}
+    mine["head_sha"] = kit.head
+    for n, over in enumerate(({"head_sha": "9" * 40}, {"pr": 43}, {"repo": "o/other"})):
+        for second in (1, 2):
+            stamp = f"2026-12-22T00:{n:02d}:{second:02d}Z"
+            audit_log.write_event({**mine, **over, "timestamp": stamp}, root=str(kit.root))
+    assert _time_out(kit, monkeypatch) == "lock_timeout"
+
+
+def test_b55_an_unreadable_audit_log_does_not_change_the_refusal(kit, monkeypatch):
+    """B55."""
+    from scripts.oversight.lib import audit_log
+
+    monkeypatch.setattr(audit_log, "read_stream", _raising(ValueError("bad record")))
+    monkeypatch.setattr(osr, "stamp_tier", _raising(osr.KeyedLockTimeout("t")))
+    outcome = kit.submit(tier="LOW", **_INTERIM)
+    _unavailable(kit, outcome, "lock_timeout")
+    assert any("audit read failed" in n for n in outcome.not_verified)
+    assert [e["event"] for e in _events(kit)] == [_STAMP_EVENT]
+
+
+def test_b55_a_read_that_fails_partway_counts_as_no_earlier_timeouts(kit, monkeypatch):
+    """D8 item 7: if the audit read raises, the count is 0, whatever was read before it."""
+    from scripts.oversight.lib import audit_log
+
+    line = json.dumps(
+        {
+            "event": _STAMP_EVENT,
+            "reason": "lock_timeout",
+            "repo": SLUG,
+            "pr": 42,
+            "head_sha": kit.head,
+        }
+    )
+
+    def partial(root):
+        yield line
+        yield line
+        raise ValueError("bad record")
+
+    monkeypatch.setattr(audit_log, "read_stream", partial)
+    assert _time_out(kit, monkeypatch) == "lock_timeout"
+
+
+def test_b56_a_refusal_writes_one_audit_event_and_names_it(kit):
+    """B56."""
+    kit.write("agy")
+    outcome = kit.submit(tier="HIGH", **_INTERIM)
+    _unavailable(kit, outcome, "vendor_shortfall")
+    (event,) = _events(kit)
+    assert set(event) == {
+        "event",
+        "pr",
+        "repo",
+        "head_sha",
+        "head12",
+        "reason",
+        "event_requested",
+        "expected_action",
+        "tier",
+        "vendors_run",
+        "actor",
+        "timestamp",
+    }
+    assert event["event"] == _STAMP_EVENT and event["head12"] == kit.head[:12]
+    assert (event["reason"], event["tier"], event["vendors_run"]) == (
+        "vendor_shortfall",
+        "HIGH",
+        ["agy"],
+    )
+    assert (event["event_requested"], event["expected_action"]) == ("comment", "APPROVE")
+    record = outcome.payload["audit_record"]
+    assert json.loads((kit.root / record).read_text()) == event
+
+
+def test_b56_a_failed_audit_write_leaves_the_refusal_standing(kit, monkeypatch):
+    """B56."""
+    from scripts.oversight.lib import audit_log
+
+    monkeypatch.setattr(audit_log, "write_event", _raising(OSError("disk full")))
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    _unavailable(kit, outcome, "no_record")
+    assert outcome.payload == {"audit_record": None}
+    assert any("audit write failed" in n for n in outcome.not_verified)
+
+
+def _publish_while_waiting(monkeypatch, publish):
+    """Run `publish` once, just before the next head_lock is taken: a writer that finished while
+    this process was waiting for the lock."""
+    real = osr.head_lock
+
+    def late(*a, **k):
+        monkeypatch.setattr(osr, "head_lock", real)
+        publish()
+        return real(*a, **k)
+
+    monkeypatch.setattr(osr, "head_lock", late)
+
+
+_NEWER = "2026-11-19T01:02:03Z"
+
+
+def test_b68_a_hold_published_during_the_lock_wait_refuses_the_stamp(kit, monkeypatch):
+    """B68 (a)."""
+    kit.write("agy")
+    _publish_while_waiting(monkeypatch, lambda: kit.write_hold("agy+codex", created_at=_NEWER))
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "hold_record")
+
+
+def test_b68_a_record_published_during_the_lock_wait_is_stamped_and_marked(kit, monkeypatch):
+    """B68 (b)."""
+    kit.write("agy")
+    _publish_while_waiting(monkeypatch, lambda: kit.write("agy+codex", created_at=_NEWER))
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    lines = kit.posted[0][1].rstrip("\n").split("\n")
+    assert ROA.render_pin_stamp(kit.head, _pin()) in lines
+    assert "tier=HIGH vendors=agy+codex" in lines[-1]
+
+
+def test_b68_an_interim_approve_never_calls_marker_record(kit, monkeypatch):
+    """B68 (c)."""
+    kit.write("agy")
+    monkeypatch.setattr(osr, "marker_record", _raising(AssertionError("read outside the lock")))
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert len(kit.posted) == 1
+
+
+def test_b68_a_newer_record_for_another_base_is_not_the_stamped_one(kit):
+    """B68: D8 item 1 keeps marker_record's pinned-base rule inside the snapshot."""
+    kit.write("agy+codex")
+    kit.write_hold("agy", base_sha="9" * 40, created_at=_NEWER)
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, _pin()) in kit.posted[0][1].split("\n")
+
+
+def _spoil(kit, vendorset, how):
+    """Leave a record file for the head, or the records directory, unfit to be read."""
+    if how == "schema":
+        kit.write(vendorset, schema=99)
+        return
+    kit.write(vendorset)
+    path = osr._record_path(kit.root, 42, kit.head, vendorset)
+    if how == "json":
+        path.write_text("{not json")
+    elif how == "file-mode":
+        path.chmod(0o644)
+    else:
+        osr.records_dir(kit.root).chmod(0o755)
+
+
+_SPOILS = ["json", "file-mode", "schema", "dir-mode"]
+
+
+@pytest.mark.parametrize("beside", [None, "none"], ids=["alone", "beside-valid"])
+@pytest.mark.parametrize("how", _SPOILS)
+def test_b69_an_unreadable_record_is_refused_never_taken_as_absent(kit, how, beside):
+    """B69."""
+    if beside:
+        kit.write(beside)
+    _spoil(kit, "agy", how)
+    _unavailable(kit, kit.submit(tier="LOW", **_INTERIM), "invalid_record")
+    (event,) = _events(kit)
+    assert event["tier"] == "LOW" and event["vendors_run"] is None
+    assert "codex=none" not in json.dumps(event)
+
+
+@pytest.mark.parametrize("other", ["head", "none"], ids=["another-head", "no-directory"])
+def test_b69_a_bad_file_for_another_head_or_no_directory_is_absent(kit, other):
+    """B69."""
+    if other == "head":
+        path = osr._record_path(kit.root, 42, "9" * 40, "agy")
+        osr._atomic_write_json(path, {})
+    else:
+        assert not osr.records_dir(kit.root).exists()
+    outcome = kit.submit(tier="LOW", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, None) in kit.posted[0][1].split("\n")
+
+
+@pytest.mark.parametrize("lower", ["none", "agy"])
+def test_b69_a_bad_file_below_the_needed_set_is_ignored(kit, lower):
+    """B69 (SR2-T1a)."""
+    kit.write("agy+codex")
+    _spoil(kit, lower, "json")
+    outcome = kit.submit(tier="HIGH", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, _pin()) in kit.posted[0][1].split("\n")
+
+
+def test_b69_a_bad_file_above_the_needed_set_is_refused(kit):
+    """B69 (SR2-T1a): it may hide a higher tier floor."""
+    kit.write("agy")
+    _spoil(kit, "agy+codex", "json")
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "invalid_record")
+
+
+def test_b69_a_bad_file_at_the_needed_set_is_refused(kit):
+    """B69 (SR2-T1a): the needed set itself counts, not only the sets above it."""
+    _spoil(kit, "agy", "json")
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "invalid_record")
+
+
+def test_b69_the_needed_set_follows_the_raised_tier_not_argv(kit):
+    """B69 (SR2-T1a): a raise above argv moves the needed set, so a lower bad file is ignored."""
+    kit.write("agy+codex")
+    _spoil(kit, "agy", "json")
+    osr.write_raise(kit.root, repo=SLUG, pr=42, head_sha=kit.head, tier="HIGH")
+    outcome = kit.submit(tier="LOW", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, _pin()) in kit.posted[0][1].split("\n")
+
+
+def test_b69_a_records_directory_that_cannot_be_statted_is_not_absent(tmp_path):
+    """B69: only FileNotFoundError means there is no records directory."""
+    directory = osr.records_dir(tmp_path)
+    directory.parent.parent.mkdir(parents=True, exist_ok=True)
+    directory.parent.write_text("not a directory")
+    assert osr._invalid_record_present(tmp_path, repo=SLUG, pr=42, head_sha="a" * 40, needed="none")
+
+
+def test_b69_a_non_private_records_directory_with_no_record_is_refused(kit):
+    """B69: the directory's own mode is checked, not only that of the files in it."""
+    directory = osr.records_dir(kit.root)
+    directory.mkdir(parents=True)
+    directory.chmod(0o755)
+    _unavailable(kit, kit.submit(tier="LOW", **_INTERIM), "invalid_record")
+
+
+def test_b70_a_conf_changed_during_the_lock_wait_is_refused(kit, monkeypatch):
+    """B70."""
+    kit.write("agy+codex")
+    changed = osr.CodexPin("gpt-7", "high")
+
+    def change():
+        monkeypatch.setattr(osr, "_read_pin_conf", lambda root: changed)
+
+    _publish_while_waiting(monkeypatch, change)
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "no_record")
+
+
+def test_b70_no_subprocess_helper_runs_under_the_head_lock(kit, monkeypatch):
+    """B70."""
+    kit.write("agy+codex")
+    held, calls = [False], []
+    real_lock = osr.head_lock
+
+    @contextlib.contextmanager
+    def lock(*a, **k):
+        with real_lock(*a, **k):
+            held[0] = True
+            try:
+                yield
+            finally:
+                held[0] = False
+
+    def spy(name):
+        real = getattr(osr, name)
+
+        def call(*a, **k):
+            calls.append((name, held[0]))
+            return real(*a, **k)
+
+        monkeypatch.setattr(osr, name, call)
+
+    monkeypatch.setattr(osr, "head_lock", lock)
+    spy("resolve_codex_pin")
+    spy("pinned_base")
+    outcome = kit.submit(tier="HIGH", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert {name for name, _ in calls} == {"resolve_codex_pin", "pinned_base"}
+    assert not any(under for _, under in calls)
+
+
+def test_b71_an_interim_other_ignores_a_bad_record_and_never_calls_stamp_tier(kit, monkeypatch):
+    """B71."""
+    _spoil(kit, "agy", "json")
+    monkeypatch.setattr(osr, "stamp_tier", _raising(AssertionError("not an APPROVE")))
+    outcome = kit.submit(event="comment", disposition="HUMAN_REQUIRED", expected_action="OTHER")
+    assert outcome.exit_code == 0, outcome.error
+    assert "verdict=none" in kit.posted[0][1].rstrip("\n").split("\n")[-1]
+
+
+def test_b71_an_approve_uses_the_gate_record_only(kit, monkeypatch):
+    """B71."""
+    _fake_gate(kit, monkeypatch, kit.record("agy+codex"))
+    for name in ("stamp_tier", "marker_record"):
+        monkeypatch.setattr(osr, name, _raising(AssertionError(name)))
+    outcome = kit.submit(tier="HIGH")
+    assert outcome.exit_code == 0, outcome.error
+    lines = kit.posted[0][1].rstrip("\n").split("\n")
+    assert ROA.render_pin_stamp(kit.head, _pin()) in lines
+    assert "tier=HIGH vendors=agy+codex" in lines[-1]
+
+
+def test_a_case_variant_repo_still_finds_the_heads_records(kit):
+    """CWE-178: a HIGH hold recorded under the origin spelling must still refuse the stamp."""
+    kit.write_hold("agy+codex")
+    outcome = kit.submit(tier="LOW", repo=SLUG.upper(), **_INTERIM)
+    _unavailable(kit, outcome, "hold_record")
+    assert outcome.repo == SLUG
+
+
+# B72, B73 (TD-2631-S3 SR3-T1): the stamped record must pass G1c's verdict and finding test.
+
+
+def _write_request_changes(kit, vendorset, **over):
+    return kit.write(
+        vendorset,
+        verdict="request_changes",
+        reason="findings",
+        unresolved_findings=1,
+        findings_file=kit.write_findings(),
+        **over,
+    )
+
+
+@pytest.mark.parametrize(
+    "vendorset,tier", [("agy", "MEDIUM"), ("agy+codex", "HIGH")], ids=["medium", "high"]
+)
+def test_b72_a_request_changes_record_backs_no_interim_approve(kit, vendorset, tier):
+    """B72 (a)."""
+    _write_request_changes(kit, vendorset)
+    _unavailable(kit, kit.submit(tier=tier, **_INTERIM), "not_approved")
+    (event,) = _events(kit)
+    assert (event["reason"], event["vendors_run"]) == ("not_approved", osr.vendors_list(vendorset))
+
+
+def test_b72_a_newer_request_changes_published_during_the_lock_wait_is_refused(kit, monkeypatch):
+    """B72 (b)."""
+    kit.write("agy")
+    _publish_while_waiting(
+        monkeypatch, lambda: _write_request_changes(kit, "agy+codex", created_at=_NEWER)
+    )
+    _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "not_approved")
+
+
+def test_b72_an_interim_other_still_posts_over_a_request_changes_record(kit):
+    """B72 (c)."""
+    _write_request_changes(kit, "agy")
+    outcome = kit.submit(
+        tier="MEDIUM", event="comment", disposition="HUMAN_REQUIRED", expected_action="OTHER"
+    )
+    assert outcome.exit_code == 0, outcome.error
+    assert "verdict=request_changes" in kit.posted[0][1].rstrip("\n").split("\n")[-1]
+
+
+@pytest.mark.parametrize("record", [None, "none"], ids=["no-record", "not-required"])
+def test_b72_below_medium_is_still_stamped_none(kit, record):
+    """B72 (d)."""
+    if record:
+        kit.write(record)
+    outcome = kit.submit(tier="LOW", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    assert ROA.render_pin_stamp(kit.head, None) in kit.posted[0][1].split("\n")
+
+
+def test_b72_the_record_is_tested_at_the_snapshot_tier_not_argv(kit):
+    """The record's floor raises the tier above argv; its vendor set is the one tested."""
+    kit.write("agy")
+    outcome = kit.submit(tier="LOW", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+
+
+def test_b72_a_short_record_is_a_shortfall_before_it_is_not_approved(kit):
+    """D8 rule (c) order: the shortfall has its own step 4a path."""
+    _write_request_changes(kit, "agy")
+    _unavailable(kit, kit.submit(tier="HIGH", **_INTERIM), "vendor_shortfall")
+
+
+@pytest.mark.parametrize(
+    "over",
+    [{"verdict": "request_changes"}, {"unresolved_findings": 1}, {"binary_files": 1}],
+    ids=["verdict", "unresolved", "binary"],
+)
+def test_b72_the_approve_rules_apply_the_test_to_the_gate_record(kit, monkeypatch, over):
+    """D8 rule (c) applies to `approve` too."""
+    _fake_gate(kit, monkeypatch, kit.record("agy+codex", **over))
+    _unavailable(kit, kit.submit(tier="HIGH"), "not_approved")
+
+
+# B75 (TD-2631-S3 SR4-T1): not_approved is bounded, alone or mixed with lock_timeout.
+_B75_RUN = ["not_approved", "not_approved", "not_approved_stuck", "not_approved"]
+
+
+def _refuse_once(kit, *, tier="MEDIUM", how=_INTERIM):
+    """One refused run: nothing posted, one new audit event. Returns that event."""
+    before = _events(kit)
+    outcome = kit.submit(tier=tier, **how)
+    (event,) = [e for e in _events(kit) if e not in before]
+    _unavailable(kit, outcome, event["reason"])
+    return event
+
+
+def test_b75_the_third_not_approved_in_a_row_is_stuck_then_counting_restarts(kit, ticking):
+    """B75."""
+    _write_request_changes(kit, "agy")
+    events = [_refuse_once(kit) for _ in range(4)]
+    assert [e["reason"] for e in events] == _B75_RUN
+    assert {e["event"] for e in events} == {_STAMP_EVENT}
+    assert [(e["tier"], e["vendors_run"]) for e in events] == [("MEDIUM", ["agy"])] * 4
+
+
+def test_b75_the_approve_path_is_bounded_too(kit, monkeypatch, ticking):
+    """B75: the gate record's refusal counts the same way."""
+    _fake_gate(kit, monkeypatch, kit.record("agy+codex", verdict="request_changes"))
+    events = [_refuse_once(kit, tier="HIGH", how={}) for _ in range(4)]
+    assert [e["reason"] for e in events] == _B75_RUN
+    assert [e["vendors_run"] for e in events] == [["agy", "codex"]] * 4
+
+
+@pytest.mark.parametrize(
+    "run,third",
+    [
+        (["lock_timeout", "not_approved", "lock_timeout"], "lock_stuck"),
+        (["not_approved", "lock_timeout", "not_approved"], "not_approved_stuck"),
+    ],
+    ids=["ends-in-timeout", "ends-in-not-approved"],
+)
+def test_b75_the_two_reasons_extend_one_run(kit, monkeypatch, ticking, run, third):
+    """B75: alternating reasons cannot defer a head for good."""
+    _write_request_changes(kit, "agy")
+    reasons = [
+        _time_out(kit, monkeypatch) if step == "lock_timeout" else _refuse_once(kit)["reason"]
+        for step in run
+    ]
+    assert reasons == run[:2] + [third]
+
+
+def test_b75_a_vendor_shortfall_restarts_the_count(kit, ticking):
+    """B75."""
+    _write_request_changes(kit, "agy")
+    _refuse_once(kit)
+    _refuse_once(kit)
+    assert _refuse_once(kit, tier="HIGH")["reason"] == "vendor_shortfall"
+    assert _refuse_once(kit)["reason"] == "not_approved"
+
+
+def test_b75_a_posted_interim_signoff_restarts_the_count(kit, ticking):
+    """B75."""
+    _write_request_changes(kit, "agy")
+    _refuse_once(kit)
+    _refuse_once(kit)
+    kit.write("agy")
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    assert outcome.exit_code == 0, outcome.error
+    kit.posted.clear()
+    _write_request_changes(kit, "agy")
+    assert _refuse_once(kit)["reason"] == "not_approved"
+
+
+def test_b75_an_unreadable_audit_log_leaves_not_approved(kit, monkeypatch):
+    """B75."""
+    from scripts.oversight.lib import audit_log
+
+    monkeypatch.setattr(audit_log, "read_stream", _raising(ValueError("bad record")))
+    _write_request_changes(kit, "agy")
+    outcome = kit.submit(tier="MEDIUM", **_INTERIM)
+    _unavailable(kit, outcome, "not_approved")
+    assert any("audit read failed" in n for n in outcome.not_verified)
+    assert [e["reason"] for e in _events(kit)] == ["not_approved"]
+
+
+def test_b75_a_reset_restarts_the_count_from_zero(kit, ticking):
+    """B75: after a reset it takes three more refusals to be stuck."""
+    _write_request_changes(kit, "agy")
+    _refuse_once(kit)
+    assert _refuse_once(kit, tier="HIGH")["reason"] == "vendor_shortfall"
+    assert [_refuse_once(kit)["reason"] for _ in range(3)] == _B75_RUN[:3]
+
+
+def test_b75_an_unrelated_event_for_the_head_does_not_restart_the_count(kit, ticking):
+    """B75 (D8 item 7): only refusals and interim sign-offs are kept."""
+    from scripts.oversight.lib import audit_log
+
+    _write_request_changes(kit, "agy")
+    _refuse_once(kit)
+    _refuse_once(kit)
+    other = {"event": "overseer-second-review", "repo": SLUG, "pr": 42, "head_sha": kit.head}
+    audit_log.write_event({**other, "timestamp": cli._now_iso()}, root=str(kit.root))
+    assert _refuse_once(kit)["reason"] == "not_approved_stuck"
+
+
+@pytest.mark.parametrize("path", ["approve", "interim"])
+def test_b73_g1c_and_the_stamp_share_one_record_test(kit, monkeypatch, path):
+    """B73: the test is not restated on either path."""
+    kit.write("agy")
+    monkeypatch.setattr(osr, "record_approves", lambda rec, needed: False)
+    if path == "approve":
+        _refused(kit.submit(tier="MEDIUM"), "second_review_not_approved")
+        assert kit.posted == []
+    else:
+        _unavailable(kit, kit.submit(tier="MEDIUM", **_INTERIM), "not_approved")
+
+
+@pytest.mark.parametrize(
+    "vendorset,needed,over",
+    [
+        ("agy", "agy", {"status": "hold"}),
+        ("none", "none", {"status": "hold"}),
+        ("agy", "agy", {"verdict": "request_changes"}),
+        ("agy", "agy", {"unresolved_findings": 1}),
+        ("agy", "agy", {"binary_files": 1}),
+        ("agy", "agy+codex", {}),
+        ("agy+codex", "agy", {}),
+        ("none", "none", {"verdict": "approve"}),
+        ("agy", "agy", {"verdict": "not-required"}),
+    ],
+)
+def test_b73_record_approves_refuses(kit, vendorset, needed, over):
+    """B73 unit half."""
+    assert osr.record_approves(kit.record(vendorset, **over), needed) is False
+
+
+@pytest.mark.parametrize("vendorset", ["none", "agy", "agy+codex"])
+def test_b73_record_approves_accepts_a_good_record(kit, vendorset):
+    """B73 unit half."""
+    assert osr.record_approves(kit.record(vendorset), vendorset) is True
