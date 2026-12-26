@@ -133,12 +133,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      # A PR can force-add bytecode or a virtualenv, which Python and ensure_venv.sh
-      # would use instead of the source (#2734). The same step is in every job.
-      - name: Remove committed build products
+      # A PR can force-add compiled Python or a virtualenv. On a fresh checkout only
+      # tracked files can be there, and Python loads them in place of the .py file
+      # (#2734). The same step is in every job.
+      - name: Refuse committed build products
         run: |
-          rm -rf scripts/oversight/.venv
-          find . -name '*.pyc' -delete
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -187,10 +192,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Remove committed build products
+      - name: Refuse committed build products
         run: |
-          rm -rf scripts/oversight/.venv
-          find . -name '*.pyc' -delete
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -239,10 +248,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Remove committed build products
+      - name: Refuse committed build products
         run: |
-          rm -rf scripts/oversight/.venv
-          find . -name '*.pyc' -delete
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -291,10 +304,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Remove committed build products
+      - name: Refuse committed build products
         run: |
-          rm -rf scripts/oversight/.venv
-          find . -name '*.pyc' -delete
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -343,10 +360,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Remove committed build products
+      - name: Refuse committed build products
         run: |
-          rm -rf scripts/oversight/.venv
-          find . -name '*.pyc' -delete
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -395,10 +416,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Remove committed build products
+      - name: Refuse committed build products
         run: |
-          rm -rf scripts/oversight/.venv
-          find . -name '*.pyc' -delete
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -447,10 +472,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Remove committed build products
+      - name: Refuse committed build products
         run: |
-          rm -rf scripts/oversight/.venv
-          find . -name '*.pyc' -delete
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -517,10 +546,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Remove committed build products
+      - name: Refuse committed build products
         run: |
-          rm -rf scripts/oversight/.venv
-          find . -name '*.pyc' -delete
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -553,10 +586,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Remove committed build products
+      - name: Refuse committed build products
         run: |
-          rm -rf scripts/oversight/.venv
-          find . -name '*.pyc' -delete
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5

@@ -118,27 +118,58 @@ esac
 #      and prints every suppression it makes.
 PRE_STAMP_COUNT=${#FILES[@]}
 FILTERED_FILES=()
-# Directories (also a symlink to one, or a submodule) are left out: one makes
-# detect-secrets filter every argument against `git ls-files`, whose quoting
-# drops non-ASCII names, so their secrets pass (#2734).
+# A directory is replaced by the files in it: given a directory, detect-secrets
+# filters every argument against `git ls-files`, whose quoting drops non-ASCII
+# names, so their secrets pass (#2734). A link to a directory, and a directory
+# with no files (a submodule that is not checked out), are left out and counted.
 DIR_COUNT=0
+EXPANDED_FILES=()
 if [[ ${#FILES[@]} -gt 0 ]]; then
     for f in "${FILES[@]}"; do
-        if [[ "$f" == scripts/framework/validation-stamps/*.stamp ]]; then
+        # "link/" is not seen as a link by -L, so drop trailing slashes first.
+        d="$f"
+        while [[ "$d" == ?*/ ]]; do d="${d%/}"; done
+        if [[ ! -d "$d" ]]; then
+            EXPANDED_FILES+=("$f")
             continue
         fi
-        if [[ -d "$f" ]]; then
-            DIR_COUNT=$((DIR_COUNT + 1))
+        found=0
+        if [[ ! -L "$d" ]]; then
+            # find would read these names as part of its expression.
+            case "$d" in '!'|'(') d="./$d" ;; esac
+            DIR_LIST=$(mktemp "${TMPDIR:-/tmp}/secret_scan_dir_XXXXXX")
+            _TMP_CLEANUP+=("$DIR_LIST")
+            if ! find "$d" \( -name .git -o -name .venv \) -prune -o -type f -print0 > "$DIR_LIST"; then
+                echo "GATE FAIL: could not list the files in a supplied directory; nothing was scanned"
+                exit 1
+            fi
+            while IFS= read -r -d '' p; do
+                p="${p#./}"
+                case "$p" in -*) p="./$p" ;; esac
+                EXPANDED_FILES+=("$p")
+                found=1
+            done < "$DIR_LIST"
+        fi
+        if [[ $found -eq 0 ]]; then DIR_COUNT=$((DIR_COUNT + 1)); fi
+    done
+fi
+
+if [[ ${#EXPANDED_FILES[@]} -gt 0 ]]; then
+    for f in "${EXPANDED_FILES[@]}"; do
+        if [[ "$f" == scripts/framework/validation-stamps/*.stamp ]]; then
             continue
         fi
         FILTERED_FILES+=("$f")
     done
 fi
 FILES=("${FILTERED_FILES[@]+"${FILTERED_FILES[@]}"}")
-# An empty list would make detect-secrets scan the whole repo, and grep nothing.
-if [[ ${#FILES[@]} -eq 0 && $DIR_COUNT -gt 0 ]]; then
-    echo "secret_scan: NOT CHECKED — no scannable file(s): ${DIR_COUNT} supplied path(s) are directories; nothing was scanned"
-    exit 0
+if [[ $DIR_COUNT -gt 0 ]]; then
+    # An empty list would make detect-secrets scan the whole repo, and grep nothing.
+    if [[ ${#FILES[@]} -eq 0 ]]; then
+        echo "secret_scan: NOT CHECKED — no scannable file(s): ${DIR_COUNT} supplied path(s) are directories; nothing was scanned"
+        exit 0
+    fi
+    echo "secret_scan: left out ${DIR_COUNT} supplied path(s): directory links or directories with no files"
 fi
 
 ERRORS=0
