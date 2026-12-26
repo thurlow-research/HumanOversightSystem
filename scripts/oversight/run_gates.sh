@@ -129,7 +129,8 @@ _ts() {
 
 _is_suspended() {
     local gate="$1"
-    "$PYTHON" "$SUSPENSION_MANAGER" --is-suspended "$gate" &>/dev/null
+    # -I: a module planted beside the manager must not answer for it (#2734).
+    "$PYTHON" -I "$SUSPENSION_MANAGER" --is-suspended "$gate" &>/dev/null
     return $?
 }
 

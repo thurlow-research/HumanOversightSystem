@@ -74,7 +74,8 @@ name: Oversight gates
 #   portability, template-refs): take the PR's changed files as args, scoped to `git diff`
 #   against the base branch rather than --all — a whole-repo run surfaces
 #   pre-existing findings never enforced at that granularity, out of scope
-#   for the PR under review. Skipped entirely when the diff is empty.
+#   for the PR under review. Deleted files are not listed. Skipped when no
+#   changed file remains; the job fails if `git diff` itself fails.
 #
 # - Repo-scoped (django_check, astro_check, expensive_gates_stub, grouped
 #   into oversight-gate-repo-scoped): take no file args — each gate resolves
@@ -111,6 +112,16 @@ concurrency:
   group: oversight-gates-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  # sed script for a gate's output, which may hold a file name (#2734); the same
+  # text as QUOTE_STDERR in oversight-validators.yml. The runner trims leading
+  # spaces before it looks for "::", reads "##[" anywhere in a line, and also
+  # ends a line at a carriage return. sed -u keeps a cancelled job's last lines.
+  QUOTE_OUTPUT: |
+    s/##\[/# #[/g
+    s/\r/\n    | /g
+    s/^/    | /
+
 jobs:
   oversight-gate-secret-scan:
     name: oversight-gate-secret-scan
@@ -121,6 +132,18 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # A PR can force-add compiled Python or a virtualenv. On a fresh checkout only
+      # tracked files can be there, and Python loads them in place of the .py file
+      # (#2734). The same step is in every job.
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -137,13 +160,27 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/secret_scan.sh "${FILES[@]}"
+          bash scripts/oversight/gates/secret_scan.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-lint:
     name: oversight-gate-lint
@@ -154,6 +191,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -170,13 +216,27 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/lint_check.sh "${FILES[@]}"
+          bash scripts/oversight/gates/lint_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-type-check:
     name: oversight-gate-type-check
@@ -187,6 +247,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -203,13 +272,27 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/type_check.sh "${FILES[@]}"
+          bash scripts/oversight/gates/type_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-bash-check:
     name: oversight-gate-bash-check
@@ -220,6 +303,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -236,13 +328,27 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/bash_check.sh "${FILES[@]}"
+          bash scripts/oversight/gates/bash_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-portability:
     name: oversight-gate-portability
@@ -253,6 +359,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -269,13 +384,27 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/portability_check.sh "${FILES[@]}"
+          bash scripts/oversight/gates/portability_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-template-refs:
     name: oversight-gate-template-refs
@@ -286,6 +415,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -302,13 +440,27 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/template_refs_check.sh "${FILES[@]}"
+          bash scripts/oversight/gates/template_refs_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-security-scan:
     name: oversight-gate-security-scan
@@ -319,6 +471,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -341,15 +502,24 @@ jobs:
 
       # NUL-delimited listing (#1605, SEC-M2): under the default
       # core.quotepath=true git prints a non-ASCII name quoted, which the gate's
-      # `*.py` filter would silently skip as non-Python. The other file-scoped
-      # jobs still share that defect (#1812).
+      # `*.py` filter would silently skip as non-Python.
       - name: Run security_scan
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t -d '' FILES < <(git diff -z --name-only --diff-filter=d "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
@@ -364,7 +534,7 @@ jobs:
           # usage request and exits 0, so a PR adding a file so named would
           # turn this job green without scanning anything.
           FILES=("${FILES[@]/#/./}")
-          bash scripts/oversight/gates/security_scan.sh "${FILES[@]}"
+          bash scripts/oversight/gates/security_scan.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-repo-scoped:
     name: oversight-gate-repo-scoped
@@ -375,6 +545,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -406,6 +585,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5

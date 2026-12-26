@@ -118,8 +118,17 @@ esac
 #      and prints every suppression it makes.
 PRE_STAMP_COUNT=${#FILES[@]}
 FILTERED_FILES=()
+# A link to a directory, and an empty directory (a submodule that is not checked
+# out), are left out and counted: given either, detect-secrets can drop non-ASCII
+# names from the whole list (#2734). An ordinary directory still reaches it.
+DIR_COUNT=0
 if [[ ${#FILES[@]} -gt 0 ]]; then
     for f in "${FILES[@]}"; do
+        # A directory that cannot be read is not empty: ls fails on it.
+        if [[ -d "$f" ]] && { [[ -L "$f" ]] || { names=$(ls -qA -- "$f" 2>/dev/null) && [[ -z "$names" ]]; }; }; then
+            DIR_COUNT=$((DIR_COUNT + 1))
+            continue
+        fi
         if [[ "$f" == scripts/framework/validation-stamps/*.stamp ]]; then
             continue
         fi
@@ -127,6 +136,14 @@ if [[ ${#FILES[@]} -gt 0 ]]; then
     done
 fi
 FILES=("${FILTERED_FILES[@]+"${FILTERED_FILES[@]}"}")
+if [[ $DIR_COUNT -gt 0 ]]; then
+    # An empty list would make detect-secrets scan the whole repo, and grep nothing.
+    if [[ ${#FILES[@]} -eq 0 ]]; then
+        echo "secret_scan: NOT CHECKED — no scannable file(s): ${DIR_COUNT} supplied path(s) are directories; nothing was scanned"
+        exit 0
+    fi
+    echo "secret_scan: left out ${DIR_COUNT} supplied path(s): directory links or empty directories"
+fi
 
 ERRORS=0
 # Declared out here, not in the detect-secrets branch, so the summary below can

@@ -765,7 +765,7 @@ def test_security_scan_ci_job_is_wired_with_the_security_amendments():
     assert "test -x scripts/oversight/.venv/bin/bandit" in steps[assert_present]["run"]
     run = steps[run_gate]["run"]
     assert "git diff -z --name-only" in run
-    assert "mapfile -t -d ''" in run
+    assert "mapfile -d '' -t FILES <\"$list\"" in run
     assert 'security_scan.sh "${FILES[@]}"' in run
     assert "--all" not in run
 
@@ -783,7 +783,10 @@ def _workflow_prefix_line() -> str:
     lines = [ln.strip() for ln in job.splitlines() if ln.strip().startswith("FILES=(")]
     assert lines == ['FILES=("${FILES[@]/#/./}")'], lines
     # The harness below mirrors this listing; deletions must stay excluded.
-    assert 'git diff -z --name-only --diff-filter=d "origin/$GITHUB_BASE_REF...HEAD"' in job
+    listing = (
+        'git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" --'
+    )
+    assert listing in job
     return lines[0]
 
 
@@ -1016,3 +1019,99 @@ def test_secret_scan_still_flags_real_secret_alongside_stamp(tmp_path):
     assert res.returncode == 1
     assert "potential secret" in res.stdout.lower()
     assert "creds.py" in res.stdout
+
+
+_LEFT_OUT = "left out {} supplied path(s): directory links or empty directories"
+
+
+def _tree_with(root: Path, *secret_files: str) -> None:
+    """A git repo with a clean ok.py and a secret in each of `secret_files`."""
+    # Built at run time so that our own scan does not flag this file.
+    fake = "AKIA" + "IOSFODNN7EXAMPLE" + "KEY1234567890abcd"
+    (root / "ok.py").write_text("x = 1\n")
+    for name in secret_files:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(f'API_TOKEN = "{fake}"\n')
+    for args in (["init", "-q"], ["add", "-A"]):
+        subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True)
+
+
+def _link_and_empty(root: Path) -> None:
+    (root / "sub").mkdir(exist_ok=True)
+    (root / "sub" / "mod.py").write_text("x = 1\n")
+    (root / "link").symlink_to("sub")
+    (root / "empty").mkdir()
+
+
+@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
+@pytest.mark.parametrize("directory", ["link", "empty"])
+def test_a_left_out_directory_does_not_hide_a_secret_in_a_non_ascii_name(tmp_path, directory):
+    _tree_with(tmp_path, "\u00e9.py")
+    _link_and_empty(tmp_path)
+
+    res = _run(_SECRET, tmp_path, "\u00e9.py", directory)
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "GATE FAIL: potential secrets detected" in res.stdout
+    assert _LEFT_OUT.format(1) in res.stdout
+
+
+def test_only_a_directory_link_and_an_empty_directory_is_not_checked(tmp_path):
+    _tree_with(tmp_path)
+    _link_and_empty(tmp_path)
+
+    res = _run(_SECRET, tmp_path, "link", "empty")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "NOT CHECKED" in res.stdout
+    assert "2 supplied path(s) are directories; nothing was scanned" in res.stdout
+    assert "GATE PASS" not in res.stdout
+
+
+@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
+def test_a_mixed_list_scans_the_rest_and_counts_what_was_left_out(tmp_path):
+    _tree_with(tmp_path)
+    _link_and_empty(tmp_path)
+
+    res = _run(_SECRET, tmp_path, "ok.py", "link", "empty")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "GATE PASS" in res.stdout
+    assert _LEFT_OUT.format(2) in res.stdout
+
+
+@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
+@pytest.mark.parametrize("name", ["c.py", ".hidden.py", "deep/c.py", ".venv/lib.py"])
+@pytest.mark.parametrize("args", [("pkg",), ("ok.py", "pkg")])
+def test_a_secret_under_an_ordinary_directory_argument_fails(tmp_path, args, name):
+    _tree_with(tmp_path, f"pkg/{name}")
+
+    res = _run(_SECRET, tmp_path, *args)
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "GATE FAIL: potential secrets detected" in res.stdout
+    assert "left out" not in res.stdout
+
+
+def test_a_directory_holding_only_a_newline_name_is_not_empty(tmp_path):
+    _tree_with(tmp_path)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "\n").write_text("x\n")
+
+    res = _run(_SECRET, tmp_path, "ok.py", "pkg")
+
+    assert "left out" not in res.stdout, res.stdout + res.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read every directory")
+def test_a_directory_that_cannot_be_read_is_not_counted_as_empty(tmp_path):
+    _tree_with(tmp_path)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        res = _run(_SECRET, tmp_path, "ok.py", "locked")
+    finally:
+        locked.chmod(0o755)
+
+    assert "left out" not in res.stdout, res.stdout + res.stderr

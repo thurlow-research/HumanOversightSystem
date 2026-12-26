@@ -135,7 +135,7 @@ env:
   # The two values this prints (which may hold a file name) are JSON-escaped,
   # so each stays on one line after our own text and cannot begin a "::"
   # command; "##[", which the runner reads anywhere in a line, is broken up.
-  # Nothing else the jobs print is covered by this.
+  # Validators' stderr is quoted separately, by QUOTE_STDERR below.
   RESULT_CHECK: |
     import json, math, sys
     try:
@@ -158,6 +158,17 @@ env:
     raw = d.get("raw_value")
     if isinstance(raw, dict) and raw.get("semgrep_error"):
         print("  WARNING semgrep_error (scan did not complete): " + json.dumps(raw["semgrep_error"]).replace("##[", "#\\u0023["))
+    count = raw.get("unresolved_dependency_count") if isinstance(raw, dict) else None
+    if type(count) is int and count > 0:
+        print(f"  WARNING {count} dependency(ies) could not be checked against the registry")
+  # sed script for a validator's stderr, which may hold a file name (#2734). The
+  # runner trims leading spaces before it looks for "::", reads "##[" anywhere
+  # in a line, and also ends a line at a carriage return. So: break up "##[",
+  # quote what follows a CR as a new line, and start every line with visible text.
+  QUOTE_STDERR: |
+    s/##\[/# #[/g
+    s/\r/\n    | /g
+    s/^/    | /
 
 jobs:
   oversight-validator-python:
@@ -169,6 +180,18 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # A PR can force-add compiled Python or a virtualenv. On a fresh checkout only
+      # tracked files can be there, and Python loads them in place of the .py file
+      # (#2734). The same step is in every job.
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -262,7 +285,7 @@ jobs:
             else
               echo "  FAILED  $name (exit=$rc, timeout=${timeout_s}s)"
               echo "  ---- stderr ----"
-              sed 's/^/    /' "$err" || true
+              sed "$QUOTE_STDERR" "$err" || true
               echo "  -----------------"
               RC=1
             fi
@@ -296,6 +319,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -389,7 +421,7 @@ jobs:
             else
               echo "  FAILED  $name (exit=$rc, timeout=${timeout_s}s)"
               echo "  ---- stderr ----"
-              sed 's/^/    /' "$err" || true
+              sed "$QUOTE_STDERR" "$err" || true
               echo "  -----------------"
               RC=1
             fi
@@ -428,6 +460,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -497,7 +538,7 @@ jobs:
             rc=$?
             echo "  FAILED  migration_risk (exit=$rc, timeout=60s)"
             echo "  ---- stderr ----"
-            sed 's/^/    /' "$err" || true
+            sed "$QUOTE_STDERR" "$err" || true
             rm -f "$out" "$err"
             exit 1
           fi
@@ -511,6 +552,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -577,7 +627,7 @@ jobs:
             rc=$?
             echo "  FAILED  shell_logic (exit=$rc, timeout=60s)"
             echo "  ---- stderr ----"
-            sed 's/^/    /' "$err" || true
+            sed "$QUOTE_STDERR" "$err" || true
             rm -f "$out" "$err"
             exit 1
           fi
@@ -591,6 +641,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Refuse committed build products
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
+            echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -662,14 +721,14 @@ jobs:
             fi
             score=$("$PYTHON" -I -c "import json,sys; d=json.load(sys.stdin); print(f\"{d.get('score',0):.2f}\")" <"$out" 2>/dev/null || echo "?")
             echo "  diff_size                score=$score"
-            cat "$err"
+            sed "$QUOTE_STDERR" "$err"
             if [[ -n "$note" ]]; then echo "$note"; fi
             rm -f "$out" "$err"
           else
             rc=$?
             echo "  FAILED  diff_size (exit=$rc, timeout=30s)"
             echo "  ---- stderr ----"
-            sed 's/^/    /' "$err" || true
+            sed "$QUOTE_STDERR" "$err" || true
             rm -f "$out" "$err"
             exit 1
           fi
