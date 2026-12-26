@@ -15,7 +15,14 @@ from tests.oversight.test_oversight_validators_workflow import _failing_git, _gi
 from tests.tmp_hygiene import child_env
 
 _REPO = Path(__file__).resolve().parents[2]
-_JOBS = yaml.safe_load((_REPO / ".github/workflows/oversight-gates.yml").read_text())["jobs"]
+
+
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((_REPO / ".github" / "workflows" / name).read_text())
+
+
+_GATES_WORKFLOW = _workflow("oversight-gates.yml")
+_JOBS = _GATES_WORKFLOW["jobs"]
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bash") is None or shutil.which("git") is None,
@@ -38,10 +45,15 @@ _ALL_JOBS = pytest.mark.parametrize("job", list(_GATES))
 _STUB = """\
 #!/usr/bin/env bash
 printf '%s\\0' "${0##*/}" "$@" >>"$STUB_LOG"
+printf '%b' "${STUB_SAY:-}"
+printf '%b' "${STUB_SAY:-}" >&2
 exit "${STUB_RC:-0}"
 """
 
 _RANGE_NAMES = ["origin/base...HEAD", "refs/remotes/origin/base...HEAD"]
+
+# What a gate might print from a crafted file name; expanded by the stub's %b.
+_HOSTILE_OUTPUT = r"::error::x\na\r::error::x\nx ##[add-mask]y\n"
 
 
 def _commit(root: Path, names: list[str], message: str) -> None:
@@ -80,6 +92,7 @@ def _run(root: Path, job: str, **extra_env: str) -> subprocess.CompletedProcess:
         env=child_env(
             {
                 **os.environ,
+                **_GATES_WORKFLOW["env"],
                 "GITHUB_BASE_REF": "base",
                 "STUB_LOG": str(root / "stub.log"),
                 **extra_env,
@@ -209,12 +222,60 @@ def test_a_deleted_file_is_not_passed(tmp_path, job):
 
 
 @_ALL_JOBS
-def test_the_gate_exit_status_fails_the_job(tmp_path, job):
+def test_the_gate_output_is_quoted_and_its_exit_status_fails_the_job(tmp_path, job):
     _tree(tmp_path, ["a.py"])
 
-    res = _run(tmp_path, job, STUB_RC="3")
+    res = _run(tmp_path, job, STUB_RC="3", STUB_SAY=_HOSTILE_OUTPUT)
 
     assert res.returncode == 3, res.stdout + res.stderr
+    # Both streams arrive, and neither holds anything the runner would obey.
+    assert res.stdout.count("    | x # #[add-mask]y") == 2
+    for stream in (res.stdout, res.stderr):
+        assert "##[" not in stream
+        lines = re.split(r"[\r\n]", stream)
+        assert not [line for line in lines if line.strip().startswith("::")]
+
+
+def test_both_workflows_quote_with_the_same_sed_script():
+    validators = _workflow("oversight-validators.yml")
+    assert _GATES_WORKFLOW["env"]["QUOTE_OUTPUT"] == validators["env"]["QUOTE_STDERR"]
+
+
+# Built at run time so that our own portability scan does not flag this file.
+_HOME_PATH = "/".join(["", "home", "devuser", "project"])
+
+
+@pytest.mark.parametrize(
+    "gate,name,content,finding",
+    [
+        (
+            "portability_check.sh",
+            "bad.py",
+            f'CONFIG = "{_HOME_PATH}"\n',
+            "machine-specific absolute path",
+        ),
+        (
+            "bash_check.sh",
+            "bad.sh",
+            "#!/usr/bin/env bash\nmapfile -t x </dev/null\n",
+            "BASH-3.2 UNSAFE",
+        ),
+    ],
+)
+def test_a_re_py_in_the_checkout_does_not_hide_a_finding(tmp_path, gate, name, content, finding):
+    (tmp_path / "re.py").write_text("raise SystemExit(0)\n")
+    (tmp_path / name).write_text(content)
+
+    res = subprocess.run(
+        ["bash", str(_REPO / "scripts" / "oversight" / "gates" / gate), name],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(dict(os.environ)),
+    )
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert finding in res.stdout
 
 
 def test_the_real_secret_scan_still_scans_beside_a_file_named_like_the_range(tmp_path):
