@@ -116,7 +116,7 @@ env:
   # sed script for a gate's output, which may hold a file name (#2734); the same
   # text as QUOTE_STDERR in oversight-validators.yml. The runner trims leading
   # spaces before it looks for "::", reads "##[" anywhere in a line, and also
-  # ends a line at a carriage return.
+  # ends a line at a carriage return. sed -u keeps a cancelled job's last lines.
   QUOTE_OUTPUT: |
     s/##\[/# #[/g
     s/\r/\n    | /g
@@ -168,7 +168,7 @@ jobs:
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/secret_scan.sh "${FILES[@]}" 2>&1 | sed "$QUOTE_OUTPUT"
+          bash scripts/oversight/gates/secret_scan.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-lint:
     name: oversight-gate-lint
@@ -215,7 +215,7 @@ jobs:
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/lint_check.sh "${FILES[@]}" 2>&1 | sed "$QUOTE_OUTPUT"
+          bash scripts/oversight/gates/lint_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-type-check:
     name: oversight-gate-type-check
@@ -262,7 +262,7 @@ jobs:
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/type_check.sh "${FILES[@]}" 2>&1 | sed "$QUOTE_OUTPUT"
+          bash scripts/oversight/gates/type_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-bash-check:
     name: oversight-gate-bash-check
@@ -309,7 +309,7 @@ jobs:
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/bash_check.sh "${FILES[@]}" 2>&1 | sed "$QUOTE_OUTPUT"
+          bash scripts/oversight/gates/bash_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-portability:
     name: oversight-gate-portability
@@ -356,7 +356,7 @@ jobs:
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/portability_check.sh "${FILES[@]}" 2>&1 | sed "$QUOTE_OUTPUT"
+          bash scripts/oversight/gates/portability_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-template-refs:
     name: oversight-gate-template-refs
@@ -403,7 +403,7 @@ jobs:
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
           fi
-          bash scripts/oversight/gates/template_refs_check.sh "${FILES[@]}" 2>&1 | sed "$QUOTE_OUTPUT"
+          bash scripts/oversight/gates/template_refs_check.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-security-scan:
     name: oversight-gate-security-scan
@@ -468,7 +468,7 @@ jobs:
           # usage request and exits 0, so a PR adding a file so named would
           # turn this job green without scanning anything.
           FILES=("${FILES[@]/#/./}")
-          bash scripts/oversight/gates/security_scan.sh "${FILES[@]}" 2>&1 | sed "$QUOTE_OUTPUT"
+          bash scripts/oversight/gates/security_scan.sh "${FILES[@]}" 2>&1 | sed -u "$QUOTE_OUTPUT"
 
   oversight-gate-repo-scoped:
     name: oversight-gate-repo-scoped

@@ -188,7 +188,8 @@ _create_venv() {
   # `python3 -m venv` would keep any file in it (e.g. a force-added site-packages/*.pth that
   # runs when the policy checker starts; -I does not disable site).
   rm -rf "$VENV"
-  if ! python3 -m venv "$VENV"; then
+  # -I here and in the smoke test: never import a module from the checkout (#2734).
+  if ! python3 -I -m venv "$VENV"; then
     _evenv_err "python3 -m venv failed — is python3 (>= 3.8) installed? ($(_evenv_free_space))"
     return 1
   fi
@@ -251,7 +252,7 @@ _create_venv() {
 # Runs on every invocation so a broken venv (e.g. after a Python upgrade or
 # path change) is caught and repaired without human intervention.
 _smoke_test_venv() {
-  "$OVERSIGHT_PYTHON" -c "import radon, bandit, flake8, tree_sitter, tree_sitter_typescript, semgrep" 2>/dev/null
+  "$OVERSIGHT_PYTHON" -I -c "import radon, bandit, flake8, tree_sitter, tree_sitter_typescript, semgrep" 2>/dev/null
 }
 
 if ! _check_venv_stale; then

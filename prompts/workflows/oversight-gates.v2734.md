@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `.github/workflows/oversight-gates.yml`, `.github/workflows/oversight-validators.yml`, `scripts/oversight/gates/portability_check.sh`, `scripts/oversight/gates/bash_check.sh`, and their tests |
+| **Generated file** | `.github/workflows/oversight-gates.yml`, `.github/workflows/oversight-validators.yml`, `scripts/oversight/gates/portability_check.sh`, `scripts/oversight/gates/bash_check.sh`, `scripts/oversight/gates/check_suspension.sh`, `scripts/oversight/run_gates.sh`, `scripts/oversight/ensure_venv.sh`, and their tests |
 | **Description** | List a PR's changed files so that a crafted file name, a tag, a planted module or a failed `git diff` cannot leave a gate job green with nothing scanned |
 | **Date** | 2026-12-26 |
 | **Model** | claude-opus-5-6 |
@@ -117,5 +117,40 @@ RUN: the four test files from round 1 plus every tests/ file that names portabil
 bash_check.sh, in parallel (at most 4 processes, own TMPDIR and HOS_TMP_DIR each); black, isort, flake8
 and mypy on changed Python files; bash_check.sh and shellcheck (if installed) on the two gate scripts.
 REPORT: append a "Round 2" section to .claudetmp/2734/coder-report.md, and reply with a short summary
+including the AGENTS.md self-flag.
+```
+
+### Round 3
+
+```
+Issue #2734, round 3, on top of commit 39efe4c7f. Same rules as before (commit nothing; no stash or
+checkout; reversion checks only in a mktemp -d copy). Code review found more planted-module paths of the
+same class. Reproduced: a PR that adds scripts/oversight/argparse.py containing `raise SystemExit(0)`
+makes every gate print GATE SUSPENDED and exit 0.
+
+CODE
+1. scripts/oversight/gates/check_suspension.sh, both "$_SUSP_PY" "$_SUSP_MGR" calls, and the same call in
+   scripts/oversight/run_gates.sh:132: add -I. suspension_manager.py loads its siblings through importlib
+   and may put the repo root on sys.path; check that --is-suspended and --emit-audit give the same
+   results with -I, including for a gate that really is suspended.
+2. scripts/oversight/ensure_venv.sh: add -I to `python3 -m venv` (line 191) and to the
+   "$OVERSIGHT_PYTHON" -c "import radon, ..." check (line 254).
+3. .github/workflows/oversight-gates.yml: `sed -u` in the seven gate calls, so a job that is cancelled or
+   times out still shows the gate's last lines.
+One short comment per file at most. If -I breaks a call, stop and report instead of working around it.
+
+TESTS (each must fail when its line is reverted)
+- A planted scripts/oversight/argparse.py that exits 0 does not suspend a gate, through is_suspended and
+  through run_gates.sh; the same tree with a real suspension still suspends, and still writes the audit
+  event. Copy the files the scripts need into a temp repo; never write into the working tree.
+- A planted venv.py and a planted radon.py in the current directory are not imported by ensure_venv.sh.
+  Use the stubs in tests/automation/test_ensure_venv.py; build no real venv and use no network.
+- sed -u: extend an existing assertion; do not add a timing test.
+
+RUN: every tests/ file that names check_suspension, ensure_venv, suspension_manager, run_gates.sh or
+oversight-gates.yml, in parallel (at most 6 processes, own TMPDIR and HOS_TMP_DIR each; split
+test_hos_cron.py by class if it is in the list); black, isort, flake8 and mypy on changed Python files;
+bash_check.sh on the changed shell scripts.
+REPORT: append a "Round 3" section to .claudetmp/2734/coder-report.md, and reply with a short summary
 including the AGENTS.md self-flag.
 ```
