@@ -228,6 +228,8 @@ def test_the_gate_output_is_quoted_and_its_exit_status_fails_the_job(tmp_path, j
     res = _run(tmp_path, job, STUB_RC="3", STUB_SAY=_HOSTILE_OUTPUT)
 
     assert res.returncode == 3, res.stdout + res.stderr
+    # Unbuffered, so a cancelled job still shows the last lines.
+    assert '2>&1 | sed -u "$QUOTE_OUTPUT"' in _JOBS[job]["steps"][-1]["run"]
     # Both streams arrive, and neither holds anything the runner would obey.
     assert res.stdout.count("    | x # #[add-mask]y") == 2
     for stream in (res.stdout, res.stderr):

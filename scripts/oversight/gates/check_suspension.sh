@@ -50,7 +50,8 @@ is_suspended() {
         echo "check_suspension: $_SUSP_PY not found — running gate (fail-closed)" >&2
         return 1
     fi
-    "$_SUSP_PY" "$_SUSP_MGR" --is-suspended "$gate"
+    # -I: a module planted beside the manager must not answer for it (#2734).
+    "$_SUSP_PY" -I "$_SUSP_MGR" --is-suspended "$gate"
     local rc=$?
     case "$rc" in
         0) return 0 ;;   # suspended
@@ -73,7 +74,7 @@ _emit_suspension_audit() {
     # block a suspended gate, but when audit/ exists and python is available the
     # event IS written (the audit-trail requirement of HOS#106 is preserved).
     command -v "$_SUSP_PY" &>/dev/null || return 0
-    "$_SUSP_PY" "$_SUSP_MGR" --emit-audit --gate "$gate" \
+    "$_SUSP_PY" -I "$_SUSP_MGR" --emit-audit --gate "$gate" \
         --authorized-by "$authorized_by" 2>/dev/null || true
 }
 

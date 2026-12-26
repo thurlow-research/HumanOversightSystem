@@ -24,6 +24,7 @@ We test these behaviors by:
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,21 @@ class EnsureVenvEnv:
             "#!/usr/bin/env bash\n"
             # Use realpath so copies inherit the same path resolution
             'SELF="$(realpath "$0" 2>/dev/null || readlink -f "$0" 2>/dev/null || echo "$0")"\n'
+            # Drop a leading -I from the -m/-c forms; the policy check keeps its argv.
+            "FLAGS=()\n"
+            'if [[ "${1:-}" == "-I" && ( "${2:-}" == "-m" || "${2:-}" == "-c" ) ]]; then\n'
+            "  FLAGS=(-I); shift\n"
+            "fi\n"
+            # HOS_TEST_REAL_PY: also run a real import with the same flags from the same
+            # directory, so a module planted there is imported exactly when it would be.
+            'if [[ -n "${HOS_TEST_REAL_PY:-}" && "${1:-}" == "-m" ]]; then\n'
+            '  "$HOS_TEST_REAL_PY" "${FLAGS[@]}" -m venv --help >/dev/null\n'
+            '  echo venv >> "$HOS_TEST_PROBE_LOG"\n'
+            "fi\n"
+            'if [[ -n "${HOS_TEST_REAL_PY:-}" && "${1:-}" == "-c" ]]; then\n'
+            '  "$HOS_TEST_REAL_PY" "${FLAGS[@]}" -c $\'try:\\n import radon\\nexcept ImportError:\\n pass\'\n'
+            '  echo radon >> "$HOS_TEST_PROBE_LOG"\n'
+            "fi\n"
             # python3 -m venv <path>: create minimal fake venv
             'if [[ "${1:-}" == "-m" && "${2:-}" == "venv" ]]; then\n'
             '  P="${3}"\n'
@@ -188,7 +204,7 @@ class EnsureVenvEnv:
             return []
         return self.policy_call_log.read_text().splitlines()
 
-    def run(self, env_overrides=None, quiet=True) -> subprocess.CompletedProcess:
+    def run(self, env_overrides=None, quiet=True, cwd=None) -> subprocess.CompletedProcess:
         env = {
             "HOME": str(self.home),
             # Stub python3 precedes system bins so venv creation uses our stub
@@ -210,6 +226,7 @@ class EnsureVenvEnv:
             text=True,
             timeout=30,
             check=False,
+            cwd=cwd,
             env=child_env(env),
         )
 
@@ -292,6 +309,27 @@ class TestRebuildFails:
         assert (
             not venv_env.marker_exists()
         ), "marker must not be written when venv cannot be repaired"
+
+
+# ─────────── Modules planted in the current directory (#2734) ───────────
+class TestPlantedModules:
+    def test_venv_and_radon_in_the_current_directory_are_not_imported(self, venv_env):
+        checkout = venv_env.repo_root
+        for name in ("venv", "radon"):
+            (checkout / f"{name}.py").write_text(f"open('imported-{name}', 'w').close()\n")
+        probe_log = venv_env.tmp / "probes.log"
+
+        r = venv_env.run(
+            env_overrides={
+                "HOS_TEST_REAL_PY": sys.executable,
+                "HOS_TEST_PROBE_LOG": str(probe_log),
+            },
+            cwd=checkout,
+        )
+
+        assert r.returncode == 0, r.stderr
+        assert probe_log.read_text().split() == ["venv", "radon"]
+        assert sorted(p.name for p in checkout.glob("imported-*")) == []
 
 
 # ─────────── Consumer-project requirements installed on venv build (#956) ───────────
