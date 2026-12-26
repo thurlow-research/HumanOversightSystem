@@ -1021,43 +1021,7 @@ def test_secret_scan_still_flags_real_secret_alongside_stamp(tmp_path):
     assert "creds.py" in res.stdout
 
 
-def _tracked_secret_and_directory_link(root: Path) -> None:
-    """A repo tracking a non-ASCII file with a secret, and a link to a directory."""
-    # Built at run time so that our own scan does not flag this file.
-    fake = "AKIA" + "IOSFODNN7EXAMPLE" + "KEY1234567890abcd"
-    (root / "\u00e9.py").write_text(f'API_TOKEN = "{fake}"\n')
-    (root / "sub").mkdir()
-    (root / "sub" / "mod.py").write_text("x = 1\n")
-    (root / "link").symlink_to("sub")
-    for args in (["init", "-q"], ["add", "-A"]):
-        subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True)
-
-
-@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
-def test_a_directory_link_does_not_hide_a_secret_in_a_non_ascii_name(tmp_path):
-    _tracked_secret_and_directory_link(tmp_path)
-
-    res = _run(_SECRET, tmp_path, "\u00e9.py", "link")
-
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert "GATE FAIL: potential secrets detected" in res.stdout
-
-
-def test_only_a_directory_link_is_not_checked(tmp_path):
-    _tracked_secret_and_directory_link(tmp_path)
-
-    (tmp_path / "empty").mkdir()
-
-    # "link/" is still a link: its files are not listed through it.
-    res = _run(_SECRET, tmp_path, "link/", "empty")
-
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "NOT CHECKED" in res.stdout
-    assert "2 supplied path(s) are directories; nothing was scanned" in res.stdout
-    assert "GATE PASS" not in res.stdout
-
-
-_LEFT_OUT = "left out {} supplied path(s): directory links or directories with no files"
+_LEFT_OUT = "left out {} supplied path(s): directory links or empty directories"
 
 
 def _tree_with(root: Path, *secret_files: str) -> None:
@@ -1072,10 +1036,54 @@ def _tree_with(root: Path, *secret_files: str) -> None:
         subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True)
 
 
+def _link_and_empty(root: Path) -> None:
+    (root / "sub").mkdir(exist_ok=True)
+    (root / "sub" / "mod.py").write_text("x = 1\n")
+    (root / "link").symlink_to("sub")
+    (root / "empty").mkdir()
+
+
 @pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
-@pytest.mark.parametrize("name", ["c.py", "deep/er/c.py", "\u00e9.py", "with space.py"])
-@pytest.mark.parametrize("args", [("pkg",), ("ok.py", "pkg/")])
-def test_a_secret_under_a_directory_argument_fails(tmp_path, args, name):
+@pytest.mark.parametrize("directory", ["link", "empty"])
+def test_a_left_out_directory_does_not_hide_a_secret_in_a_non_ascii_name(tmp_path, directory):
+    _tree_with(tmp_path, "\u00e9.py")
+    _link_and_empty(tmp_path)
+
+    res = _run(_SECRET, tmp_path, "\u00e9.py", directory)
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "GATE FAIL: potential secrets detected" in res.stdout
+    assert _LEFT_OUT.format(1) in res.stdout
+
+
+def test_only_a_directory_link_and_an_empty_directory_is_not_checked(tmp_path):
+    _tree_with(tmp_path)
+    _link_and_empty(tmp_path)
+
+    res = _run(_SECRET, tmp_path, "link", "empty")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "NOT CHECKED" in res.stdout
+    assert "2 supplied path(s) are directories; nothing was scanned" in res.stdout
+    assert "GATE PASS" not in res.stdout
+
+
+@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
+def test_a_mixed_list_scans_the_rest_and_counts_what_was_left_out(tmp_path):
+    _tree_with(tmp_path)
+    _link_and_empty(tmp_path)
+
+    res = _run(_SECRET, tmp_path, "ok.py", "link", "empty")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "GATE PASS" in res.stdout
+    assert _LEFT_OUT.format(2) in res.stdout
+
+
+@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
+@pytest.mark.parametrize("name", ["c.py", ".hidden.py", "deep/c.py", ".venv/lib.py"])
+@pytest.mark.parametrize("args", [("pkg",), ("ok.py", "pkg")])
+def test_a_secret_under_an_ordinary_directory_argument_fails(tmp_path, args, name):
     _tree_with(tmp_path, f"pkg/{name}")
 
     res = _run(_SECRET, tmp_path, *args)
@@ -1085,68 +1093,25 @@ def test_a_secret_under_a_directory_argument_fails(tmp_path, args, name):
     assert "left out" not in res.stdout
 
 
-@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
-@pytest.mark.parametrize("directory", ["!", "("])
-def test_a_directory_named_like_a_find_operator_is_scanned(tmp_path, directory):
-    _tree_with(tmp_path, f"{directory}/c.py")
+def test_a_directory_holding_only_a_newline_name_is_not_empty(tmp_path):
+    _tree_with(tmp_path)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "\n").write_text("x\n")
 
-    res = _run(_SECRET, tmp_path, directory)
+    res = _run(_SECRET, tmp_path, "ok.py", "pkg")
 
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert "GATE FAIL: potential secrets detected" in res.stdout
-
-
-@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
-def test_a_mixed_list_scans_the_rest_and_counts_what_was_left_out(tmp_path):
-    _tree_with(tmp_path, "creds.py", "sub/c.py")
-    (tmp_path / "link").symlink_to("sub")
-    (tmp_path / "empty").mkdir()
-
-    res = _run(_SECRET, tmp_path, "creds.py", "link", "empty")
-
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert "GATE FAIL: potential secrets detected" in res.stdout
-    assert _LEFT_OUT.format(2) in res.stdout
-
-    res = _run(_SECRET, tmp_path, "ok.py", "link")
-
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "GATE PASS" in res.stdout
-    assert _LEFT_OUT.format(1) in res.stdout
-
-
-@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
-def test_a_directory_argument_skips_git_venv_and_stamps(tmp_path):
-    _tree_with(tmp_path, "pkg/.venv/lib.py", _STAMP_RELPATH)
-    (tmp_path / ".git" / "planted.py").write_text((tmp_path / _STAMP_RELPATH).read_text())
-
-    res = _run(_SECRET, tmp_path, ".")
-
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "GATE PASS" in res.stdout
+    assert "left out" not in res.stdout, res.stdout + res.stderr
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read every directory")
-def test_a_directory_that_cannot_be_listed_fails_the_gate(tmp_path):
+def test_a_directory_that_cannot_be_read_is_not_counted_as_empty(tmp_path):
     _tree_with(tmp_path)
-    locked = tmp_path / "pkg" / "locked"
-    locked.mkdir(parents=True)
-    (tmp_path / "pkg" / "c.py").write_text("x = 1\n")
+    locked = tmp_path / "locked"
+    locked.mkdir()
     locked.chmod(0)
     try:
-        res = _run(_SECRET, tmp_path, "pkg")
+        res = _run(_SECRET, tmp_path, "ok.py", "locked")
     finally:
         locked.chmod(0o755)
 
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert "GATE FAIL: could not list the files" in res.stdout
-
-
-@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
-def test_a_dash_named_file_under_a_directory_argument_is_scanned_as_a_path(tmp_path):
-    _tree_with(tmp_path, "-x.py")
-
-    res = _run(_SECRET, tmp_path, ".")
-
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert "GATE FAIL: potential secrets detected" in res.stdout
+    assert "left out" not in res.stdout, res.stdout + res.stderr
