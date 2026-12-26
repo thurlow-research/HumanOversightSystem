@@ -508,7 +508,7 @@ def test_non_object_raw_value_does_not_fail_the_job(tmp_path):
 
 
 # A file name in a validator's stderr must not reach the runner as a command.
-_HOSTILE_STDERR = "::error::x\na\r::error::x\nx ##[add-mask]y\n"
+_HOSTILE_STDERR = "::error::x\na\r::error::x\r::error::x\nx ##[add-mask]y ##[add-mask]z\n"
 
 
 @pytest.mark.parametrize(
@@ -525,7 +525,7 @@ def test_validator_stderr_cannot_issue_a_runner_command(tmp_path, job, validator
     res = _run(tmp_path, job)
 
     assert res.returncode == rc, res.stdout + res.stderr
-    assert "    | x # #[add-mask]y" in res.stdout
+    assert "    | x # #[add-mask]y # #[add-mask]z" in res.stdout
     assert "##[" not in res.stdout
     lines = re.split(r"[\r\n]", res.stdout)
     assert not [line for line in lines if line.strip().startswith("::")]
@@ -544,3 +544,20 @@ def test_unresolved_dependencies_are_a_warning(tmp_path, count, warned):
     assert (warning in res.stdout) is warned
     assert ("could not be checked" in res.stdout) is warned
     assert "some-package" not in res.stdout
+
+
+def test_diff_size_fails_when_its_stderr_cannot_be_printed(tmp_path):
+    _tree(tmp_path, _SCANNED)
+    sed = tmp_path / "stub-sed" / "sed"
+    sed.parent.mkdir()
+    sed.write_text("#!/usr/bin/env bash\nexit 4\n")
+    sed.chmod(0o755)
+
+    res = _run(
+        tmp_path,
+        "diff-size",
+        PATH=f"{sed.parent}{os.pathsep}{os.environ['PATH']}",
+        TMPDIR=str(sed.parent),  # the job stops before it removes its temp files
+    )
+
+    assert res.returncode == 4, res.stdout + res.stderr

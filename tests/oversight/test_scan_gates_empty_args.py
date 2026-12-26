@@ -1019,3 +1019,36 @@ def test_secret_scan_still_flags_real_secret_alongside_stamp(tmp_path):
     assert res.returncode == 1
     assert "potential secret" in res.stdout.lower()
     assert "creds.py" in res.stdout
+
+
+def _tracked_secret_and_directory_link(root: Path) -> None:
+    """A repo tracking a non-ASCII file with a secret, and a link to a directory."""
+    # Built at run time so that our own scan does not flag this file.
+    fake = "AKIA" + "IOSFODNN7EXAMPLE" + "KEY1234567890abcd"
+    (root / "\u00e9.py").write_text(f'API_TOKEN = "{fake}"\n')
+    (root / "sub").mkdir()
+    (root / "sub" / "mod.py").write_text("x = 1\n")
+    (root / "link").symlink_to("sub")
+    for args in (["init", "-q"], ["add", "-A"]):
+        subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True)
+
+
+@pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
+def test_a_directory_link_does_not_hide_a_secret_in_a_non_ascii_name(tmp_path):
+    _tracked_secret_and_directory_link(tmp_path)
+
+    res = _run(_SECRET, tmp_path, "\u00e9.py", "link")
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "GATE FAIL: potential secrets detected" in res.stdout
+
+
+def test_only_a_directory_link_is_not_checked(tmp_path):
+    _tracked_secret_and_directory_link(tmp_path)
+
+    res = _run(_SECRET, tmp_path, "link")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "NOT CHECKED" in res.stdout
+    assert "1 supplied path(s) are directories; nothing was scanned" in res.stdout
+    assert "GATE PASS" not in res.stdout

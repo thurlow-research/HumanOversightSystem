@@ -133,6 +133,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      # A PR can force-add bytecode or a virtualenv, which Python and ensure_venv.sh
+      # would use instead of the source (#2734). The same step is in every job.
+      - name: Remove committed build products
+        run: |
+          rm -rf scripts/oversight/.venv
+          find . -name '*.pyc' -delete
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -179,6 +186,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Remove committed build products
+        run: |
+          rm -rf scripts/oversight/.venv
+          find . -name '*.pyc' -delete
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -227,6 +239,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Remove committed build products
+        run: |
+          rm -rf scripts/oversight/.venv
+          find . -name '*.pyc' -delete
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -273,6 +290,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Remove committed build products
+        run: |
+          rm -rf scripts/oversight/.venv
+          find . -name '*.pyc' -delete
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -321,6 +343,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Remove committed build products
+        run: |
+          rm -rf scripts/oversight/.venv
+          find . -name '*.pyc' -delete
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -368,6 +395,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Remove committed build products
+        run: |
+          rm -rf scripts/oversight/.venv
+          find . -name '*.pyc' -delete
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -414,6 +446,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Remove committed build products
+        run: |
+          rm -rf scripts/oversight/.venv
+          find . -name '*.pyc' -delete
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -480,6 +517,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Remove committed build products
+        run: |
+          rm -rf scripts/oversight/.venv
+          find . -name '*.pyc' -delete
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -510,6 +552,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Remove committed build products
+        run: |
+          rm -rf scripts/oversight/.venv
+          find . -name '*.pyc' -delete
 
       - name: Set up Python
         uses: actions/setup-python@v5
