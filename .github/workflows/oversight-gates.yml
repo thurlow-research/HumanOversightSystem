@@ -140,7 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
-          if [[ -n "$tracked" ]]; then
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
             echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
             exit 1
           fi
@@ -196,7 +196,7 @@ jobs:
         run: |
           set -euo pipefail
           tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
-          if [[ -n "$tracked" ]]; then
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
             echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
             exit 1
           fi
@@ -252,7 +252,7 @@ jobs:
         run: |
           set -euo pipefail
           tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
-          if [[ -n "$tracked" ]]; then
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
             echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
             exit 1
           fi
@@ -308,7 +308,7 @@ jobs:
         run: |
           set -euo pipefail
           tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
-          if [[ -n "$tracked" ]]; then
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
             echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
             exit 1
           fi
@@ -364,7 +364,7 @@ jobs:
         run: |
           set -euo pipefail
           tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
-          if [[ -n "$tracked" ]]; then
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
             echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
             exit 1
           fi
@@ -420,7 +420,7 @@ jobs:
         run: |
           set -euo pipefail
           tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
-          if [[ -n "$tracked" ]]; then
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
             echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
             exit 1
           fi
@@ -476,7 +476,7 @@ jobs:
         run: |
           set -euo pipefail
           tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
-          if [[ -n "$tracked" ]]; then
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
             echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
             exit 1
           fi
@@ -550,7 +550,7 @@ jobs:
         run: |
           set -euo pipefail
           tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
-          if [[ -n "$tracked" ]]; then
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
             echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
             exit 1
           fi
@@ -590,7 +590,7 @@ jobs:
         run: |
           set -euo pipefail
           tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
-          if [[ -n "$tracked" ]]; then
+          if [[ -n "$tracked" || -e scripts/oversight/.venv || -L scripts/oversight/.venv ]]; then
             echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
             exit 1
           fi

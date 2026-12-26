@@ -240,3 +240,38 @@ and mypy on changed Python files; bash_check.sh and secret_scan.sh on the change
 REPORT: append a "Round 5" section to .claudetmp/2734/coder-report.md, and reply with a short summary
 including the AGENTS.md self-flag.
 ```
+
+### Round 6
+
+```
+Issue #2734, round 6, on top of commit 23cf735cd. Same rules as before (commit nothing; no stash or
+checkout; reversion checks only in a mktemp -d copy). The second review found defects in the directory
+expansion that round 5 asked for. It is more than this change needs, so take it out again.
+
+CODE
+1. scripts/oversight/gates/secret_scan.sh: remove the expansion (the find, the temp file, the
+   trailing-slash loop, the name guards). Start from the version on origin/main and add only this: in the
+   existing filter loop, leave out a path that is a symlink to a directory, or an empty directory (a
+   submodule that is not checked out), and count it. Those are the only directories a git file list gives
+   CI. An ordinary directory argument goes to the scanners exactly as on origin/main. Keep the one-line
+   notice with the count, and the NOT CHECKED exit when nothing is left. A directory that cannot be read
+   is not empty. Keep the comment short: why such a path is left out, and that an ordinary directory
+   still reaches detect-secrets.
+2. Both workflows, "Refuse committed build products" in every job: also refuse when
+   scripts/oversight/.venv exists or is a symlink on disk (-e or -L), for a PR that turns scripts/ or
+   scripts/oversight into a link to a tree with a tracked venv. Keep the text identical in all jobs.
+
+TESTS (each must fail when its line is reverted)
+- secret_scan.sh: drop the tests of the expansion. Keep or add: "é.py" with a secret next to a directory
+  link fails, and next to an empty directory fails; a list of only those two passes with NOT CHECKED and
+  the count 2; a mixed list prints the count; a secret under an ordinary directory argument still fails,
+  alone and next to a clean file; the same for a file in a nested .venv, tracked in git, as on
+  origin/main.
+- The refusal step: scripts/oversight as a tracked symlink to a directory that holds a tracked .venv.
+
+RUN: every tests/ file that names secret_scan.sh, oversight-gates.yml or oversight-validators.yml, in
+parallel (at most 6 processes, own TMPDIR and HOS_TMP_DIR each); black, isort, flake8 and mypy on changed
+Python files; bash_check.sh and secret_scan.sh on the changed files.
+REPORT: append a "Round 6" section to .claudetmp/2734/coder-report.md, and reply with a short summary
+including the AGENTS.md self-flag.
+```

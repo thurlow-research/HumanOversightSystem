@@ -377,6 +377,24 @@ def test_a_tracked_venv_link_is_refused(tmp_path):
     assert res.stdout == _REFUSAL
 
 
+@pytest.mark.parametrize("venv", ["directory", "dangling link"])
+def test_a_venv_reached_through_a_linked_directory_is_refused(tmp_path, venv):
+    _clean_repo(tmp_path)
+    (tmp_path / "other").mkdir()
+    if venv == "directory":
+        _commit(tmp_path, ["other/.venv/bin/python3"], "venv")
+    else:
+        (tmp_path / "other" / ".venv").symlink_to("nowhere")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "oversight").symlink_to("../other")
+    _git(tmp_path, "add", "-f", "--", "other/.venv", "scripts/oversight")
+
+    res = _run_refusal(tmp_path)
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert res.stdout == _REFUSAL
+
+
 @pytest.mark.parametrize("untracked", [None, "loose.pyc"])
 def test_a_tree_that_tracks_no_build_product_is_accepted(tmp_path, untracked):
     _clean_repo(tmp_path)
