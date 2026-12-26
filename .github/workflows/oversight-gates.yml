@@ -74,7 +74,8 @@ name: Oversight gates
 #   portability, template-refs): take the PR's changed files as args, scoped to `git diff`
 #   against the base branch rather than --all — a whole-repo run surfaces
 #   pre-existing findings never enforced at that granularity, out of scope
-#   for the PR under review. Skipped entirely when the diff is empty.
+#   for the PR under review. Deleted files are not listed. Skipped when no
+#   changed file remains; the job fails if `git diff` itself fails.
 #
 # - Repo-scoped (django_check, astro_check, expensive_gates_stub, grouped
 #   into oversight-gate-repo-scoped): take no file args — each gate resolves
@@ -137,8 +138,22 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
@@ -170,8 +185,22 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
@@ -203,8 +232,22 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
@@ -236,8 +279,22 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
@@ -269,8 +326,22 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
@@ -302,8 +373,22 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t FILES < <(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
+          # A name starting with '-' would be read as an option (#2730).
+          for i in "${!FILES[@]}"; do
+            if [[ "${FILES[$i]}" == -* ]]; then FILES[$i]="./${FILES[$i]}"; fi
+          done
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0
@@ -341,15 +426,24 @@ jobs:
 
       # NUL-delimited listing (#1605, SEC-M2): under the default
       # core.quotepath=true git prints a non-ASCII name quoted, which the gate's
-      # `*.py` filter would silently skip as non-Python. The other file-scoped
-      # jobs still share that defect (#1812).
+      # `*.py` filter would silently skip as non-Python.
       - name: Run security_scan
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin "$GITHUB_BASE_REF" --depth=1
-          mapfile -t -d '' FILES < <(git diff -z --name-only --diff-filter=d "origin/$GITHUB_BASE_REF...HEAD")
+          # A failed diff, or a file or tag named like the range, must never read
+          # as "no changes" (#2734). -z keeps git from quoting names; deleted files
+          # are left out because there is nothing to scan.
+          git fetch origin "$GITHUB_BASE_REF"
+          list="$(mktemp)"
+          if ! git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" -- >"$list"; then
+            echo "FAILED  git diff could not list the changed files against origin/$GITHUB_BASE_REF"
+            rm -f "$list"
+            exit 1
+          fi
+          mapfile -d '' -t FILES <"$list"
+          rm -f "$list"
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "No changed files against origin/$GITHUB_BASE_REF — skipping."
             exit 0

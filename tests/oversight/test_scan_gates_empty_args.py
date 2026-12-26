@@ -765,7 +765,7 @@ def test_security_scan_ci_job_is_wired_with_the_security_amendments():
     assert "test -x scripts/oversight/.venv/bin/bandit" in steps[assert_present]["run"]
     run = steps[run_gate]["run"]
     assert "git diff -z --name-only" in run
-    assert "mapfile -t -d ''" in run
+    assert "mapfile -d '' -t FILES <\"$list\"" in run
     assert 'security_scan.sh "${FILES[@]}"' in run
     assert "--all" not in run
 
@@ -783,7 +783,10 @@ def _workflow_prefix_line() -> str:
     lines = [ln.strip() for ln in job.splitlines() if ln.strip().startswith("FILES=(")]
     assert lines == ['FILES=("${FILES[@]/#/./}")'], lines
     # The harness below mirrors this listing; deletions must stay excluded.
-    assert 'git diff -z --name-only --diff-filter=d "origin/$GITHUB_BASE_REF...HEAD"' in job
+    listing = (
+        'git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" --'
+    )
+    assert listing in job
     return lines[0]
 
 
