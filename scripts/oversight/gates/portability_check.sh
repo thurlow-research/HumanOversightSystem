@@ -69,7 +69,8 @@ echo "=== portability check (machine-specific absolute paths) ==="
 # /home/runner is excluded — GitHub Actions / standard CI runner paths are portable.
 # Portable check via Python — grep -nEHP is not portable (BSD lacks -P, GNU treats -E/-P
 # as conflicting, macOS always exits non-zero, silently passing this gate). CWE-697 fix.
-HITS=$(python3 - "${FILES[@]}" << 'PYEOF'
+# -I: never import from the repo being scanned (a planted re.py) (#2734).
+HITS=$(python3 -I - "${FILES[@]}" << 'PYEOF'
 import re, sys
 PAT = re.compile(
     r'/Users/[A-Za-z0-9._-]+/'

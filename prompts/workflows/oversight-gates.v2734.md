@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `.github/workflows/oversight-gates.yml`, `.github/workflows/oversight-validators.yml`, and their tests |
-| **Description** | List a PR's changed files so that a crafted file name, a tag or a failed `git diff` cannot leave a gate job green with nothing scanned |
+| **Generated file** | `.github/workflows/oversight-gates.yml`, `.github/workflows/oversight-validators.yml`, `scripts/oversight/gates/portability_check.sh`, `scripts/oversight/gates/bash_check.sh`, and their tests |
+| **Description** | List a PR's changed files so that a crafted file name, a tag, a planted module or a failed `git diff` cannot leave a gate job green with nothing scanned |
 | **Date** | 2026-12-26 |
 | **Model** | claude-opus-5-6 |
 | **Risk level** | HIGH (protected workflow files) |
@@ -85,4 +85,37 @@ as the gates run them on the changed Python files.
 REPORT in .claudetmp/2734/coder-report.md and in your reply: files changed, tests and what each covers,
 reversion results, anything skipped, any deviation, and the AGENTS.md self-flag
 (RISK/CONFIDENCE/BLAST RADIUS).
+```
+
+### Round 2
+
+```
+Issue #2734, round 2, on top of commit cf15f7870. Same rules as round 1 (commit nothing; no stash or
+checkout; reversion checks only in a mktemp -d copy). This lifts the ban on gate scripts for the two
+files named here. Two gaps of the same class, both reproduced:
+
+CODE
+1. scripts/oversight/gates/portability_check.sh:72 and bash_check.sh:125 run `python3 - ...`, which
+   imports from the repo root. A PR that adds re.py containing `raise SystemExit(0)` turns a real finding
+   into GATE PASS. Use `python3 -I - ...` in both, with a short comment. Nothing else in those files.
+2. oversight-gates.yml: with -z, a file name holding a newline reaches the gates raw, and a gate that
+   prints it can start a runner command in the job log. Pipe the output (stdout and stderr) of the gate
+   call in the seven file-scoped jobs through the same sed script as QUOTE_STDERR in
+   oversight-validators.yml, defined once in this workflow's top-level env as QUOTE_OUTPUT. The gate's
+   exit status must still decide the job (pipefail is already set). Keep the literal text
+   `security_scan.sh "${FILES[@]}"` that an existing test pins.
+
+TESTS (each must fail when its line is reverted)
+- Real portability_check.sh and bash_check.sh each still report a real finding when the repo root holds a
+  re.py that exits 0. Put them beside those gates' existing tests, or in the new workflow test file.
+- For all seven jobs: a stub gate that prints "::error::x", "a\r::error::x" and "x ##[add-mask]y" to both
+  stdout and stderr puts no line on stdout or stderr that the runner would read as a command, and its
+  exit status still fails the job. Extend the existing exit-status test rather than adding another run.
+- The sed script is the same text in both workflows.
+
+RUN: the four test files from round 1 plus every tests/ file that names portability_check.sh or
+bash_check.sh, in parallel (at most 4 processes, own TMPDIR and HOS_TMP_DIR each); black, isort, flake8
+and mypy on changed Python files; bash_check.sh and shellcheck (if installed) on the two gate scripts.
+REPORT: append a "Round 2" section to .claudetmp/2734/coder-report.md, and reply with a short summary
+including the AGENTS.md self-flag.
 ```

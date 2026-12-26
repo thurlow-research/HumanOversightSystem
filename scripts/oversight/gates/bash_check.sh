@@ -122,7 +122,8 @@ for f in "${SH_FILES[@]}"; do
     # is not available on BSD without GNU grep).
     # The scanner strips heredoc content so patterns in bash heredocs (e.g.
     # Python strings inside << 'PYEOF' blocks) are not flagged as bash constructs.
-    hits=$(python3 - "$f" << 'PYSCAN'
+    # -I: never import from the repo being scanned (a planted re.py) (#2734).
+    hits=$(python3 -I - "$f" << 'PYSCAN'
 import re, sys
 path = sys.argv[1]
 
