@@ -1,0 +1,88 @@
+# Prompt Artifact — gate jobs that pass unscanned (#2734)
+
+| Field | Value |
+|---|---|
+| **Generated file** | `.github/workflows/oversight-gates.yml`, `.github/workflows/oversight-validators.yml`, and their tests |
+| **Description** | List a PR's changed files so that a crafted file name, a tag or a failed `git diff` cannot leave a gate job green with nothing scanned |
+| **Date** | 2026-12-26 |
+| **Model** | claude-opus-5-6 |
+| **Risk level** | HIGH (protected workflow files) |
+| **Human review status** | Pending |
+
+---
+
+## Prompt
+
+The worker (top-level session) dispatched the `coder` subagent with this brief.
+
+```
+Issue #2734 (security, CWE-693/CWE-88): the blocking gate jobs in oversight-gates.yml can pass without
+scanning anything. Branch worker-2734-gates-range-name-unscanned-* is checked out, cut from origin/main
+44e5436fd. Do not switch branches, stash, or check out other refs. Commit nothing. Do not touch
+.claude/agents/**, docs/** or prompts/**. Tier HIGH: protected workflow files.
+
+BACKGROUND
+- A PR file named like the revision range makes `git diff --name-only <range>` fail as ambiguous. The
+  jobs read it through `mapfile < <(git diff ...)`, which hides the failure: empty list, green job.
+- The --depth=1 fetch can remove the merge base after the base branch moves, with the same result.
+- A tag named `origin/main` at the PR head is preferred over the remote branch: empty diff, green job.
+- A PR file named `--help` makes a gate print its usage and exit 0 (the workflow half of #2230; the
+  parser half stays there, so do not edit scripts/oversight/lib/changeset.sh or any gate script).
+- oversight-validators.yml already has the fix (#2730). Copy it; do not design a new one.
+
+CODE
+1. .github/workflows/oversight-gates.yml, all seven file-scoped jobs (secret-scan, lint, type-check,
+   bash-check, portability, template-refs, security-scan):
+   - `git fetch origin "$GITHUB_BASE_REF"` without --depth=1.
+   - List into a mktemp file with
+     git diff -z --name-only --diff-filter=d "refs/remotes/origin/$GITHUB_BASE_REF...HEAD" --
+     Print a "FAILED  git diff could not list the changed files ..." line and exit 1 when it fails.
+     Then mapfile -d '' -t FILES from that file, and remove it.
+   - Prefix "./" to names starting with '-' (the loop from oversight-validators.yml). security-scan
+     keeps its existing FILES=("${FILES[@]/#/./}") line and comments instead of the loop. Prefix only
+     the '-' names elsewhere: secret_scan.sh matches on unprefixed paths.
+   - Deletions are excluded because a deleted "./-x" would be classed as fabricated (exit 3).
+   - Keep the listing block identical in all seven jobs, with one short comment saying why.
+   - Update the header comment only where it is now wrong. Touch nothing else.
+2. .github/workflows/oversight-validators.yml, every place that prints a validator's stderr, including
+   the plain `cat "$err"` in the diff-size job's success path. The runner trims leading spaces before
+   it looks for "::", reads "##[" anywhere in a line, and also ends a line at a carriage return, so the
+   current indent protects nothing. Define ONE sed script in the workflow-level env (next to
+   RESULT_CHECK, with a comment) that turns each \r into a new quoted line, breaks up "##[", and starts
+   every line with visible non-space text such as "    | ". Use it in all those places. Correct the
+   RESULT_CHECK comment that says nothing else printed is covered.
+3. Same file, RESULT_CHECK: when raw_value.unresolved_dependency_count is an int above 0 (not a bool),
+   print a WARNING line giving the count and saying those dependencies could not be checked against the
+   registry. It must not fail the job. Names are not printed.
+
+TESTS (each must fail when the line it covers is reverted; no network; no leaked temp files)
+- New tests/oversight/test_oversight_gates_workflow.py: run each job's last step from the parsed YAML in
+  a temp repo, with stub gate scripts that record their argv and exit with a chosen code. Follow the
+  harness in test_oversight_validators_workflow.py; import its helpers if that is clean. Cover, for all
+  seven jobs: a file named like the old range and like the new range; a failing git diff exits 1 and
+  never calls the gate; the base moved after a clone from file:// still finds the merge base; a tag named
+  origin/<base> at HEAD; names --help, -h, -x.py and a non-ASCII name arrive as paths; a deletion-only
+  change skips with exit 0; a deleted file is not passed; an ordinary path arrives unprefixed (prefixed
+  in security-scan); the gate's non-zero exit fails the job; the listing block is identical in all jobs.
+  Take the job list from the YAML (every job whose script runs git diff) and assert it is those seven.
+  One test runs the REAL secret_scan.sh through its job, in a tree with a file named like the range, and
+  sees a planted secret fail. Build the fake secret at run time so our own scan does not flag the file.
+- tests/oversight/test_scan_gates_empty_args.py: update the assertions that pin the old listing text. Do
+  not weaken them.
+- tests/oversight/test_oversight_validators_workflow.py: for every job, a failing validator whose stderr
+  holds "::error::x", "a\r::error::x" and "x ##[add-mask]y" puts no line on stdout that the runner would
+  read as a command (split on \r as well as \n, then strip); diff-size also in its success path. The
+  unresolved count: a warning at 2; none at 0, true or a string; the exit code is unchanged.
+- The whole suite is close to a 30-minute CI limit (#2741): keep the new tests cheap, and parametrize
+  over jobs only where the job matters.
+Do reversion checks in a copy made with mktemp -d, never in the working tree. Remove the copy after.
+
+RUN (independent files in parallel, at most 4 processes, each with its own TMPDIR and HOS_TMP_DIR):
+the three test files above and tests/framework/test_oversight_agents_static_ci_wiring.py, with
+scripts/oversight/.venv/bin/python -m pytest -q -p no:cacheprovider; then black, isort, flake8 and mypy
+as the gates run them on the changed Python files.
+
+REPORT in .claudetmp/2734/coder-report.md and in your reply: files changed, tests and what each covers,
+reversion results, anything skipped, any deviation, and the AGENTS.md self-flag
+(RISK/CONFIDENCE/BLAST RADIUS).
+```
