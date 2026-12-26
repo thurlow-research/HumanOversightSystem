@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `.github/workflows/oversight-gates.yml`, `.github/workflows/oversight-validators.yml`, `scripts/oversight/gates/portability_check.sh`, `scripts/oversight/gates/bash_check.sh`, `scripts/oversight/gates/check_suspension.sh`, `scripts/oversight/run_gates.sh`, `scripts/oversight/ensure_venv.sh`, and their tests |
+| **Generated file** | `.github/workflows/oversight-gates.yml`, `.github/workflows/oversight-validators.yml`, `scripts/oversight/gates/portability_check.sh`, `scripts/oversight/gates/bash_check.sh`, `scripts/oversight/gates/check_suspension.sh`, `scripts/oversight/gates/secret_scan.sh`, `scripts/oversight/run_gates.sh`, `scripts/oversight/ensure_venv.sh`, and their tests |
 | **Description** | List a PR's changed files so that a crafted file name, a tag, a planted module or a failed `git diff` cannot leave a gate job green with nothing scanned |
 | **Date** | 2026-12-26 |
 | **Model** | claude-opus-5-6 |
@@ -152,5 +152,48 @@ oversight-gates.yml, in parallel (at most 6 processes, own TMPDIR and HOS_TMP_DI
 test_hos_cron.py by class if it is in the list); black, isort, flake8 and mypy on changed Python files;
 bash_check.sh on the changed shell scripts.
 REPORT: append a "Round 3" section to .claudetmp/2734/coder-report.md, and reply with a short summary
+including the AGENTS.md self-flag.
+```
+
+### Round 4
+
+```
+Issue #2734, round 4, on top of commit 48e25123b. Same rules as before (commit nothing; no stash or
+checkout; reversion checks only in a mktemp -d copy). Findings from the parallel reviewers, all
+reproduced by them:
+
+CODE
+1. Both workflows, every job: add a step named "Remove committed build products" directly after
+   "Checkout PR head", with
+     rm -rf scripts/oversight/.venv
+     find . -name '*.pyc' -delete
+   Reason, as one short comment (in full once per workflow, not in every job): a PR can force-add bytecode
+   or a virtualenv, which Python and ensure_venv.sh would use instead of the source (a planted
+   lib/__pycache__/audit_log.*.pyc made every gate report itself suspended). The step is the same text in
+   all jobs. The repo tracks neither kind of file.
+2. scripts/oversight/gates/secret_scan.sh: leave directories (a symlink to one, or a submodule) out of the
+   list given to the scanners. One directory argument makes detect-secrets filter all arguments against
+   `git ls-files`, whose quoting drops non-ASCII names, so a secret in "é.py" passes. If only directories
+   were given, the gate must say so and pass, as it does for other lists with nothing to scan; read the
+   code around PRE_STAMP_COUNT for the existing wording.
+3. .github/workflows/oversight-validators.yml, diff-size success path: drop `|| true` after
+   `sed "$QUOTE_STDERR" "$err"`, so a failure is not silent.
+4. Apply .claudetmp/2734/unit-test-kill.patch (git apply).
+
+TESTS (each must fail when its line is reverted)
+- In every job of both workflows the cleanup step comes straight after the checkout step and before any
+  other step that runs code, with identical text. Run it once in a temp repo that has a committed .venv, a
+  __pycache__/x.cpython-312.pyc, a loose .pyc, and a .pyc that is a symlink to a tracked .py file: all are
+  gone, and that .py file is still there.
+- One end-to-end test: a temp copy of the needed scripts plus an unchecked-hash .pyc for lib/audit_log.py
+  that exits 0, built with py_compile at run time for the running interpreter, suspends a gate before the
+  cleanup and no longer does after it. test_suspension_planted_module.py has the harness.
+- Real secret_scan.sh: "é.py" with a secret (built at run time) plus a symlink to a directory fails; a list
+  holding only that symlink passes with the message.
+
+RUN: every tests/ file that names secret_scan.sh, oversight-gates.yml, oversight-validators.yml or
+check_suspension, in parallel (at most 6 processes, own TMPDIR and HOS_TMP_DIR each); black, isort, flake8
+and mypy on changed Python files; bash_check.sh and secret_scan.sh on the changed files.
+REPORT: append a "Round 4" section to .claudetmp/2734/coder-report.md, and reply with a short summary
 including the AGENTS.md self-flag.
 ```

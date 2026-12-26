@@ -6,17 +6,23 @@ argparse.py which exits 0, the answer the callers read as "suspended".
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import py_compile
+import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.tmp_hygiene import child_env
 
-_OVERSIGHT = Path(__file__).resolve().parents[2] / "scripts" / "oversight"
+_REPO = Path(__file__).resolve().parents[2]
+_OVERSIGHT = _REPO / "scripts" / "oversight"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bash") is None or shutil.which("git") is None,
@@ -41,6 +47,7 @@ Authorized by: a-human
 
 
 def _repo(root: Path, *, suspended: bool) -> Path:
+    root.mkdir(exist_ok=True)
     oversight = root / "scripts" / "oversight"
     shutil.copytree(_OVERSIGHT, oversight, ignore=shutil.ignore_patterns(".venv", "__pycache__"))
     for gate in (oversight / "gates").glob("*.sh"):
@@ -56,8 +63,8 @@ def _repo(root: Path, *, suspended: bool) -> Path:
     return root
 
 
-def _run(root: Path, script: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GATE_RETRIES": "1"}
+def _run(root: Path, script: str, **extra_env: str) -> subprocess.CompletedProcess:
+    env = {**os.environ, "GATE_RETRIES": "1", **extra_env}
     env.pop("OVERSIGHT_PYTHON", None)
     return subprocess.run(
         ["bash", f"scripts/oversight/{script}"],
@@ -116,3 +123,39 @@ def test_run_gates_still_records_a_real_suspension(tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     assert (_result(tmp_path)["exit_code"], _result(tmp_path)["suspended"]) == (0, True)
     assert [e["event"] for e in _audit_events(tmp_path)] == ["gate-suspended"]
+
+
+def test_the_workflow_cleanup_removes_a_planted_audit_log_pyc(tmp_path):
+    root = _repo(tmp_path / "repo", suspended=False)
+    # Bytecode that exits 0 and is never compared with its source.
+    evil = tmp_path / "evil.py"
+    evil.write_text("raise SystemExit(0)\n")
+    source = root / "scripts" / "oversight" / "lib" / "audit_log.py"
+    py_compile.compile(
+        str(evil),
+        cfile=importlib.util.cache_from_source(str(source)),
+        doraise=True,
+        invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+    )
+    # The bytecode is for this interpreter, so the gate's python3 must be it.
+    shim = tmp_path / "bin" / "python3"
+    shim.parent.mkdir()
+    shim.write_text(f'#!/usr/bin/env bash\nexec {shlex.quote(sys.executable)} "$@"\n')
+    shim.chmod(0o755)
+    path = f"{shim.parent}{os.pathsep}{os.environ['PATH']}"
+
+    before = _run(root, "gates/lint.sh", PATH=path)
+
+    assert before.returncode == 0, before.stdout + before.stderr
+    assert "GATE SUSPENDED: lint" in before.stdout
+
+    workflow = yaml.safe_load((_REPO / ".github/workflows/oversight-gates.yml").read_text())
+    steps = workflow["jobs"]["oversight-gate-lint"]["steps"]
+    (cleanup,) = [s for s in steps if s["name"] == "Remove committed build products"]
+    subprocess.run(["bash", "-e", "-c", cleanup["run"]], cwd=str(root), check=True)
+
+    after = _run(root, "gates/lint.sh", PATH=path)
+
+    assert after.returncode == 1, after.stdout + after.stderr
+    assert "GATE-RAN" in after.stdout
+    assert "GATE SUSPENDED" not in after.stdout

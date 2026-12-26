@@ -118,15 +118,28 @@ esac
 #      and prints every suppression it makes.
 PRE_STAMP_COUNT=${#FILES[@]}
 FILTERED_FILES=()
+# Directories (also a symlink to one, or a submodule) are left out: one makes
+# detect-secrets filter every argument against `git ls-files`, whose quoting
+# drops non-ASCII names, so their secrets pass (#2734).
+DIR_COUNT=0
 if [[ ${#FILES[@]} -gt 0 ]]; then
     for f in "${FILES[@]}"; do
         if [[ "$f" == scripts/framework/validation-stamps/*.stamp ]]; then
+            continue
+        fi
+        if [[ -d "$f" ]]; then
+            DIR_COUNT=$((DIR_COUNT + 1))
             continue
         fi
         FILTERED_FILES+=("$f")
     done
 fi
 FILES=("${FILTERED_FILES[@]+"${FILTERED_FILES[@]}"}")
+# An empty list would make detect-secrets scan the whole repo, and grep nothing.
+if [[ ${#FILES[@]} -eq 0 && $DIR_COUNT -gt 0 ]]; then
+    echo "secret_scan: NOT CHECKED — no scannable file(s): ${DIR_COUNT} supplied path(s) are directories; nothing was scanned"
+    exit 0
+fi
 
 ERRORS=0
 # Declared out here, not in the detect-secrets branch, so the summary below can

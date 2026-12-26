@@ -53,7 +53,7 @@ exit "${STUB_RC:-0}"
 _RANGE_NAMES = ["origin/base...HEAD", "refs/remotes/origin/base...HEAD"]
 
 # What a gate might print from a crafted file name; expanded by the stub's %b.
-_HOSTILE_OUTPUT = r"::error::x\na\r::error::x\nx ##[add-mask]y\n"
+_HOSTILE_OUTPUT = r"::error::x\na\r::error::x\r::error::x\nx ##[add-mask]y ##[add-mask]z\n"
 
 
 def _commit(root: Path, names: list[str], message: str) -> None:
@@ -231,7 +231,7 @@ def test_the_gate_output_is_quoted_and_its_exit_status_fails_the_job(tmp_path, j
     # Unbuffered, so a cancelled job still shows the last lines.
     assert '2>&1 | sed -u "$QUOTE_OUTPUT"' in _JOBS[job]["steps"][-1]["run"]
     # Both streams arrive, and neither holds anything the runner would obey.
-    assert res.stdout.count("    | x # #[add-mask]y") == 2
+    assert res.stdout.count("    | x # #[add-mask]y # #[add-mask]z") == 2
     for stream in (res.stdout, res.stderr):
         assert "##[" not in stream
         lines = re.split(r"[\r\n]", stream)
@@ -297,3 +297,53 @@ def test_the_real_secret_scan_still_scans_beside_a_file_named_like_the_range(tmp
 
     assert res.returncode == 1, res.stdout + res.stderr
     assert "GATE FAIL: potential secrets detected" in res.stdout
+
+
+_CLEANUP = "Remove committed build products"
+_WORKFLOWS = ["oversight-gates.yml", "oversight-validators.yml"]
+
+
+def _cleanup_step() -> dict:
+    return _JOBS["oversight-gate-secret-scan"]["steps"][1]
+
+
+@pytest.mark.parametrize(
+    "workflow,job", [(name, job) for name in _WORKFLOWS for job in _workflow(name)["jobs"]]
+)
+def test_the_cleanup_comes_straight_after_the_checkout(workflow, job):
+    checkout, cleanup = _workflow(workflow)["jobs"][job]["steps"][:2]
+
+    assert checkout["uses"].startswith("actions/checkout@")
+    # The same step everywhere, with no `if:` or `continue-on-error:`.
+    assert cleanup == _cleanup_step()
+    assert sorted(cleanup) == ["name", "run"]
+    assert cleanup["name"] == _CLEANUP
+
+
+def test_the_cleanup_removes_committed_build_products_only(tmp_path):
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "t@example.com")
+    _git(tmp_path, "config", "user.name", "t")
+    planted = [
+        "scripts/oversight/.venv/bin/python3",
+        "lib/__pycache__/x.cpython-312.pyc",
+        "loose.pyc",
+    ]
+    _commit(tmp_path, [*planted, "kept.py"], "planted")
+    (tmp_path / "link.pyc").symlink_to("kept.py")
+    _git(tmp_path, "add", "-f", "--", "link.pyc")
+    _git(tmp_path, "commit", "-q", "-m", "link")
+
+    res = subprocess.run(
+        ["bash", "-e", "-c", _cleanup_step()["run"]],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env(dict(os.environ)),
+    )
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not (tmp_path / "scripts" / "oversight" / ".venv").exists()
+    for name in [*planted[1:], "link.pyc"]:
+        assert not os.path.lexists(tmp_path / name), name
+    assert (tmp_path / "kept.py").read_text() == "kept.py\n"
