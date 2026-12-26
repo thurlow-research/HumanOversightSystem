@@ -153,6 +153,11 @@ _FORBIDDEN_PAYLOAD_KEYS = frozenset({"applicability", "outcome", "input", "invoc
 
 AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 POSTURE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+# AD-17.11: --head-sha/--base-sha must be a full 40-character lowercase hex
+# object name (matching scripts/oversight/lib/review_events.py), not an empty
+# string or arbitrary text recorded and digested verbatim. Short SHAs are
+# rejected; callers omit the flag entirely when no SHA applies.
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 # Severities that count toward the audit record's blocking_findings_count
 # (§5.2). Not imported: mirrors SEVERITIES above — copied here as a literal
@@ -1381,6 +1386,9 @@ def _validate_and_normalize_args(args: argparse.Namespace) -> None:
         raise _UsageError(
             f"--grace must be between {MIN_GRACE_S} and {MAX_GRACE_S}, got: {args.grace}"
         )
+    for flag, value in (("--head-sha", args.head_sha), ("--base-sha", args.base_sha)):
+        if value is not None and not _SHA_RE.fullmatch(value):
+            raise _UsageError(f"{flag} must be 40 lowercase hex characters, got: {value!r}")
 
 
 def _build_input_block(

@@ -34,7 +34,7 @@
 #   bash bootstrap/invoke_agent.sh --agent <name> --input-file <path> \
 #       --posture <name> [--dimension <id>] [--binding <id>] [--lens <name>] \
 #       [--timeout <seconds>] [--grace <seconds>] [--model <alias>] \
-#       [--step <string>] [--head-sha <sha>] [--base-sha <sha>] \
+#       [--step <string>] [--head-sha <40-hex sha>] [--base-sha <40-hex sha>] \
 #       [--matched-file <path> ...] [--prompt-template-version <str>] \
 #       [--output-file <path>] [--not-applicable <reason>] [--require-env-auth]
 #

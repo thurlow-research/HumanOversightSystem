@@ -603,7 +603,7 @@ python3 scripts/automation/agent_invoke_cli.py
     --grace <seconds>           optional, default 10, floor 1, ceiling 60
     --model <alias>             optional; ABSENT means the agent file's frontmatter governs (AD-3)
     --step <string>             optional; passed to token_tracker --step
-    --head-sha <sha> / --base-sha <sha>        optional; recorded in input{} only
+    --head-sha <40-hex sha> / --base-sha <40-hex sha>   optional; recorded in input{} only; must be exactly 40 lowercase hex characters, anything else (empty or short SHAs included) exits 2 with no document, and callers omit the flag when no SHA applies
     --matched-file <path>       optional, repeatable; recorded in input{} and digested
     --prompt-template-version <str>            optional; recorded and digested
     --output-file <path>        optional; the same bytes as stdout are also written here
@@ -633,7 +633,7 @@ Vocabulary is #1641's, unchanged (AD-1). **The pass/fail of the review is never 
 |---|---|---|
 | **0** | The invocation was attempted and a conforming AD-6 document was produced — whatever it says. Includes every `outcome: invocation_failed` case and every `verdict: request_changes`. | **Yes**, on stdout. |
 | **1** | Operational failure of the primitive itself: it could not emit a document. Only these causes: **a declared module-level third-party runtime dependency of L2 is not importable by the interpreter that started it (P0, §3.4 — Amendment A)**; repo root unresolvable (`.claude/agents/` absent under the computed root); `--output-file` unwritable; a `json.dumps` failure; an unhandled exception caught at the top level. One machine-stable single line on **stderr**, prefixed `agent_invoke: ` — a traceback is never an acceptable rendering of any of these. **L3 owns two further exit-1 causes of its own** (no interpreter resolvable; `INVOKE_AGENT_PYTHON` set to a non-executable path), prefixed `invoke_agent.sh: ` (§3.9). | No. |
-| **2** | Usage error: unknown/forbidden flag, missing required flag, `--agent`/`--posture` failing the name grammar, `--timeout`/`--grace` out of range, `--input-file` missing/empty/not-UTF-8, `--not-applicable` combined with `--input-file`, a `--posture` that has no code-side counterpart (§3.6). One line on stderr, prefixed `agent_invoke: `. | No. |
+| **2** | Usage error: unknown/forbidden flag, missing required flag, `--agent`/`--posture` failing the name grammar, `--timeout`/`--grace` out of range, `--input-file` missing/empty/not-UTF-8, `--not-applicable` combined with `--input-file`, a `--posture` that has no code-side counterpart (§3.6), a malformed `--head-sha` or `--base-sha` (not exactly 40 lowercase hex characters). One line on stderr, prefixed `agent_invoke: `. | No. |
 | **3** | **Never produced by this surface.** Reserved, as in `merge_authority.sh`. | — |
 
 **Why a missing agent file is exit 0 and not exit 2.** AD-3 binds it to `outcome: invocation_failed`,
