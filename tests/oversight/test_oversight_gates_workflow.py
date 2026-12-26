@@ -299,51 +299,97 @@ def test_the_real_secret_scan_still_scans_beside_a_file_named_like_the_range(tmp
     assert "GATE FAIL: potential secrets detected" in res.stdout
 
 
-_CLEANUP = "Remove committed build products"
+_REFUSE = "Refuse committed build products"
+_REFUSAL = (
+    "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, "
+    "which would run instead of the reviewed source (#2734).\n"
+)
 _WORKFLOWS = ["oversight-gates.yml", "oversight-validators.yml"]
 
 
-def _cleanup_step() -> dict:
+def _refusal_step() -> dict:
     return _JOBS["oversight-gate-secret-scan"]["steps"][1]
 
 
 @pytest.mark.parametrize(
     "workflow,job", [(name, job) for name in _WORKFLOWS for job in _workflow(name)["jobs"]]
 )
-def test_the_cleanup_comes_straight_after_the_checkout(workflow, job):
-    checkout, cleanup = _workflow(workflow)["jobs"][job]["steps"][:2]
+def test_the_refusal_comes_straight_after_the_checkout(workflow, job):
+    checkout, refusal = _workflow(workflow)["jobs"][job]["steps"][:2]
 
     assert checkout["uses"].startswith("actions/checkout@")
     # The same step everywhere, with no `if:` or `continue-on-error:`.
-    assert cleanup == _cleanup_step()
-    assert sorted(cleanup) == ["name", "run"]
-    assert cleanup["name"] == _CLEANUP
+    assert refusal == _refusal_step()
+    assert sorted(refusal) == ["name", "run"]
+    assert refusal["name"] == _REFUSE
 
 
-def test_the_cleanup_removes_committed_build_products_only(tmp_path):
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "config", "user.email", "t@example.com")
-    _git(tmp_path, "config", "user.name", "t")
-    planted = [
-        "scripts/oversight/.venv/bin/python3",
-        "lib/__pycache__/x.cpython-312.pyc",
-        "loose.pyc",
-    ]
-    _commit(tmp_path, [*planted, "kept.py"], "planted")
-    (tmp_path / "link.pyc").symlink_to("kept.py")
-    _git(tmp_path, "add", "-f", "--", "link.pyc")
-    _git(tmp_path, "commit", "-q", "-m", "link")
-
-    res = subprocess.run(
-        ["bash", "-e", "-c", _cleanup_step()["run"]],
-        cwd=str(tmp_path),
+def _run_refusal(root: Path) -> subprocess.CompletedProcess:
+    # No -e here: the step has to set it itself.
+    return subprocess.run(
+        ["bash", "-c", _refusal_step()["run"]],
+        cwd=str(root),
         capture_output=True,
         text=True,
-        env=child_env(dict(os.environ)),
+        env=child_env({**os.environ, "GIT_CEILING_DIRECTORIES": str(root.parent)}),
     )
 
+
+def _clean_repo(root: Path) -> None:
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _commit(root, ["kept.py"], "base")
+
+
+@pytest.mark.parametrize(
+    "planted",
+    [
+        "loose.pyc",
+        "lib/deep/mod.abi3.so",
+        "mod.pyd",
+        "scripts/oversight/.venv/bin/python3",
+    ],
+)
+def test_a_tracked_build_product_is_refused(tmp_path, planted):
+    _clean_repo(tmp_path)
+    (tmp_path / planted).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / planted).write_text("x\n")
+    _git(tmp_path, "add", "-f", "--", planted)
+
+    res = _run_refusal(tmp_path)
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    # The whole output, so no file name is printed.
+    assert res.stdout == _REFUSAL
+    assert (tmp_path / planted).exists()
+
+
+def test_a_tracked_venv_link_is_refused(tmp_path):
+    _clean_repo(tmp_path)
+    (tmp_path / "scripts" / "oversight").mkdir(parents=True)
+    (tmp_path / "scripts" / "oversight" / ".venv").symlink_to("../..")
+    _git(tmp_path, "add", "-f", "--", "scripts/oversight/.venv")
+
+    res = _run_refusal(tmp_path)
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert res.stdout == _REFUSAL
+
+
+@pytest.mark.parametrize("untracked", [None, "loose.pyc"])
+def test_a_tree_that_tracks_no_build_product_is_accepted(tmp_path, untracked):
+    _clean_repo(tmp_path)
+    if untracked:
+        (tmp_path / untracked).write_text("x\n")
+
+    res = _run_refusal(tmp_path)
+
     assert res.returncode == 0, res.stdout + res.stderr
-    assert not (tmp_path / "scripts" / "oversight" / ".venv").exists()
-    for name in [*planted[1:], "link.pyc"]:
-        assert not os.path.lexists(tmp_path / name), name
-    assert (tmp_path / "kept.py").read_text() == "kept.py\n"
+    assert res.stdout == ""
+
+
+def test_the_refusal_fails_when_git_cannot_list_the_files(tmp_path):
+    res = _run_refusal(tmp_path)
+
+    assert res.returncode != 0, res.stdout + res.stderr

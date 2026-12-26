@@ -125,15 +125,16 @@ def test_run_gates_still_records_a_real_suspension(tmp_path):
     assert [e["event"] for e in _audit_events(tmp_path)] == ["gate-suspended"]
 
 
-def test_the_workflow_cleanup_removes_a_planted_audit_log_pyc(tmp_path):
+def test_the_workflow_refuses_a_tree_with_a_planted_audit_log_pyc(tmp_path):
     root = _repo(tmp_path / "repo", suspended=False)
     # Bytecode that exits 0 and is never compared with its source.
     evil = tmp_path / "evil.py"
     evil.write_text("raise SystemExit(0)\n")
     source = root / "scripts" / "oversight" / "lib" / "audit_log.py"
+    planted = importlib.util.cache_from_source(str(source))
     py_compile.compile(
         str(evil),
-        cfile=importlib.util.cache_from_source(str(source)),
+        cfile=planted,
         doraise=True,
         invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
     )
@@ -149,13 +150,15 @@ def test_the_workflow_cleanup_removes_a_planted_audit_log_pyc(tmp_path):
     assert before.returncode == 0, before.stdout + before.stderr
     assert "GATE SUSPENDED: lint" in before.stdout
 
+    subprocess.run(
+        ["git", "add", "-f", "--", planted], cwd=str(root), check=True, capture_output=True
+    )
     workflow = yaml.safe_load((_REPO / ".github/workflows/oversight-gates.yml").read_text())
     steps = workflow["jobs"]["oversight-gate-lint"]["steps"]
-    (cleanup,) = [s for s in steps if s["name"] == "Remove committed build products"]
-    subprocess.run(["bash", "-e", "-c", cleanup["run"]], cwd=str(root), check=True)
+    (refusal,) = [s for s in steps if s["name"] == "Refuse committed build products"]
+    res = subprocess.run(
+        ["bash", "-c", refusal["run"]], cwd=str(root), capture_output=True, text=True
+    )
 
-    after = _run(root, "gates/lint.sh", PATH=path)
-
-    assert after.returncode == 1, after.stdout + after.stderr
-    assert "GATE-RAN" in after.stdout
-    assert "GATE SUSPENDED" not in after.stdout
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "::error::This PR tracks compiled Python" in res.stdout

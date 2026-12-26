@@ -197,3 +197,46 @@ and mypy on changed Python files; bash_check.sh and secret_scan.sh on the change
 REPORT: append a "Round 4" section to .claudetmp/2734/coder-report.md, and reply with a short summary
 including the AGENTS.md self-flag.
 ```
+
+### Round 5
+
+```
+Issue #2734, round 5, on top of commit 3eebfb73b. Same rules as before (commit nothing; no stash or
+checkout; reversion checks only in a mktemp -d copy). It corrects two mistakes in the round 4 brief.
+
+CODE
+1. Both workflows, every job: replace the "Remove committed build products" step with "Refuse committed
+   build products", in the same place, identical in all jobs. Deleting hid files from the scan: a text
+   file named creds.pyc holding a key passed.
+     tracked="$(git ls-files -- '*.pyc' '*.so' '*.pyd' scripts/oversight/.venv)"
+     if [[ -n "$tracked" ]]; then
+       echo "::error::This PR tracks compiled Python (.pyc, .so, .pyd) or scripts/oversight/.venv, which would run instead of the reviewed source (#2734)."
+       exit 1
+     fi
+   Start it with `set -euo pipefail`, so a failing git ls-files fails the job. Print no file names. Update
+   the once-per-workflow comment: on a fresh checkout only tracked files can be there, and Python loads
+   them in place of the .py file.
+2. scripts/oversight/gates/secret_scan.sh: an ordinary directory argument used to be scanned and must
+   still be. For a directory that is not a symlink, add the files under it to the list (NUL-delimited
+   find -type f, pruning .git and .venv; bash 3.2 safe). Leave out a symlink to a directory, and a
+   directory with no files (a submodule that is not checked out). Whenever something was left out, print
+   one line with the count, also when other files are scanned. Keep the NOT CHECKED exit when nothing is
+   left. Update the comment.
+3. Apply .claudetmp/2734/unit-test-kill-r2.patch if it still fits; otherwise make the same change by hand.
+
+TESTS (each must fail when its line is reverted)
+- Replace the round 4 cleanup tests. The step is identical in all jobs of both workflows, directly after
+  checkout. Run once per case in a temp repo: a tracked .pyc, a .so in a subdirectory, a .pyd, a file
+  under scripts/oversight/.venv, and a tracked symlink named scripts/oversight/.venv each exit 1 with the
+  error line; a clean repo, and a repo with an UNtracked .pyc, exit 0; outside a git repo it fails.
+- End to end: keep the planted .pyc test (it does suspend the gate), and assert that the step refuses that
+  same tree.
+- secret_scan.sh: a secret in a file under a directory argument fails, alone, beside a clean file, and when
+  the file name is not ASCII; a mixed list with a directory symlink scans the rest and prints the count.
+
+RUN: every tests/ file that names secret_scan.sh, oversight-gates.yml, oversight-validators.yml or
+check_suspension, in parallel (at most 6 processes, own TMPDIR and HOS_TMP_DIR each); black, isort, flake8
+and mypy on changed Python files; bash_check.sh and secret_scan.sh on the changed files.
+REPORT: append a "Round 5" section to .claudetmp/2734/coder-report.md, and reply with a short summary
+including the AGENTS.md self-flag.
+```
