@@ -51,7 +51,12 @@ jobs:
   tests:
     name: tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45, not 30 (#2741). From 2026-12-20 to 2026-12-27 completed runs took
+    # 21 to 30 minutes, and four job runs on two PRs were cancelled at the old
+    # 30-minute limit with no test failure in their logs. The slow runs were
+    # slower evenly from start to end (about 1.4 times a fast run), which
+    # points to runner speed, not a hang. A limit stays so a hung run stops.
+    timeout-minutes: 45
     steps:
       - name: Checkout PR head
         uses: actions/checkout@v4
