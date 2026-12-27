@@ -56,6 +56,14 @@ def test_protected_exact_files_match():
         "scripts/oversight/run_validators.sh",
         "scripts/oversight/validators/schema.py",
         ".github/CODEOWNERS",
+        # #2747: gate code
+        "scripts/oversight/suspension_manager.py",
+        "scripts/oversight/lib/audit_log.py",
+        "scripts/oversight/ensure_venv.sh",
+        "scripts/oversight/requirements.txt",
+        "scripts/oversight/run_gates.sh",
+        "scripts/oversight/lib/changeset.sh",
+        "scripts/oversight/lib/resolve_node_tool.sh",
     ]:
         assert _matches(p), f"{p} should be protected"
 
@@ -67,6 +75,9 @@ def test_near_misses_do_not_match():
         "scripts/oversight/validators/rn_calculator.py",  # only schema.py is protected
         "scripts/run_second_review.sh.bak",  # exact-file entry, not a prefix
         "scripts/oversight/lib/vendor_invoke_x.sh",  # lookalike of a chain file
+        "scripts/oversight/requirements.txt.bak",
+        "scripts/oversight/lib/changeset_x.sh",
+        "scripts/oversight/lib/audit_log.pyc",
         "docs/QUICKSTART.md",  # not a protected doc
         "README.md",
         "research/findings/x.md",

@@ -561,3 +561,17 @@ def test_diff_size_fails_when_its_stderr_cannot_be_printed(tmp_path):
     )
 
     assert res.returncode == 4, res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("job", sorted(_STUBS))
+def test_a_startup_hook_beside_the_validators_is_never_run(tmp_path, job):
+    _tree(tmp_path, _SCANNED)
+    validators = tmp_path / "scripts" / "oversight" / "validators"
+    for hook in ("sitecustomize", "usercustomize"):
+        (validators / f"{hook}.py").write_text('open(__file__ + ".ran", "w").close()\n')
+
+    res = _run(tmp_path, job)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert set(_calls(tmp_path)) == set(_STUBS[job])
+    assert not list(validators.glob("*.ran"))

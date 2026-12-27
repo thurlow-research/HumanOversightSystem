@@ -736,3 +736,32 @@ def test_kept_record_check_ignores_pythonpath(tmp_path):
     )
 
     assert (tmp_path / OUT_REL / "diff_size.json").read_text() == own
+
+
+def test_a_startup_hook_beside_the_validators_is_never_run(tmp_path):
+    # Real python runs stub validators from a copy of the scripts.
+    script = _tree_with_step_head(tmp_path / "tree")
+    # The copy's venv only has to pass ensure_venv.sh's smoke test.
+    (script.parent / ".venv" / "bin" / "python3").write_text("#!/usr/bin/env bash\nexit 0\n")
+    validators = script.parent / "validators"
+    for stub in validators.glob("*.py"):
+        if stub.name not in ("__init__.py", "schema.py"):
+            stub.write_text('print(\'{"dimension": "d", "score": 0.1, "error": null}\')\n')
+    for hook in ("sitecustomize", "usercustomize"):
+        (validators / f"{hook}.py").write_text('open(__file__ + ".ran", "w").close()\n')
+    work = tmp_path / "work"
+    work.mkdir()
+    init_repo(work)
+
+    res = subprocess.run(
+        ["bash", str(script), "seed.txt"],
+        cwd=str(work),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ, "PYTHON": sys.executable, "VALIDATOR_RETRIES": "0"}),
+    )
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    summary = json.loads((work / OUT_REL / "summary.json").read_text())
+    assert summary["successful_validators"] == summary["validator_count"] > 0
+    assert not list(validators.glob("*.ran"))
