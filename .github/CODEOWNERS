@@ -35,6 +35,9 @@
 /scripts/oversight/requirements.txt        @ScottThurlow
 /scripts/oversight/run_gates.sh            @ScottThurlow
 /scripts/oversight/lib/changeset.sh        @ScottThurlow
+/scripts/oversight/lib/step_range.sh       @ScottThurlow
+/scripts/oversight/changeset_logic.py      @ScottThurlow
+/scripts/oversight/lib/git_depth.py        @ScottThurlow
 /scripts/oversight/lib/resolve_node_tool.sh @ScottThurlow
 /.github/CODEOWNERS                        @ScottThurlow
 /.github/workflows/                        @ScottThurlow

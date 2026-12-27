@@ -193,6 +193,9 @@ scripts/oversight/ensure_venv.sh
 scripts/oversight/requirements.txt
 scripts/oversight/run_gates.sh
 scripts/oversight/lib/changeset.sh
+scripts/oversight/lib/step_range.sh
+scripts/oversight/changeset_logic.py
+scripts/oversight/lib/git_depth.py
 scripts/oversight/lib/resolve_node_tool.sh
 ```
 (Anything that defines an agent's behavior, the contract, a gate/validator, the installer/release path, or the identity/authority model itself. `CLAUDE.md` is included because it contains the `HOS:HUMAN-PROXY` identity block — a bot that edits that block could grant itself human-approval status or suppress the identity guard.)

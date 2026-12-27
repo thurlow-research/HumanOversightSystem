@@ -63,6 +63,9 @@ def test_protected_exact_files_match():
         "scripts/oversight/requirements.txt",
         "scripts/oversight/run_gates.sh",
         "scripts/oversight/lib/changeset.sh",
+        "scripts/oversight/lib/step_range.sh",
+        "scripts/oversight/changeset_logic.py",
+        "scripts/oversight/lib/git_depth.py",
         "scripts/oversight/lib/resolve_node_tool.sh",
     ]:
         assert _matches(p), f"{p} should be protected"
@@ -77,6 +80,9 @@ def test_near_misses_do_not_match():
         "scripts/oversight/lib/vendor_invoke_x.sh",  # lookalike of a chain file
         "scripts/oversight/requirements.txt.bak",
         "scripts/oversight/lib/changeset_x.sh",
+        "scripts/oversight/lib/step_range_x.sh",
+        "scripts/oversight/changeset_logic.py.bak",
+        "scripts/oversight/lib/git_depth.pyc",
         "scripts/oversight/lib/audit_log.pyc",
         "docs/QUICKSTART.md",  # not a protected doc
         "README.md",

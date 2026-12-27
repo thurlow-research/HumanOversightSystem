@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **Generated file** | `scripts/framework/protected_surfaces.txt`, `.github/CODEOWNERS` (regenerated), `docs/AGENT-IDENTITY.md`, `.github/workflows/oversight-validators.yml`, `scripts/oversight/run_validators.sh`, `tests/framework/test_require_human_approval.py`, `tests/oversight/test_oversight_validators_workflow.py`, `tests/oversight/test_run_validators_diff_filelist.py` |
-| **Description** | #2747 items 1 and 2: seven files that decide a PR's own gate results now need a human code owner's approval. A `sitecustomize.py` in the validators folder no longer runs before the validators. The full fix (gates run from the base commit) is still open on #2747. |
+| **Description** | #2747 items 1 and 2: ten files that decide a PR's own gate results now need a human code owner's approval (seven in the first commit, three more after the bounce of PR #2749). A `sitecustomize.py` in the validators folder no longer runs before the validators. The full fix (gates run from the base commit) is still open on #2747. |
 | **Date** | 2026-12-27 |
 | **Model** | claude-opus-5-6 |
 | **Risk level** | HIGH (protected surfaces, CI gate behaviour) |
@@ -72,5 +72,49 @@ Run (independent runs may go in parallel; give each its own TMPDIR and HOS_TMP_D
 Also grep tests/ for anything that asserts one of the seven paths is unprotected.
 
 Report: files changed, test results, the two mutation checks, and the self-flag
+(RISK/CONFIDENCE/BLAST RADIUS) per AGENTS.md.
+```
+
+## Prompt, second round (bounce of PR #2749, finding F1)
+
+This replaces the first brief's instruction not to add `step_range.sh` and `changeset_logic.py`. The human-proxy ruling on #2747 (2026-12-27 07:04Z) authorises them.
+
+```
+Issue #2747, bounce fix for PR #2749 (finding F1). Ruling: human-proxy comment on #2747,
+2026-12-27 07:04Z ("Decided: B, with one more file"). The branch
+worker-2747-protect-gate-code-interim-r2-261227070501-4057941 is checked out. Do not switch
+branches, stash, commit, or touch any other file. The worker commits.
+
+lib/changeset.sh (protected by the previous commit) sources lib/step_range.sh and runs
+changeset_logic.py, which runs lib/git_depth.py when it starts. All three are unprotected.
+
+1. scripts/framework/protected_surfaces.txt: in the existing "Gate code (#2747)" block, after
+   scripts/oversight/lib/changeset.sh, add exactly these three exact paths (no globs):
+     scripts/oversight/lib/step_range.sh
+     scripts/oversight/changeset_logic.py
+     scripts/oversight/lib/git_depth.py
+   Keep the block's comment true; change it only if it is no longer accurate.
+2. Regenerate CODEOWNERS: bash scripts/framework/gen_codeowners.sh @ScottThurlow
+   Then bash scripts/framework/regen_all.sh --check must pass.
+3. docs/AGENT-IDENTITY.md section 9.0: add the same three paths in the same place in the block.
+4. tests/framework/test_require_human_approval.py: add the three paths to
+   test_protected_exact_files_match, and one near miss for each to
+   test_near_misses_do_not_match (for example scripts/oversight/lib/step_range_x.sh).
+   Check first that no existing test asserts that one of the three is unprotected.
+
+Add nothing else. detect_stack.sh, validators/** and every other item on #2747 stay out.
+
+Check: for each of the three paths, drop its line from a scratch copy of the list with
+CODEOWNERS regenerated to match, and show that test_protected_exact_files_match fails.
+Work in a copy under mktemp -d and remove it afterwards.
+
+Run these in parallel in one call, each with its own TMPDIR and HOS_TMP_DIR, using
+scripts/oversight/.venv/bin/python -m pytest -q -p no:cacheprovider:
+  tests/framework/test_require_human_approval.py tests/framework/test_codeowners_current.py
+  tests/framework/test_regen_all.py
+  tests/automation/test_dimension_registry_data.py
+Do not run the full suite; the worker does that.
+
+Report: files changed, test results, the three checks, and the self-flag
 (RISK/CONFIDENCE/BLAST RADIUS) per AGENTS.md.
 ```

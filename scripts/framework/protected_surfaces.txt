@@ -46,6 +46,9 @@ scripts/oversight/ensure_venv.sh
 scripts/oversight/requirements.txt
 scripts/oversight/run_gates.sh
 scripts/oversight/lib/changeset.sh
+scripts/oversight/lib/step_range.sh
+scripts/oversight/changeset_logic.py
+scripts/oversight/lib/git_depth.py
 scripts/oversight/lib/resolve_node_tool.sh
 .github/CODEOWNERS
 .github/workflows/**
