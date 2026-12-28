@@ -458,6 +458,50 @@ def test_ts8_shallow_repo_refuses_with_remediation(tmp_path):
     assert "git fetch --unshallow --tags" in result.stderr
 
 
+def _refused_run(root: Path, mode: str) -> subprocess.CompletedProcess:
+    args = ["--issue", "5"]
+    if mode == "verify":
+        args += ["--verify", "--author", _AUTHOR]
+        _write_query_issues_fail_stub(root)
+    return _run(root, *args)
+
+
+@pytest.mark.parametrize("mode", ["execute", "verify"])
+@pytest.mark.parametrize("name", [None, "not-an-id;$(false)"], ids=["object-id", "other-name"])
+def test_replace_ref_refusal_prints_a_remedy_that_clears_it(tmp_path, mode, name):
+    _init_tagged_repo(tmp_path)
+    _make_release_tree(tmp_path, panel_stub_fails=True)
+    old = rpl.rev_parse("HEAD:app.py", cwd=str(tmp_path))
+    new = rpl.rev_parse("HEAD:README.md", cwd=str(tmp_path))
+    name = name or old
+    _git("update-ref", f"refs/replace/{name}", new, cwd=tmp_path)
+
+    res = _refused_run(tmp_path, mode)
+
+    assert res.returncode == 3, res.stdout + res.stderr
+    assert f"the clone has a replace ref for {name}" in res.stderr
+    remedy = res.stderr.split("remediation: ")[1].split(" (and likewise")[0]
+    assert remedy.startswith("git update-ref -d ")
+    subprocess.run(
+        ["bash", "-c", remedy], cwd=str(tmp_path), check=True, env=child_env({**os.environ})
+    )
+    assert _derive(tmp_path).state == "OK"
+
+
+@pytest.mark.parametrize("mode", ["execute", "verify"])
+def test_newline_name_refusal_prints_its_remedy(tmp_path, mode):
+    _init_tagged_repo(tmp_path)
+    _make_release_tree(tmp_path, panel_stub_fails=True)
+    (tmp_path / "a\nb.py").write_text("x\n")
+    _git("add", "--", "a\nb.py", cwd=tmp_path)
+    _git("commit", "-q", "-m", "newline name", cwd=tmp_path)
+
+    res = _refused_run(tmp_path, mode)
+
+    assert res.returncode == 3, res.stdout + res.stderr
+    assert "remediation: rename the file" in res.stderr
+
+
 # --------------------------------------------------------------------------- #
 # T-S-9 — --verify --dry-run is a usage error                                 #
 # --------------------------------------------------------------------------- #
@@ -851,6 +895,7 @@ def test_release_diff_refuses_a_file_it_cannot_show(tmp_path, before, after):
     assert "scripts/oversight/release_panel_exclusions.txt" in res.stderr
     assert "cut the range at a newer tag" in res.stderr
     assert "removes every later change to the path from review" in res.stderr
+    assert "any other file needs a maintainer's decision first" in res.stderr
 
 
 def test_release_diff_passes_non_ascii_utf8(tmp_path):

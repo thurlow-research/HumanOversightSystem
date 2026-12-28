@@ -155,3 +155,33 @@ RUN and REPORT as in the first brief; append the report to .claudetmp/2735/coder
 ```
 
 The worker then tried the two remedies the coder had not run (exclude the former file's path, and a newer tag) in a scratch repo. Both cleared the refusal.
+
+## Round 3
+
+Three reviewers found that `run_release_panel.sh` never printed the new remedies. The coder's brief:
+
+```
+Issue #2735, round 3: one small fix from review round 2. Branch as before, at 7a8c1c2d8. Same rules as
+.claudetmp/2735/coder-brief.md, but the files are: scripts/run_release_panel.sh,
+scripts/oversight/release_panel_logic.py, tests/oversight/test_release_panel_logic.py,
+tests/oversight/test_release_panel_shell.py. Commit nothing. Change nothing else.
+
+1. run_release_panel.sh, both NO_TAG branches (execute and verify): print the remediation when there is one,
+   the way the SHALLOW branch does. Three reviewers found that the new replace-ref and grafts remedies are
+   set but never shown. err uses `echo -e`: a ref name reaches it now, so make sure that no escape in a ref
+   name is expanded (derive_range already doubles backslashes for file names; git refuses control characters
+   and backslashes in ref names, so check whether anything is needed and say what you found).
+2. release_panel_logic._history_override: print `git update-ref -d refs/replace/<name>`, because
+   `git replace -d` fails for a ref that is not named by an object ID.
+3. check_diff, the NUL/UTF-8 message: add that the exclusion list is meant for generated, appended or
+   archival files, so any other file needs a maintainer's decision first. Keep it to one short sentence.
+
+TESTS: run run_release_panel.sh for real in a temp repo with a replace ref, in both modes: exit 3, the reason and
+the remedy are both printed, and running the printed command clears the refusal. The existing newline-name
+refusal now prints its remedy too: assert that once. Add the one-case test for more file sections than
+reviewed paths (the header check must be `!=`, not `<`). Each must fail when its line is reverted.
+
+RUN and REPORT as before, appended to .claudetmp/2735/coder-report.md under "Round 3".
+```
+
+The coder also quotes the ref name in the printed command (`shlex.quote`), because git accepts `;` and `$` in ref names.

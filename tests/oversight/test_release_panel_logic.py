@@ -1374,6 +1374,16 @@ def test_check_diff_refuses_a_patch_lacking_a_listed_paths_section(tmp_path):
     assert "1 file sections for 2 reviewed files" in problems[0]
 
 
+def test_check_diff_refuses_more_file_sections_than_reviewed_paths(tmp_path):
+    _derive_with(tmp_path, "c.py")
+    patch = _patch(tmp_path, ["b.py"]) + b"diff --git a/x b/x\n"
+
+    problems = rpl.check_diff("v0.1.0", "HEAD", reviewed=["b.py"], patch=patch, cwd=str(tmp_path))
+
+    assert len(problems) == 1
+    assert "2 file sections for 1 reviewed files" in problems[0]
+
+
 def test_derive_range_refuses_a_replace_ref(tmp_path):
     _make_tagged_repo(tmp_path)
     old = rpl.rev_parse("HEAD:b.py", cwd=str(tmp_path))

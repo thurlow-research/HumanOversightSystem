@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import uuid
@@ -117,7 +118,9 @@ def _history_override(cwd: str) -> tuple[str, str] | None:
         name = refs.splitlines()[0]
         return (
             f"the clone has a replace ref for {name}",
-            f"git replace -d {name} (and likewise for any other ref under refs/replace)",
+            # A ref name may hold ";" or "$(", and this line is there to be pasted.
+            f"git update-ref -d {shlex.quote('refs/replace/' + name)} "
+            "(and likewise for any other ref under refs/replace)",
         )
     code, grafts, _ = run_git(["rev-parse", "--git-path", "info/grafts"], cwd=cwd)
     if code != 0:
@@ -462,7 +465,8 @@ def check_diff(
             "text helps only if it was already UTF-8 text at the last tag. Otherwise cut the "
             f"range at a newer tag, or add its path to {EXCLUSIONS_PATH_DEFAULT} in a "
             "reviewed change: that removes every later change to the path from review until "
-            "the entry is deleted."
+            "the entry is deleted. The exclusion list is meant for generated, appended or "
+            "archival files, so any other file needs a maintainer's decision first."
         )
     return problems
 

@@ -125,6 +125,7 @@ if [[ "$MODE" == "execute" ]]; then
       exit 2 ;;
     NO_TAG)
       err "$REASON"
+      [[ -n "$REMEDIATION" ]] && err "remediation: $REMEDIATION"
       emit_last_line execute REFUSED "$REASON" "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
       exit 3 ;;
     NO_CONTENT)
@@ -222,6 +223,7 @@ case "$RANGE_STATE" in
     exit 2 ;;
   NO_TAG)
     err "$REASON"
+    [[ -n "$REMEDIATION" ]] && err "remediation: $REMEDIATION"
     emit_last_line verify REFUSED "$REASON" "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
     exit 3 ;;
   NO_CONTENT)
