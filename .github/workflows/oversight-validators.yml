@@ -73,7 +73,9 @@ name: Oversight validators
 # writes (signoffs/validators/step{N}/summary.json) and composite-score/tier
 # derivation remain the local risk-assessor's pipeline, unchanged by this
 # slice (see run_validators.sh's own header + #1266 comment block for why
-# PYTHONPATH/PATH must be set the way they are below).
+# PATH is set the way it is below). Do not put the validators folder on
+# PYTHONPATH (#2747): `site` would then run a sitecustomize.py planted there
+# before every validator. Python already puts a script's folder on sys.path.
 #
 # Failure semantics differ from oversight-gates.yml's gates, which are
 # genuinely pass/fail (exit 0/1). These validators each emit a JSON
@@ -213,7 +215,6 @@ jobs:
           source scripts/oversight/ensure_venv.sh
           PYTHON="$OVERSIGHT_PYTHON"
           VALIDATORS_DIR="scripts/oversight/validators"
-          export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
           # #1266: static_analysis/complexity_metrics shell out to bandit/radon
           # via a PATH lookup, not a Python import.
           export PATH="$VENV_BIN:$PATH"
@@ -349,7 +350,6 @@ jobs:
           source scripts/oversight/ensure_venv.sh
           PYTHON="$OVERSIGHT_PYTHON"
           VALIDATORS_DIR="scripts/oversight/validators"
-          export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
           export PATH="$VENV_BIN:$PATH"
 
           git fetch origin "$GITHUB_BASE_REF"
@@ -490,7 +490,6 @@ jobs:
           source scripts/oversight/ensure_venv.sh
           PYTHON="$OVERSIGHT_PYTHON"
           VALIDATORS_DIR="scripts/oversight/validators"
-          export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
           git fetch origin "$GITHUB_BASE_REF"
           # -z: otherwise git C-quotes some names, which then match no file.
@@ -582,7 +581,6 @@ jobs:
           source scripts/oversight/ensure_venv.sh
           PYTHON="$OVERSIGHT_PYTHON"
           VALIDATORS_DIR="scripts/oversight/validators"
-          export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
           git fetch origin "$GITHUB_BASE_REF"
           # -z: otherwise git C-quotes some names, which then match no file.
@@ -671,7 +669,6 @@ jobs:
           source scripts/oversight/ensure_venv.sh
           PYTHON="$OVERSIGHT_PYTHON"
           VALIDATORS_DIR="scripts/oversight/validators"
-          export PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
           git fetch origin "$GITHUB_BASE_REF"
           BASE_RANGE="refs/remotes/origin/$GITHUB_BASE_REF...HEAD"
