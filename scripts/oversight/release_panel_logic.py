@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -101,6 +102,32 @@ def run_git(args: list[str], *, cwd: str = ".") -> tuple[int, str, str]:
 def is_shallow(cwd: str = ".") -> bool:
     code, out, _ = run_git(["rev-parse", "--is-shallow-repository"], cwd=cwd)
     return code == 0 and out == "true"
+
+
+def _history_override(cwd: str) -> tuple[str, str] | None:
+    """(reason, remediation) when the clone makes git show substitute content
+    under a real commit ID (a replace ref or a grafts file), or git cannot say.
+    """
+    code, refs, _ = run_git(
+        ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/replace"], cwd=cwd
+    )
+    if code != 0:
+        return "git for-each-ref failed", ""
+    if refs:
+        name = refs.splitlines()[0]
+        return (
+            f"the clone has a replace ref for {name}",
+            f"git replace -d {name} (and likewise for any other ref under refs/replace)",
+        )
+    code, grafts, _ = run_git(["rev-parse", "--git-path", "info/grafts"], cwd=cwd)
+    if code != 0:
+        return "git rev-parse --git-path failed", ""
+    if os.path.lexists(os.path.join(cwd, grafts)):
+        return (
+            "the clone has a grafts file",
+            "remove the grafts file (git rev-parse --git-path info/grafts prints where it is)",
+        )
+    return None
 
 
 def latest_tag(cwd: str = ".") -> str | None:
@@ -225,6 +252,12 @@ def derive_range(*, cwd: str = ".", exclusions_path: str = EXCLUSIONS_PATH_DEFAU
             "range-derivation-failed: shallow clone",
             remediation="git fetch --unshallow --tags",
         )
+
+    override = _history_override(cwd)
+    if override:
+        # Also maps onto NO_TAG (TD §1.3).
+        reason, remediation = override
+        return _refused("NO_TAG", f"range-derivation-failed: {reason}", remediation=remediation)
 
     tag = latest_tag(cwd=cwd)
     if not tag:
@@ -387,8 +420,12 @@ def check_diff(
     base: str, head: str, *, reviewed: list[str], patch: bytes, cwd: str = "."
 ) -> list[str]:
     """Why `patch` must not go to the reviewers as a review of `reviewed`; empty
-    when it may. `patch` is the `git diff` of `base`..`head` limited to
-    `reviewed`; its paths are asked of git, not parsed out of the patch.
+    when it may. `patch` is the `git diff --no-renames` of `base`..`head` limited
+    to `reviewed`. Checked: git names exactly the `reviewed` paths for that
+    range; the patch has as many distinct "diff --git" lines as there are paths
+    (each path has one, printed twice when its type changes); and no section
+    holds a NUL byte or bytes that are not UTF-8. Names come from git, not from
+    parsing the patch.
     """
     # No paths would select every change.
     if not reviewed:
@@ -397,21 +434,35 @@ def check_diff(
     if in_patch is None:
         return ["git diff failed while listing the paths in the patch"]
 
-    problems = [
-        f"in the patch but not in the reviewed list: {ascii(name)}"
-        for name in sorted(set(in_patch) - set(reviewed))
-    ]
+    unlisted = sorted(set(in_patch) - set(reviewed))
+    problems = [f"in the patch but not in the reviewed list: {ascii(name)}" for name in unlisted]
     problems += [
         f"in the reviewed list but not in the patch: {ascii(name)}"
         for name in sorted(set(reviewed) - set(in_patch))
     ]
+    headers = {line for line in patch.split(b"\n") if line.startswith(b"diff --git ")}
+    # A name mismatch already says why the counts differ.
+    if not problems and len(headers) != len(set(reviewed)):
+        problems.append(
+            f"the patch has {len(headers)} file sections for {len(set(reviewed))} reviewed "
+            "files, so some change is not shown as git names it"
+        )
+    if unlisted:
+        problems.append(
+            "such a path is under a listed path that was a file and is now a directory, or "
+            "the reverse. Rename whichever of the two is there now, or cut the range at a "
+            "newer tag. Excluding that file's own path also clears this, but then nobody "
+            "reviews the change to that file, including its deletion."
+        )
     unshowable = _unshowable_sections(patch)
     if unshowable:
         problems += [f"NUL byte or not UTF-8: {ascii(header)}" for header in unshowable]
         problems.append(
-            "such a file cannot be shown to the text reviewers: convert it to UTF-8 text, "
-            f"or add its path to {EXCLUSIONS_PATH_DEFAULT} in a reviewed change, which the "
-            "verdict then discloses (this also covers a file that was binary at the last tag)"
+            "such a file cannot be shown to the text reviewers. Converting it to UTF-8 "
+            "text helps only if it was already UTF-8 text at the last tag. Otherwise cut the "
+            f"range at a newer tag, or add its path to {EXCLUSIONS_PATH_DEFAULT} in a "
+            "reviewed change: that removes every later change to the path from review until "
+            "the entry is deleted."
         )
     return problems
 

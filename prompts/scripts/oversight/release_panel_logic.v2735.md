@@ -104,3 +104,54 @@ self-flag (RISK/CONFIDENCE/BLAST RADIUS).
 - The worker accepted one addition: `--no-relative` in `changed_files`. With `diff.relative=true`, a run from a subdirectory silently lost every changed file outside it.
 - The worker chose refusal over the issue's suggestion for item 10 (name a binary in the prompt). Naming a file the reviewers cannot read, and counting it as reviewed, would be a false claim. The way past the refusal is a reviewed change to `release_panel_exclusions.txt`, which the verdict discloses.
 - Left out: the shared validator summary path (issue item 3), because open PR #2749 changes `run_validators.sh`; and the triage prompt, which is still one command argument.
+
+## Round 2
+
+Four internal reviewers approved round 1 and reported gaps. The worker sent the small ones, outside the part of `run_panel.sh` that ADR-1340 freezes, back in one batch. The rest are in #2752.
+
+```
+Issue #2735, round 2: one batch from review round 1. Branch as before, at fcba7a4fc. Same rules as
+.claudetmp/2735/coder-brief.md: the same four files only, commit nothing, no other refs, smallest change.
+Never edit run_panel.sh between the "# ── Chunk the diff if it exceeds the cap" block and tier render
+(ADR-1340 AD-1 freezes it).
+
+CODE
+1. release_panel_logic.check_diff: also look at the patch itself. Refuse when the number of DISTINCT
+   lines starting "diff --git " differs from the number of reviewed paths. With --no-renames each path has
+   exactly one distinct header (a file that becomes a symlink prints its header twice). Correct the
+   docstring and the shell comment so that they say what is checked.
+2. The refusal messages, so an operator can act on them:
+   a. A path in the patch but not in the list: the listed path used to be a file and is now a directory
+      (or the reverse) with excluded files under it. Remedy: rename the directory, or cut the range at a
+      newer tag. Excluding the former file's own path also clears it, but then nobody reviews its
+      deletion; say so. Check all remedies you print in a scratch repo.
+   b. NUL or not UTF-8: converting the file helps only if it was already UTF-8 text at the last tag.
+      Otherwise the ways out are a newer tag, or the exclusion list, which removes every later change to
+      that path from review until the entry is deleted.
+   Keep each to a few plain sentences.
+3. derive_range: refuse when the clone has replace refs (git for-each-ref refs/replace) or a grafts file
+   (git rev-parse --git-path info/grafts), because git then shows substitute content under the real commit
+   ID. Follow the pattern of the other internal conditions that map onto NO_TAG, right after the SHALLOW
+   check (a shallow clone keeps its own reason). A failing git call refuses. Remedy: git replace -d <ref>,
+   or remove the grafts file. This covers --verify too.
+4. run_panel.sh, the block that loads step*-panel-context.md (outside the frozen span): do not load it in
+   release mode. It describes one PR step, so in a release run it is stale guidance, and a PR could add one.
+   Print one info line. Follow the file's convention of a comment that names both modes. In PR mode keep the
+   behaviour, and run that python with -I so that a glob.py in the repo root is not imported.
+
+TESTS
+- Apply .claudetmp/2735/unit-test-kill.patch (4 tests). Item 1 changes what some tests may pass as the
+  patch: build real patches where needed, without weakening what they pin.
+- Item 1: a patch that lacks one listed path's section is refused although the name lists agree (a replace
+  ref does this; or feed check_diff a shortened patch). A file that becomes a symlink passes.
+- Item 2: assert the remedy text only where a wrong word would mislead (new tag, exclusion cost).
+- Item 3: a replace ref; a grafts file; a failing git call; a normal repo passes; shallow keeps its reason.
+- Item 4: extract the block as the other shell tests extract functions. Release mode ignores an existing
+  step9-panel-context.md, PR mode loads it, and a planted glob.py is not run in PR mode.
+Each must fail when its line is reverted. Do the reversion checks in a copy, in parallel (at most 4 processes,
+each with its own TMPDIR and HOS_TMP_DIR), and keep each command near a minute.
+
+RUN and REPORT as in the first brief; append the report to .claudetmp/2735/coder-report.md under "Round 2".
+```
+
+The worker then tried the two remedies the coder had not run (exclude the former file's path, and a newer tag) in a scratch repo. Both cleared the refusal.

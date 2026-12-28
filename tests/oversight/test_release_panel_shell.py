@@ -849,6 +849,8 @@ def test_release_diff_refuses_a_file_it_cannot_show(tmp_path, before, after):
     assert f"NUL byte or not UTF-8: {_header('bad.txt')}" in res.stderr
     assert "good.txt" not in res.stderr
     assert "scripts/oversight/release_panel_exclusions.txt" in res.stderr
+    assert "cut the range at a newer tag" in res.stderr
+    assert "removes every later change to the path from review" in res.stderr
 
 
 def test_release_diff_passes_non_ascii_utf8(tmp_path):
@@ -887,6 +889,24 @@ def test_release_diff_refuses_excluded_files_under_a_replaced_file(tmp_path):
     named = ascii("audit/log/x\x1b[31m.json")
     assert f"in the patch but not in the reviewed list: {named}" in res.stderr
     assert "\x1b" not in res.stderr
+    assert "cut the range at a newer tag" in res.stderr
+    assert "nobody reviews the change to that file, including its deletion" in res.stderr
+
+
+def test_release_diff_passes_a_file_that_became_a_symlink(tmp_path):
+    _release_repo(tmp_path)
+    _commit_files(tmp_path, {"a.py": b"x = 1\n"})
+    _git("tag", "-f", "v1.0.0", cwd=tmp_path)
+    (tmp_path / "a.py").unlink()
+    (tmp_path / "a.py").symlink_to("app.py")
+    _git("add", "--", "a.py", cwd=tmp_path)
+    _git("commit", "-q", "-m", "symlink", cwd=tmp_path)
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    # Git shows a type change as two sections with the same header.
+    assert (tmp_path / "pr.diff").read_text().count("diff --git a/a.py b/a.py\n") == 2
 
 
 def test_release_diff_allows_a_replaced_file_with_nothing_excluded(tmp_path):
@@ -1037,3 +1057,47 @@ def test_release_diff_allows_an_excluded_change_elsewhere_in_the_range(tmp_path)
     res = _run_fetch_diff(tmp_path)
 
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def _load_context(root: Path, mode: str) -> subprocess.CompletedProcess:
+    """Run run_panel.sh's own panel-context block in `mode`."""
+    block = re.search(r'^HANDOFF_CONTEXT=""\n.*?(?=^ADDED=)', _RUN_PANEL.read_text(), re.M | re.S)
+    assert block, "panel-context block not found in run_panel.sh"
+    oversight = root / ".claudetmp" / "oversight"
+    oversight.mkdir(parents=True)
+    (oversight / "step9-panel-context.md").write_text("STEP NINE SIGNALS\n")
+    (root / "glob.py").write_text(
+        "open('planted-ran', 'w').close()\ndef glob(pattern):\n    return []\n"
+    )
+    harness = root / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        'info() { echo "INFO $*"; }\n'
+        'warn() { echo "WARN $*"; }\n'
+        f"PANEL_MODE={mode}; DRY_RUN=0\n" + block.group(0) + 'echo "CTX=$HANDOFF_CONTEXT"\n'
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
+    return subprocess.run(
+        ["bash", str(harness)],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        env=child_env(env),
+    )
+
+
+def test_release_mode_does_not_load_a_step_panel_context(tmp_path):
+    res = _load_context(tmp_path, "release")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "CTX=\n" in res.stdout
+    assert "step panel context is not loaded" in res.stdout
+    assert "WARN" not in res.stdout
+
+
+def test_pr_mode_loads_the_context_without_importing_a_planted_module(tmp_path):
+    res = _load_context(tmp_path, "pr")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "CTX=STEP NINE SIGNALS\n" in res.stdout
+    assert not (tmp_path / "planted-ran").exists()

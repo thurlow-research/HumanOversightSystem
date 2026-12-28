@@ -381,8 +381,9 @@ panel_fetch_diff() {
     CHANGED_FILES="$(printf '%s\n' "${REVIEWED[@]}")"
     printf '%s\n' "${REVIEWED[@]}" > "$RUN_DIR/reviewed-files.txt"
 
-    # Before any reviewer: the patch holds exactly the listed paths, and every
-    # byte of it survives the trip into a prompt (#2735).
+    # Before any reviewer: git names exactly the listed paths for this range,
+    # the patch has one distinct "diff --git" line per listed path, and it holds
+    # no NUL or non-UTF-8 bytes, which would not survive into a prompt (#2735).
     python3 "$release_logic" check-diff --base "$BASE_SHA" --head "$HEAD_SHA" \
       --reviewed "$RUN_DIR/reviewed-files.txt" --diff "$DIFF_FILE" \
       || die "release mode: the release diff was refused (reasons above) (#2735)"
@@ -400,7 +401,13 @@ panel_fetch_diff
 # team already found, violating decorrelation. Fail-closed if missing: the orchestrator
 # must produce panel-context.md before the panel runs.
 HANDOFF_CONTEXT=""
-HANDOFF_FILE="$(python3 - <<'PYEOF' 2>/dev/null
+# PR mode loads it. Release mode never does: the file describes one PR step, so
+# over a release range it is stale guidance, and a PR could add one (#2735).
+if [[ "$PANEL_MODE" == "release" ]]; then
+  info "release mode: step panel context is not loaded (it describes one PR step)"
+else
+  # -I: a glob.py or re.py in the repo root must not be imported.
+  HANDOFF_FILE="$(python3 -I - <<'PYEOF' 2>/dev/null
 import glob, re
 files = glob.glob('.claudetmp/oversight/step*-panel-context.md')
 if files:
@@ -408,13 +415,14 @@ if files:
     print(files[-1])
 PYEOF
 )"
-if [[ -n "$HANDOFF_FILE" && -f "$HANDOFF_FILE" ]]; then
-    HANDOFF_CONTEXT="$(cat "$HANDOFF_FILE")"
-    info "Panel context: $HANDOFF_FILE ($(wc -c < "$HANDOFF_FILE") bytes)"
-elif [[ $DRY_RUN -eq 0 ]]; then
-    warn "No panel-context.md found in .claudetmp/oversight/ — proceeding without context"
-    warn "Run oversight-orchestrator to generate step{N}-panel-context.md before the panel"
-    warn "(Refusing to use handoff.md — it contains internal findings that violate independence)"
+  if [[ -n "$HANDOFF_FILE" && -f "$HANDOFF_FILE" ]]; then
+      HANDOFF_CONTEXT="$(cat "$HANDOFF_FILE")"
+      info "Panel context: $HANDOFF_FILE ($(wc -c < "$HANDOFF_FILE") bytes)"
+  elif [[ $DRY_RUN -eq 0 ]]; then
+      warn "No panel-context.md found in .claudetmp/oversight/ — proceeding without context"
+      warn "Run oversight-orchestrator to generate step{N}-panel-context.md before the panel"
+      warn "(Refusing to use handoff.md — it contains internal findings that violate independence)"
+  fi
 fi
 ADDED=$(grep -cE '^\+([^+]|$)' "$DIFF_FILE" 2>/dev/null || true); ADDED=${ADDED:-0}  # counts blank added lines; excludes +++ header
 
