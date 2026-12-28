@@ -319,8 +319,8 @@ def test_a_finding_is_still_reported_when_a_later_call_does_not_complete(repo, t
     _git(repo, "add", "-A")
     env = _stub(
         tmp_path,
-        'if [[ "$*" == *link-targets.txt ]]; then\n'
-        '  echo \'{"results": {"link-targets.txt": [{"line_number": 1, "type": "T"}]}}\'\n'
+        'if [[ "$*" == *link-0.txt ]]; then\n'
+        '  echo \'{"results": {"link-0.txt": [{"line_number": 1, "type": "T"}]}}\'\n'
         "else\n  exit 1\nfi\n",
     )
 
@@ -472,8 +472,7 @@ def test_fallback_grep_takes_no_path_as_an_option(repo, fallback, tmp_path):
     stubs.mkdir()
     (stubs / "grep").write_text(
         "#!/usr/bin/env bash\n"
-        f'[[ "$1" == -aniE ]] && printf \'%s %s\\n\' "$1" "$3" >> "{record}"\n'
-        f'[[ "$2" == -raliE ]] && printf \'%s %s\\n\' "$2" "$4" >> "{record}"\n'
+        f'[[ "$2" == *liE ]] && printf \'%s %s\\n\' "$2" "$4" >> "{record}"\n'
         f'exec "{shutil.which("grep")}" "$@"\n'
     )
     (stubs / "grep").chmod(0o755)
@@ -483,7 +482,7 @@ def test_fallback_grep_takes_no_path_as_an_option(repo, fallback, tmp_path):
     res = fallback(repo, "ok.py", "lnk", first_on_path=str(stubs))
 
     assert res.returncode == 0, _out(res)
-    assert set(record.read_text().splitlines()) == {"-raliE --", "-aniE --"}
+    assert set(record.read_text().splitlines()) == {"-raliE --", "-aliE --"}
 
 
 def test_fallback_stamp_only_is_not_a_pass(repo, fallback):
@@ -723,7 +722,7 @@ def test_fallback_grep_error_on_link_text_fails(repo, fallback, tmp_path):
     stubs.mkdir()
     (stubs / "grep").write_text(
         "#!/usr/bin/env bash\n"
-        '[[ "${@: -1}" == */link-targets.txt ]] && exit 2\n'
+        '[[ "${@: -1}" == link-0.txt ]] && exit 2\n'
         f'exec "{shutil.which("grep")}" "$@"\n'
     )
     (stubs / "grep").chmod(0o755)
@@ -1167,3 +1166,109 @@ def test_fallback_does_not_print_the_matching_line(repo, fallback):
     assert res.returncode == 1, _out(res)
     assert "POTENTIAL SECRET: a.py matches password" in res.stdout
     assert "hunter2" not in _out(res)
+
+
+# ── Round 4 killing tests ────────────────────────────────────────────────────
+
+
+@needs_detect_secrets
+def test_all_reports_findings_in_a_file_with_a_newline_in_its_name(repo):
+    (repo / "a\nb.py").write_text(_SECRET_LINE + 'p = "' + "/home/" + 'somedev/x"\n')
+
+    port = _run(_PORTABILITY, repo, "--all")
+    secret = _run(_SECRET, repo, "--all")
+
+    assert "somedev" in port.stdout and "cannot read" not in port.stdout, _out(port)
+    assert _FOUND in secret.stdout and _UNREAD not in secret.stdout, _out(secret)
+
+
+def test_fallback_prints_no_control_character_in_a_file_name(repo, fallback):
+    (repo / "a\nb.py").write_text("# AWS_SECRET\n")
+
+    res = fallback(repo, "a\nb.py")
+
+    assert "POTENTIAL SECRET: a?b.py matches" in res.stdout, _out(res)
+
+
+def test_bash_check_is_not_misled_by_a_string_that_ends_in_two_less_thans(repo):
+    res = _bash_check(repo, 'echo "<<" "a <<EOF"', "mapfile -t a", "EOF")
+
+    assert res.returncode == 1, _out(res)
+
+
+@needs_detect_secrets
+@pytest.mark.parametrize(
+    "target",
+    [f"x=y[{_KEY}]", "u=get(ghp_" + "a1B2c3D4e5F6" * 3 + ")"],
+)
+def test_a_second_link_does_not_mask_a_target(repo, target):
+    (repo / "a").symlink_to(target)
+    (repo / "b").symlink_to("plain")
+    _git(repo, "add", "-A")
+
+    res = _run(_SECRET, repo, "a", "b")
+
+    assert res.returncode == 1, _out(res)
+    assert "target of link a " in res.stdout
+    assert "target of link b " not in res.stdout
+
+
+def test_link_targets_are_scanned_one_file_each_and_not_verified(repo, tmp_path):
+    record = tmp_path / "argv.txt"
+    env = _stub(tmp_path, f'echo "$*" >> "{record}"\necho \'{{"results": {{}}}}\'\n')
+    (repo / "a").symlink_to("plain")
+    (repo / "b").symlink_to("../other/dir")
+    _git(repo, "add", "-A")
+
+    res = _run(_SECRET, repo, "a", "b", env_extra=env)
+
+    assert res.returncode == 0, _out(res)
+    (argv,) = record.read_text().splitlines()
+    assert "--no-verify" in argv.split()
+    # One file per link already covers this filter; the flag is a second guard.
+    assert "detect_secrets.filters.heuristic.is_indirect_reference" in argv.split()
+    assert argv.split()[-2:] == ["link-0.txt", "link-1.txt"]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["true;# <<EOF", "mapfile -t a", "EOF"],
+        ["(# <<EOF", "mapfile -t a", "EOF", ")"],
+        ["x=$(( (1 + (2 + 3)) << SHIFT ))", "mapfile -t a", "SHIFT"],
+    ],
+)
+def test_bash_check_is_not_misled_by_a_comment_or_a_shift(repo, lines):
+    res = _bash_check(repo, *lines)
+
+    assert res.returncode == 1, _out(res)
+
+
+def test_bash_check_fails_when_the_scanner_does(repo, tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "python3").write_text(
+        "#!/usr/bin/env bash\n"
+        '[[ "$2" == *bash_check_scan.py ]] && exit 3\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    (stubs / "python3").chmod(0o755)
+    (repo / "a.sh").write_text("#!/usr/bin/env bash\n")
+    path = str(stubs) + os.pathsep + os.environ["PATH"]
+
+    res = _run(_BASH_CHECK, repo, "a.sh", env_extra={"PATH": path})
+
+    assert res.returncode == 1, _out(res)
+    assert "GATE FAIL: bash_check_scan.py exited 3 on a.sh" in res.stdout
+
+
+def test_a_name_with_a_newline_stays_on_one_line(repo):
+    (repo / "a\nb.sh").write_text("#!/bin/sh\nmapfile a\n")
+    (repo / "c\nd.py").write_text('p = "' + "/home/" + 'somedev/x"\n')
+
+    shell = _run(_BASH_CHECK, repo, "a\nb.sh")
+    port = _run(_PORTABILITY, repo, "c\nd.py")
+
+    assert "  a?b.sh: non-bash shebang" in shell.stdout, _out(shell)
+    assert "  a?b.sh:2: " in shell.stdout
+    assert "c?d.py:1:" in port.stdout, _out(port)

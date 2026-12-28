@@ -47,6 +47,9 @@ FAIL=1
 hos_changeset_parse bash_check "$@" || exit $HOS_CHANGESET_EXIT
 hos_changeset_summary bash_check
 
+# A name from the PR, safe to print: control characters become "?".
+_show() { printf '%s' "${1//[[:cntrl:]]/?}"; }
+
 FILES=()
 PROJECT_WIDE=false
 # INV-SELECTOR: switch on STATUS, never on ${#FILES[@]} (#1759).
@@ -114,17 +117,17 @@ for f in "${SH_FILES[@]}"; do
             ;;
         "#!/"*)
             # some other shebang (#!/bin/sh, #!/usr/bin/env zsh, etc.)
-            SHEBANG_FAILS+=("$f: non-bash shebang: $first_line")
+            SHEBANG_FAILS+=("$(_show "$f"): non-bash shebang: $(_show "$first_line")")
             ERRORS=$((ERRORS + 1))
             ;;
         "")
             # empty first line or empty file — no shebang
-            SHEBANG_FAILS+=("$f: no shebang (use #!/usr/bin/env bash or # shellcheck shell=bash for sourced scripts)")
+            SHEBANG_FAILS+=("$(_show "$f"): no shebang (use #!/usr/bin/env bash or # shellcheck shell=bash for sourced scripts)")
             ERRORS=$((ERRORS + 1))
             ;;
         *)
             # comment or other non-shebang first line (no #!/) — warn
-            SHEBANG_FAILS+=("$f: no shebang on line 1 (use #!/usr/bin/env bash or # shellcheck shell=bash for sourced scripts)")
+            SHEBANG_FAILS+=("$(_show "$f"): no shebang on line 1 (use #!/usr/bin/env bash or # shellcheck shell=bash for sourced scripts)")
             ERRORS=$((ERRORS + 1))
             ;;
     esac
@@ -132,7 +135,12 @@ for f in "${SH_FILES[@]}"; do
     # ── 2. Bash-3.2 unsafe-construct check ───────────────────────────────────
     # Python gives reliable regex and line numbers (grep -nP is not available
     # on BSD). -I: never import from the repo being scanned (#2734).
-    hits=$(python3 -I "$_GATES_DIR/bash_check_scan.py" "$f")
+    rc=0
+    hits=$(python3 -I "$_GATES_DIR/bash_check_scan.py" "$f") || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        echo "GATE FAIL: bash_check_scan.py exited ${rc} on $(_show "$f") — see the error above"
+        exit $FAIL
+    fi
     if [[ -n "$hits" ]]; then
         UNSAFE_HITS+=("$hits")
         ERRORS=$((ERRORS + 1))

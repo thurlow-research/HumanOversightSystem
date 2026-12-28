@@ -195,14 +195,14 @@ elif [[ $DIR_COUNT -gt 0 ]]; then
 fi
 
 # Stand-ins for what detect-secrets cannot read in place go in a folder of
-# their own: link targets (one line per link) and, below, non-UTF-8 files.
+# their own: link targets (one file per link) and, below, non-UTF-8 files.
 COPY_DIR=""
 _make_copy_dir() {
     [[ -z "$COPY_DIR" ]] || return 0
     COPY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/detect_secrets_copies_XXXXXX")
     _TMP_CLEANUP+=("$COPY_DIR")
 }
-LINK_FILE="link-targets.txt"
+LINK_STANDINS=()
 if [[ ${#LINKS[@]} -gt 0 ]]; then
     _make_copy_dir
     for l in "${LINKS[@]}"; do
@@ -211,13 +211,12 @@ if [[ ${#LINKS[@]} -gt 0 ]]; then
             UNREAD=1
             target=""
         fi
-        # Newlines would shift the line numbers; detect-secrets silently skips a
-        # whole file that is not valid text.
-        # The prefix stops INI parsing, which would let one target change how
-        # the others are read. Allowlist pragmas are turned off at the scan.
-        printf 'link ' >> "$COPY_DIR/$LINK_FILE"
-        printf '%s' "$target" | LC_ALL=C tr '\n\r\200-\377' ' ' >> "$COPY_DIR/$LINK_FILE"
-        printf '\n' >> "$COPY_DIR/$LINK_FILE"
+        # A file for each link, so that no target changes how another is read.
+        # The prefix stops INI parsing. detect-secrets silently skips a file
+        # that is not valid text.
+        standin="link-${#LINK_STANDINS[@]}.txt"
+        LINK_STANDINS+=("$standin")
+        printf 'link %s\n' "$target" | LC_ALL=C tr '\r\200-\377' ' ' > "$COPY_DIR/$standin"
     done
 fi
 
@@ -290,8 +289,8 @@ _scan_list() {
     while IFS= read -r line; do
         # A finding on a stand-in is reported under what it stands for.
         if [[ "$DS_CWD" != "." ]]; then
-            if [[ "$line" =~ ^\ \ link-targets\.txt:([0-9]+)(\ .*)$ ]]; then
-                line="  target of link $(_show "${LINKS[$((BASH_REMATCH[1] - 1))]}")${BASH_REMATCH[2]}"
+            if [[ "$line" =~ ^\ \ link-([0-9]+)\.txt:[0-9]+(\ .*)$ ]]; then
+                line="  target of link $(_show "${LINKS[${BASH_REMATCH[1]}]}")${BASH_REMATCH[2]}"
             elif [[ "$line" =~ ^\ \ ([0-9]+)(\.[A-Za-z0-9_]+)?:([0-9]+)(\ .*)$ ]]; then
                 line="  $(_show "${COPY_SOURCES[${BASH_REMATCH[1]}]}"):${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
             fi
@@ -375,9 +374,13 @@ if [[ -n "$DETECT_SECRETS" ]]; then
     COPY_SOURCES=()
     _copy_non_utf8_files
     # It also drops a path outside its cwd, so stand-ins are scanned in their folder.
-    # A link has no comment syntax, so no allowlist pragma counts in its target.
+    # A link target is not code: no allowlist pragma counts in it, no value is
+    # an indirect reference, and nothing is verified (a rejected key is dropped).
     if [[ ${#LINKS[@]} -gt 0 ]]; then
-        _scan_list "$COPY_DIR" --disable-filter detect_secrets.filters.allowlist.is_line_allowlisted "$LINK_FILE"
+        _scan_list "$COPY_DIR" --no-verify \
+            --disable-filter detect_secrets.filters.allowlist.is_line_allowlisted \
+            --disable-filter detect_secrets.filters.heuristic.is_indirect_reference \
+            "${LINK_STANDINS[@]}"
     fi
     if [[ ${#COPY_ARGS[@]} -gt 0 ]]; then _scan_list "$COPY_DIR" "${COPY_ARGS[@]}"; fi
     if [[ ${#PLAIN_FILES[@]} -gt 0 ]]; then _scan_list . "${PLAIN_FILES[@]}"; fi
@@ -414,15 +417,14 @@ else
         fi
         if [[ ${#LINKS[@]} -gt 0 ]]; then
             rc=0
-            MATCHES=$(grep -aniE "$pattern" -- "$COPY_DIR/$LINK_FILE") || rc=$?
+            (cd "$COPY_DIR" && grep --null -aliE "$pattern" -- "${LINK_STANDINS[@]}") > "$HITS" || rc=$?
             if [[ $rc -ge 2 ]]; then UNREAD=1; fi
-            if [[ -n "$MATCHES" ]]; then
-                # Name the link; never print its target.
-                while IFS=: read -r n _; do
-                    echo "POTENTIAL SECRET: in the target of link $(_show "${LINKS[$((n - 1))]}")"
-                done <<< "$MATCHES"
+            # Name the link; never print its target.
+            while IFS= read -r -d '' f; do
+                n=${f#link-}
+                echo "POTENTIAL SECRET: in the target of link $(_show "${LINKS[${n%.txt}]}")"
                 FOUND=1
-            fi
+            done < "$HITS"
         fi
     done
     if [[ $FOUND -eq 0 && $UNREAD -eq 0 && -z "$NOT_CHECKED" ]]; then

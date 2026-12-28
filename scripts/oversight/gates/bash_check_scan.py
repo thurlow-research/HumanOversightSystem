@@ -11,6 +11,8 @@ import re
 import sys
 
 path = sys.argv[1]
+# The name as printed: a control character in it must not start a new line.
+name = "".join(c if c.isprintable() else "?" for c in path)
 
 # Bash-4+-only constructs — name and description.
 UNSAFE_DECL_A = re.compile(r"^\s*declare\s+-[a-zA-Z]*A[a-zA-Z]*\b")
@@ -23,7 +25,7 @@ UNSAFE_LOWER = re.compile(r"(?<!\\)(?:\\\\)*\$\{[a-zA-Z_][a-zA-Z0-9_]*,,")
 # Heredoc open: << or <<- , an optional backslash or quote, then the marker.
 # A here-string, with three < signs, is not one.
 HEREDOC_START = re.compile(r"""(?<!<)<<(?!<)-?\s*\\?['"]?([A-Za-z_][A-Za-z0-9_.-]*)""")
-COMMENT_START = re.compile(r"(^|\s)#")
+COMMENT_START = re.compile(r"(^|[\s;&|()<>])#")
 # A heredoc operator with a quoted marker (kept), a complete quoted string
 # (blanked), or an escaped character (kept).
 QUOTED = re.compile(r'''(?P<keep><<-?\s*(?:'[^']*'|"[^"]*")|\\.)|'[^']*'|"(?:\\.|[^"\\])*"''')
@@ -59,8 +61,10 @@ def heredoc_marker(line):
     if not m:
         return None
     before = line[: m.start()]
-    # Not a heredoc: a shift inside arithmetic, or text in a trailing comment.
-    if before.rfind("((") > before.rfind("))") or COMMENT_START.search(before):
+    # Not a heredoc: a shift inside arithmetic (two or more brackets still open
+    # from the first "((" on), or text in a trailing comment.
+    arithmetic = before[before.find("((") :] if "((" in before else ""
+    if arithmetic.count("(") - arithmetic.count(")") >= 2 or COMMENT_START.search(before):
         return None
     return m.group(1)
 
@@ -68,7 +72,7 @@ def heredoc_marker(line):
 try:
     lines = [raw.rstrip() for raw in open(path, errors="replace")]
 except OSError as exc:
-    print(f"  {path}: cannot read this file ({exc.strerror}), so it was not checked")
+    print(f"  {name}: cannot read this file ({exc.strerror}), so it was not checked")
     sys.exit(0)
 
 found: list[str] = []
@@ -78,7 +82,7 @@ def check(first, last):
     for index in range(first, last):
         msg = check_line(lines[index])
         if msg:
-            found.append(f"  {path}:{index + 1}: {msg}")
+            found.append(f"  {name}:{index + 1}: {msg}")
             found.append(f"    {lines[index]}")
 
 

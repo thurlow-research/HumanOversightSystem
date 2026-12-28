@@ -89,14 +89,16 @@ PAT = re.compile(
 )
 found = []
 for p in sys.argv[1:]:
+    # The name as printed: a control character in it must not start a new line.
+    name = "".join(c if c.isprintable() else "?" for c in p)
     try:
         for i, line in enumerate(open(p, errors='replace'), 1):
             if PAT.search(line):
-                found.append(f"{p}:{i}: {line.rstrip()}")
+                found.append(f"{name}:{i}: {line.rstrip()}")
     except IsADirectoryError:
         pass
     except OSError as exc:
-        found.append(f"{p}: cannot read this file ({exc.strerror}), so it was not checked")
+        found.append(f"{name}: cannot read this file ({exc.strerror}), so it was not checked")
 print('\n'.join(found))
 PYEOF
 ) || { echo "GATE FAIL: portability check script error (Python unavailable?)"; exit $FAIL; }

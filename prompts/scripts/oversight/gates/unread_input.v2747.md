@@ -221,3 +221,25 @@ Do not change run_gates.sh: names that begin with "-" are already refused with e
 Tests for 1, 2 and 4, each failing on revert. Run the test files you touch and the run_gates tests, black,
 isort, flake8, mypy. Append a few lines to coder-report.md, then write .claudetmp/2747b/r5.done last.
 ```
+
+## Prompt, round 6
+
+```
+Round 6, small and last. Your work is committed at 49ffdb6b6. Commit nothing; same rules as before. Sources:
+.claudetmp/second-review/step2747-gates-20261228T135258.md and F8/F9 in step2747-gates-security.md.
+1. secret_scan.sh, link text: one link can still mask another. Write ONE stand-in file per link, not one line
+   per link, and add two flags to that call: --no-verify, and
+   --disable-filter detect_secrets.filters.heuristic.is_indirect_reference (keep the allowlist one). Keep the
+   "link " prefix. Name the stand-ins so that a finding maps back to its link, and simplify the mapping if you
+   can. Tests: the two F8 pairs, the AWS shape of F9 with the check stubbed or by asserting --no-verify in the
+   arguments (no test may reach the network), and ordinary targets that still pass.
+2. bash_check_scan.py: a comment also starts after ; & | ( ) < or >, as in `true;# <<EOF`. A shift inside nested
+   parentheses, x=$(( (1 + (2 + 3)) << SHIFT )), is not a heredoc: from the first "((" on, count the brackets
+   still open and treat two or more as arithmetic.
+3. bash_check.sh: when the scanner exits non-zero, print GATE FAIL with the reason and exit 1.
+4. bash_check.sh, bash_check_scan.py and portability_check.sh: control characters in a printed file name become
+   "?", as in secret_scan.sh. A name with a newline must not start a new line in the log.
+5. Apply .claudetmp/2747b/unit-test-kill-r4.patch, adjusted where needed.
+Tests for 1 to 4, each failing on revert. Run the test files you touch and the run_gates tests, black, isort,
+flake8, mypy. Append a few lines to coder-report.md, then write .claudetmp/2747b/r6.done last.
+```
