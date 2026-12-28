@@ -1,6 +1,6 @@
 # Technical design: gates must not pass on input they did not read (#2747, part 2)
 
-**Status:** revision 5, approved by the architect after four rounds of review (section 7). One decision is left for the human, on the S4 code PR: section 2.5.
+**Status:** revision 6, approved by the architect after six rounds of review (section 7). Two decisions are left for the human: allowlist comments, on the S4 code PR (section 2.5), and keys added and removed inside a range, on the S2 code PR (section 3).
 **Trigger:** design review after two overseer bounces (#2209 ruling, 2026-12-26): PR #2754 at `1524a9f50` and PR #2756 at `32881e43f` ("r2" below).
 **Question:** "What in our design should we reconsider?"
 **Redesign count for this slice:** 1 of 2.
@@ -170,8 +170,8 @@ Deleting a NUL can also join a key to the text beside it, and some formats are f
 | `typed/N<suffix>` | the cleaned bytes of input `N` | detect-secrets' normal pass |
 | `raw/N.txt` | `x ` and then the cleaned bytes | the plain-text pass. The `x ` stops INI parsing and keeps line numbers |
 | `typed/marker.txt`, `raw/marker.txt` | a made-up AWS key id, built at run time | proof that each pass read its folder |
-| `inputs.json` | for each `N`: path, source (`working copy`, `git object`, `link`), size; from S4 also `excused` | reporting |
-| `names.txt` | the printable name for each `N`, one per line | the shell fallback |
+| `inputs.json` | for each `N`: path, source (`working copy`, `git object`, `link target`, `link target in git`), size; from S4 also `excused` | reporting |
+| `names.txt` | the printable name for each `N`, with its source as in step 3, one per line | the shell fallback |
 | `totals` | the number of inputs, and the size of the larger folder in MiB, rounded up | "nothing to scan" and the time limit |
 
 - The suffix is the one `os.path.splitext` gives for the last part of the name, if it matches `\.[A-Za-z0-9_]{1,16}$`. Otherwise there is none. A link always gets `.txt`.
@@ -210,8 +210,8 @@ secret_scan_logic.py filter --inputs <dir>     # reads <dir>/typed.json, <dir>/r
 secret_scan_logic.py filter                    # stdin, unchanged
 ```
 
-- Run the known-benign rules once **for each copy**, with its real path and its own text from `<dir>`, without the `x ` that was added to a `raw` copy. Only then remove duplicates: report the same path, line and type once, and report it if any copy keeps it. Two copies of one path can differ, and the text of one must not excuse the other (tested).
-- Name the source for anything but a working copy: `a.txt (git object):3`, `link (link target):1`.
+- Run the known-benign rules once **for each copy**, with its real path and its own text from `<dir>`, without the `x ` that was added to a `raw` copy. Only then remove duplicates: report the same path, source, line and type once, and report it if any copy keeps it. So the two passes, and the `N` and `Ns` copies, of one input give one finding, but a key in both the git object and the working copy is reported for both. Two copies of one path can differ, and the text of one must not excuse the other (tested).
+- Name the source for anything but a working copy: `a.txt (git object):3`, `link (link target):1`, `link (link target in git):1`.
 - A result for an unknown `N` is a failure (exit 2), never dropped.
 - Each pass must report its marker file. If one doesn't, exit 2. The marker is then left out of the report and the counts.
 - Run this step from the caller's folder, not from `<dir>`: the `head_sha` rule asks git about the commit.
@@ -258,7 +258,11 @@ secret_scan_logic.py filter                    # stdin, unchanged
 They run tools on real files, so they keep reading the working copy. Refuse if it isn't what is staged, but compare the bytes ourselves instead of asking git.
 
 - Add `changeset_logic.py staged-differs`. It reads the same `git diff --cached --raw` as the collector (section 2.3), and hashes the raw bytes of each working copy (or the link's target) as a git blob. Use sha1 for a 40-digit id and sha256 for a 64-digit id. Skip submodules. A missing file, a different kind of entry or a merge conflict counts as different.
-- **Staged links.** The gates follow a link and read its target (tested), so the link's text isn't enough. The target must be a regular file in the repository, reached without a second link, and its bytes must match its own index entry. Otherwise the link counts as different. A broken link or a link to a folder is skipped, because no gate reads it.
+- **Staged links.** The gates follow a link and read its target (tested), so the link's text isn't enough. Start at the top of the repository and follow the link's own folder and then its target, one path part at a time. Do this twice: once in the index, once on disk. In the index, a folder is a path with entries below it.
+  - **The link counts as different unless both walks end at the same regular file, and the bytes on disk match its index entry.**
+  - **There are only two exceptions,** both skipped because no gate reads them: both walks find nothing (a broken link), or both end at a folder. The top folder is a folder too.
+  - A walk fails, and the link counts as different, if it meets a second link, a submodule, a merge conflict, a part that can't be read or anything else that isn't a regular file or a folder, if it leaves the repository, or if the target is an absolute path. This holds for every part of the path, not only the last.
+  - Don't shorten `d/../a` to `a` first: if `d` is missing on disk, the link is broken there.
 - Output: the paths that differ, NUL-separated. Exit 0 = none, 1 = some, 2 = could not compare.
 - `hos_changeset_parse` calls it for `--staged`, before missing files are dropped. For 1 or 2 it ends with exit 3. So `run_gates.sh --staged` stops there, before any gate runs, and `secret_scan.sh --staged` alone still scans. This replaces the `git diff` inside r2's `_hcs_require_staged_unchanged`.
 - Message: `the working copy differs from the staged version of: <paths>. Stage or stash the change, or use --diff HEAD to check the working copy.`
@@ -278,7 +282,7 @@ They run tools on real files, so they keep reading the working copy. Refuse if i
 - **The collector does the matching,** with the input's original bytes in hand, and records `excused` in `inputs.json`. The report only reads that. So the git helper, the path rules and the selector are the same as for the inputs, and no path is read again.
 - **The id** is a git blob id in the repository's own format (sha1 or sha256). `git hash-object --no-filters <file>` prints it for a working copy. If the working copy and the staged copy differ, each needs its own entry.
 - **The path** is as git writes it, relative to the top. Blank lines and lines that start with `#` are ignored.
-- **Where the list is read from:** the regular file of that name at the top of the repository, from the index for `--staged` and otherwise from the checked-out `HEAD`. Never from the working copy or the current folder. No such entry in git, no commit yet, or no repository means no exceptions. A link, a merge conflict, a line that can't be parsed or a git failure is exit 2.
+- **Where the list is read from:** the regular file of that name at the top of the repository, from the index for `--staged` and otherwise from the checked-out `HEAD`. Never from the working copy or the current folder. Nothing in git at that path, no commit yet, or no repository means no exceptions. Anything there that isn't a regular file is exit 2: a link, a submodule, a merge conflict or a folder. Git lists no entry for a folder itself, so look through the whole list (`git ls-files -s -z`, or `git ls-tree -r -z --full-tree HEAD`) for entries below the path too. A line that can't be parsed or a git failure is also exit 2.
 - **Trying an entry locally:** stage the file and the entry, and run `secret_scan.sh --staged`. For the other selectors, commit the entry first. An entry that is only on disk has no effect, and the failure message says so.
 - **What this does not stop:** a PR can add its own entry, and the scan in CI then passes. The human approval that `contract/**` needs is what stops the merge. A key that was already pushed is exposed in any case and must be revoked. Reading the list from the base commit would close this (Codex: medium; ours: low). It belongs to the base-commit work on #2747, because the PR can change the code that reads the list as well.
 
@@ -403,6 +407,7 @@ Use real gates in scratch repositories. Build test keys at run time, so that our
 | Submodule | A non-empty submodule folder beside a key in a non-ASCII name: left out, and the key is found. |
 | Names | Line break, quote, leading `-`, two files with the same name in different folders: right name in the output, no control characters. |
 | Known-benign rule | The `head_sha` exemption still works through `--inputs`, and reads the scanned copy. The hidden finding shows the real path. If the index copy qualifies and the working copy holds another value on that line, it fails; also the other way round. A rule sees line 1 of a `raw` copy without the `x `. |
+| Duplicates | A file whose staged and working copies differ but hold the same key on the same line, and a link whose two targets do: reported once for each source, also by the fallback. One input that holds a NUL and a key that both passes find: reported once. |
 | Stamps | A clean stamp passes. A stamp with a key fails. |
 | Tool failures | git fails, detect-secrets exits 2, times out, prints bad JSON, or returns an empty result with exit 0 (no marker); the collector crashes, is killed or times out: exit 1, never `NOT CHECKED`. `<dir>` is gone after each of these and after SIGTERM. |
 | Time limit | A stub that needs longer than `GATE_TIMEOUT` passes when the input is large and fails when it is small. |
@@ -417,7 +422,7 @@ In `test_scan_gates_empty_args.py`, change only the tests that expect a folder a
 | Bug class | Cases |
 |---|---|
 | Comparison misled | File, link, deleted file, `assume-unchanged`, `skip-worktree`, clean filter, file replaced by a link, merge conflict: exit 3 and named, also with `diff.relative=true`, for `run_gates.sh`, `bash_check.sh` and `portability_check.sh`. |
-| Staged links | Target changed on disk, untracked, outside the repository, or itself a link: exit 3. Target unchanged, broken link, link to a folder: no refusal. |
+| Staged links | Target changed on disk, **deleted on disk only, replaced on disk by a folder**, untracked, removed from the index only, outside the repository, absolute, in a submodule, or itself a link: exit 3. A folder on the way that is a link, in the index or on disk; `d/../a` with `d` deleted on disk only; a folder target deleted on disk only: exit 3. Target unchanged, also for a link in a subfolder: no refusal. Broken, or a link to a folder, in the index **and** on disk: no refusal. |
 | No false refusal | No later change; file only touched; an unstaged change in a file that isn't staged; a staged deletion; a submodule. |
 | Hash format | A repository with sha256 object ids. |
 | git fails | Exit 3 for the comparison and for the second listing. |
@@ -427,7 +432,7 @@ In `test_scan_gates_empty_args.py`, change only the tests that expect a folder a
 | Bug class | Cases |
 |---|---|
 | Comment excuses a key | Known-format key with the comment on its line or the line before, working copy and staged: fails. A random string with the comment: passes. |
-| Exceptions | Matching id and path: passes, and the finding is printed. One changed byte, another path, or a password in the normal pass: fails. Working copy listed, different staged copy: fails. Entry only on disk, or in a subfolder: no effect. Entry staged: counts for `--staged` only. Bad line, merge conflict in the list, or the list is a link: exit 1. `./a` and `--all` match the entry `a`. A sha256 repository works. No list: no exceptions. |
+| Exceptions | Matching id and path: passes, and the finding is printed. One changed byte, another path, or a password in the normal pass: fails. Working copy listed, different staged copy: fails. Entry only on disk, or in a subfolder: no effect. Entry staged: counts for `--staged` only. Bad line, merge conflict in the list, or the list is a link, a folder or a submodule, in the index and in `HEAD`: exit 1. `./a` and `--all` match the entry `a`. A sha256 repository works. No list: no exceptions. |
 
 For each slice, undo each guard in a copy and check that a test fails. Do this in the first review round.
 
@@ -528,7 +533,7 @@ The exceptions list is read from git, and entries match the recorded id of the o
 
 ### Round 5, 2026-12-28
 
-**Verdict: APPROVED**, for revision 5. This is the last round for this document. The two outside reviews of revision 4 raised points of these kinds:
+**Verdict: APPROVED**, for revision 5. It was meant to be the last round for this document (see round 6). The two outside reviews of revision 4 raised points of these kinds:
 
 | Point | Ruling |
 |---|---|
@@ -536,5 +541,16 @@ The exceptions list is read from git, and entries match the recorded id of the o
 | Keys removed inside a range | Not a breach of rule 1. Stated, open, follow-up on #2747. The human decides on the S2 PR |
 | Exceptions list | Simplified: the collector matches, the report reads a flag |
 | S2 against S3, folders, missing objects, equal copies | Accepted and clarified |
-| Staged links to scripts | Accepted: the target must match its index entry |
+| Staged links to scripts | Accepted: the target must match its index entry. Its exception for broken links and folders was wrong; replaced in round 6 |
 | A PR's own exception passes CI | Open, low. Belongs to the base-commit work |
+
+### Round 6, 2026-12-28
+
+**Verdict: APPROVED**, for revision 6. The send-back on PR #2758 allowed this one round, for four corrections. It corrects the current design, so this is still redesign 1 of 2.
+
+| Point | Ruling |
+|---|---|
+| Staged links (high) | Accepted. "Broken" and "folder" were decided from disk, so a deleted target hid a link that works in the commit. The index and the disk must now agree, and "different" is the default. Tested in scratch repositories against a clean checkout of the index, with named and random cases: no link was let through that reads differently there |
+| Duplicate findings | Accepted: the source is part of the key. A link's text in git now has its own source name, or its two copies would still merge |
+| Exceptions file | Accepted: only a regular file is read. A folder shows up through the entries below it |
+| Status line | Corrected: two decisions for the human |
