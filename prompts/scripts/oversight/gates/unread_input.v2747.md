@@ -243,3 +243,57 @@ Round 6, small and last. Your work is committed at 49ffdb6b6. Commit nothing; sa
 Tests for 1 to 4, each failing on revert. Run the test files you touch and the run_gates tests, black, isort,
 flake8, mypy. Append a few lines to coder-report.md, then write .claudetmp/2747b/r6.done last.
 ```
+
+## Prompt, round 7
+
+The overseer bounced PR #2754 on two high findings. The worker sent `coder` this brief:
+
+```
+Round 7: fix the two high findings from the overseer's bounce of PR #2754, and nothing else. Branch
+worker-2747-gates-unread-input-r2-261228152002-2288229 is checked out at 1524a9f50 (your round 6 work). Do not
+switch branches, stash or commit. Do not touch prompts/**, .claude/agents/** or .github/**. Tier HIGH: protected
+gate files. bash 3.2 safe.
+
+1. scripts/oversight/gates/bash_check_scan.py, QUOTED. In `read x <<<"a <<EOF"` the "keep" branch takes the last
+   two < of the here-string for a heredoc operator, so the string is not blanked and later lines are skipped.
+   Guard it: (?P<keep>(?<!<)<<(?!<)-?\s*(?:'[^']*'|"[^"]*")|\\.)
+   Tests, added to the existing parametrised lists: the double-quoted and the single-quoted here-string, each
+   followed by a mapfile line and a line with only EOF, are reported; a heredoc with a quoted marker (both quote
+   kinds) still has its body skipped.
+
+2. scripts/oversight/lib/changeset.sh, the staged branch of hos_changeset_parse. --staged takes its paths from the
+   index, but every gate reads the working copy, so a file that was staged with a key and then cleaned passes. When
+   a staged path's working copy differs from its staged version, end with _hcs_fatal and exit code 3. Name every
+   such path (control characters shown as "?") and say to stage or stash the change. Doing it here covers
+   secret_scan.sh --staged and run_gates.sh --staged in one place, and the other gates too.
+   - Compare only the candidate paths (the ACMRT list), before the existence filter drops any of them:
+       git --literal-pathspecs diff --name-only -z --no-renames --ignore-submodules=dirty -- <candidates>
+     Keep every flag. Without --no-renames, a staged file deleted from the working copy can be listed under
+     another file's name. .claudetmp/2747b/probe-staged.sh shows the cases.
+   - Skip the call when there are no candidates: with no path it compares the whole tree.
+   - If git fails, that is also an exit 3. A list that could not be read is never "no differences". Do not lose
+     git's exit status, and do not read NUL-delimited output through $( ).
+   - --diff and --step do not change. An unstaged change in a file that is not staged does not matter.
+   Update the --staged line and the exit code lines in hos_changeset_usage, the header of run_gates.sh, and any
+   comment that is now wrong. docs/OVERSIGHT-RUNBOOK.md near line 343 mentions secret_scan.sh --staged: add one
+   short sentence there on the new failure.
+   Tests, through the real gates in scratch repos, for BOTH secret_scan.sh --staged and run_gates.sh --staged (see
+   how the existing run_gates tests copy it): a link and an ordinary file, each staged with a key and then
+   cleaned, fail and are named, and the key is not printed; a staged file deleted from the working copy fails; the
+   same with an unrelated `git add -N` copy of its content, which is the --no-renames case; a staged file with no
+   later change passes, also when another tracked file has an unstaged change; a staged deletion alone still ends
+   as it does today; a git failure in the comparison fails. Share repos to keep it quick.
+
+LEAVE ALONE, they are recorded on #2747: heredoc text inside a quote that spans lines, `mapfile\` before a line
+break, directory arguments, `$( ((a=1)) )` with a shift, files_forwarded, temporary names in suppressed findings.
+
+RUN in the foreground: tests/oversight/test_gates_unread_input.py, test_scan_gates_empty_args.py,
+test_gate_arg_grammar.py, test_gate_diff_parity.py, test_run_gates_changeset.py and test_run_gates_artifact.py, at
+most 4 at once, each with its own TMPDIR and HOS_TMP_DIR, with scripts/oversight/.venv/bin/python -m pytest -q
+-p no:cacheprovider. Then shellcheck on the changed scripts; black, isort, flake8 and mypy on the changed Python
+as the gates run them. Reversion checks in a copy from mktemp -d (remove it after): the regex guard, the whole
+staged check, --no-renames, the git-failure branch. Each must make a test fail.
+
+REPORT: append to .claudetmp/2747b/coder-report.md and reply briefly with files changed, tests, reversion results,
+deviations, anything skipped, and the AGENTS.md self-flag (RISK/CONFIDENCE/BLAST RADIUS). Finish before you reply.
+```

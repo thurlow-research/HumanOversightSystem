@@ -341,6 +341,7 @@ bash scripts/oversight/gates/type_check.sh [changed files...]
 # Secret detection
 bash scripts/oversight/gates/secret_scan.sh [changed files...]
 # or with staged files: bash scripts/oversight/gates/secret_scan.sh --staged
+# (--staged fails if a staged file's working copy differs: stage or stash the change)
 
 # Security scan (bandit, HIGH severity = blocking; file-scoped, offline)
 bash scripts/oversight/gates/security_scan.sh [changed files...]

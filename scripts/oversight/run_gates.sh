@@ -12,7 +12,8 @@
 #                                                       "base...head" range)
 #   ./scripts/oversight/run_gates.sh --step <n>       (step N's recorded
 #                                                       commit range)
-#   ./scripts/oversight/run_gates.sh --staged
+#   ./scripts/oversight/run_gates.sh --staged       (each staged path's working
+#                                                       copy must match it)
 #   ./scripts/oversight/run_gates.sh --help
 #
 # Selectors are mutually exclusive (--all/--diff/--staged/explicit paths
@@ -36,7 +37,8 @@
 #   0   every gate ran clean, or nothing was checked (see case 2 above)
 #   1   one or more non-suspended gates failed
 #   2   usage error — the argv was malformed; nothing ran
-#   3   resolution error — the changeset could not be determined; nothing ran
+#   3   resolution error — the changeset could not be determined, or --staged
+#       found a working copy that differs from the staged version; nothing ran
 #
 # Output:
 #   .claudetmp/oversight/validators/gate-results.json

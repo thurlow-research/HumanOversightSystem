@@ -970,6 +970,8 @@ def test_all_fails_when_only_the_file_listing_fails(repo, tmp_path):
     [
         ['echo "a \\" <<EOF"', "mapfile -t a < f", "EOF"],
         ['bash -c "cat f | mapfile"'],
+        ['read x <<<"a <<EOF"', "mapfile -t a < f", "EOF"],
+        ["read x <<<'a <<EOF'", "mapfile -t a < f", "EOF"],
     ],
 )
 def test_bash_check_reads_the_line_beside_quotes(repo, lines):
@@ -984,6 +986,8 @@ def test_bash_check_reads_the_line_beside_quotes(repo, lines):
     [
         ["echo \\' ; cat <<EOF ; echo \\'", "mapfile -t a", "EOF"],
         ['echo "x"# <<EOF', "mapfile -t a", "EOF"],
+        ["cat <<'EOF'", "mapfile -t a", "EOF"],
+        ['cat <<"EOF"', "mapfile -t a", "EOF"],
     ],
 )
 def test_bash_check_skips_a_body_beside_quotes(repo, lines):
@@ -1272,3 +1276,127 @@ def test_a_name_with_a_newline_stays_on_one_line(repo):
     assert "  a?b.sh: non-bash shebang" in shell.stdout, _out(shell)
     assert "  a?b.sh:2: " in shell.stdout
     assert "c?d.py:1:" in port.stdout, _out(port)
+
+
+# ── --staged: the gates read the working copy ────────────────────────────────
+
+_DIFFERS = "the working copy differs from the staged version of: "
+
+
+@pytest.fixture(scope="module")
+def staged_gates(tmp_path_factory):
+    """One copy of the gates, with secret_scan the only gate run_gates runs."""
+    copy = _gate_copy(tmp_path_factory.mktemp("staged"), "").parent
+    for gate in copy.glob("*.sh"):
+        if gate.name not in ("secret_scan.sh", "check_suspension.sh"):
+            gate.unlink()
+    return {
+        "secret_scan": copy / "secret_scan.sh",
+        "run_gates": copy.parent / "run_gates.sh",
+    }
+
+
+@pytest.fixture(params=["secret_scan", "run_gates"])
+def staged(request, staged_gates, tmp_path):
+    """Run one of the two gates with --staged."""
+
+    def run(root: Path, **env: str) -> subprocess.CompletedProcess:
+        env = {"HOME": str(tmp_path), **env}
+        if _DETECT_SECRETS and (_VENV_BIN / "detect-secrets").exists():
+            env["HOS_DETECT_SECRETS_BIN"] = str(_VENV_BIN / "detect-secrets")
+        return _run(staged_gates[request.param], root, "--staged", env_extra=env)
+
+    return run
+
+
+def test_staged_files_cleaned_after_staging_fail(repo, staged):
+    (repo / "lnk").symlink_to(f"no/{_KEY}")
+    (repo / "a.py").write_text(_SECRET_LINE)
+    _git(repo, "add", "lnk", "a.py")
+    (repo / "lnk").unlink()
+    (repo / "lnk").symlink_to("ok.py")
+    (repo / "a.py").write_text("x = 1\n")
+
+    res = staged(repo)
+
+    assert res.returncode == 3, _out(res)
+    assert _DIFFERS + "a.py, lnk " in res.stderr
+    assert _KEY not in _out(res)
+    assert "GATE PASS" not in res.stdout
+
+
+def test_a_staged_file_deleted_from_the_working_copy_fails(repo, staged):
+    (repo / "g\no.py").write_text(_SECRET_LINE)
+    _git(repo, "add", "-A")
+    (repo / "g\no.py").unlink()
+
+    alone = staged(repo)
+    # An untracked-but-intended copy must not pair with it as a rename.
+    (repo / "copy.py").write_text(_SECRET_LINE)
+    _git(repo, "add", "-N", "copy.py")
+    beside_a_copy = staged(repo)
+
+    for res in (alone, beside_a_copy):
+        assert res.returncode == 3, _out(res)
+        assert _DIFFERS + "g?o.py " in res.stderr
+
+
+@needs_detect_secrets
+def test_a_staged_file_with_no_later_change_passes(repo, staged):
+    (repo / "a.py").write_text("x = 1\n")
+    _git(repo, "add", "a.py")
+
+    alone = staged(repo)
+    (repo / "ok.py").write_text(_SECRET_LINE)
+    beside_an_unstaged_change = staged(repo)
+
+    for res in (alone, beside_an_unstaged_change):
+        assert res.returncode == 0, _out(res)
+
+
+def test_a_staged_deletion_alone_is_still_not_checked(repo, staged):
+    _git(repo, "rm", "-q", "ok.py")
+    (repo / "untracked.py").write_text(_SECRET_LINE)
+
+    res = staged(repo)
+
+    assert res.returncode == 0, _out(res)
+    assert "NOT CHECKED" in res.stdout
+    assert _DIFFERS not in res.stderr
+
+
+def _git_stub(tmp_path: Path, body: str) -> str:
+    """A PATH whose git runs `body` for the working-copy comparison."""
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "git").write_text(
+        "#!/usr/bin/env bash\n"
+        f'if [[ "$*" == *"--ignore-submodules=dirty"* ]]; then {body}; fi\n'
+        f'exec "{shutil.which("git")}" "$@"\n'
+    )
+    (stubs / "git").chmod(0o755)
+    return str(stubs) + os.pathsep + os.environ["PATH"]
+
+
+def test_a_failed_staged_comparison_fails(repo, staged, tmp_path):
+    (repo / "a.py").write_text("x = 1\n")
+    _git(repo, "add", "a.py")
+    path = _git_stub(tmp_path, "echo boom >&2; exit 128")
+
+    res = staged(repo, PATH=path)
+
+    assert res.returncode == 3, _out(res)
+    assert "cannot compare the staged files with the working copy: boom" in res.stderr
+
+
+def test_the_staged_comparison_turns_renames_off(repo, staged, tmp_path):
+    # Limited to the staged paths, git has no second path to pair a deletion
+    # with, so no scratch repo shows the flag. Pin the call itself.
+    (repo / "a.py").write_text("x = 1\n")
+    _git(repo, "add", "a.py")
+    record = tmp_path / "argv"
+    path = _git_stub(tmp_path, f'echo "$*" >> "{record}"')
+
+    staged(repo, PATH=path)
+
+    assert "--no-renames" in record.read_text().split()

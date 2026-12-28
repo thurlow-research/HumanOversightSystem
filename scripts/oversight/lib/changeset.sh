@@ -231,9 +231,46 @@ _hcs_apply_rex() {
     return 0
 }
 
+# _hcs_require_staged_unchanged <label> <path ...>
+# --staged takes its paths from the index, but the gates read the working copy.
+# Fails (exit 3) if the two differ for any path, or if they cannot be compared.
+_hcs_require_staged_unchanged() {
+    local label="$1"; shift
+    # With no path, git would compare the whole tree.
+    [[ $# -gt 0 ]] || return 0
+
+    local stderr_file out_file
+    stderr_file="$(mktemp)"
+    out_file="$(mktemp)"
+    local rc=0
+    # --no-renames: each entry is the path that differs, never a rename target.
+    git --literal-pathspecs diff --name-only -z --no-renames --ignore-submodules=dirty \
+        -- "$@" >"$out_file" 2>"$stderr_file" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        local gstderr
+        gstderr="$(cat "$stderr_file" 2>/dev/null)"
+        rm -f "$stderr_file" "$out_file"
+        _hcs_fatal "$label" 3 "cannot compare the staged files with the working copy: ${gstderr}"
+        return 1
+    fi
+
+    local changed=() _line
+    while IFS= read -r -d '' _line; do
+        changed+=("${_line//[[:cntrl:]]/?}")
+    done <"$out_file"
+    rm -f "$stderr_file" "$out_file"
+
+    if [[ ${#changed[@]} -gt 0 ]]; then
+        _hcs_fatal "$label" 3 "the working copy differs from the staged version of: $(_hcs_join_comma "${changed[@]}") — the gates read the working copy, so stage or stash the change"
+        return 1
+    fi
+    return 0
+}
+
 # _hcs_resolve_via_diff <label> <classify-ref> <diff-arg ...>
 # Shared by diff/step/staged: computes the unfiltered count (for the deletion
-# tally, TD-D4), the ACMRT-filtered candidate list, then applies R-EX.
+# tally, TD-D4), the ACMRT-filtered candidate list, checks a staged list against
+# the working copy, then applies R-EX.
 # <classify-ref> is what tier 1 of the Ruling-I classifier is told (the raw
 # --diff ref, the resolved step range, or HEAD for --staged).
 _hcs_resolve_via_diff() {
@@ -270,6 +307,11 @@ _hcs_resolve_via_diff() {
 
     HOS_CHANGESET_DELETED=$(( ${#unfiltered_files[@]} - ${#candidates[@]} ))
 
+    # Before R-EX, which drops a staged file that is gone from the working copy.
+    if [[ "$HOS_CHANGESET_MODE" == "staged" ]]; then
+        _hcs_require_staged_unchanged "$label" ${candidates[@]+"${candidates[@]}"} || return 1
+    fi
+
     _hcs_apply_rex "$label" "$classify_ref" ${candidates[@]+"${candidates[@]}"}
 }
 
@@ -287,6 +329,8 @@ Usage: ${label} [--diff <ref> | --step <n> | --staged | --all | <path> ...] [--h
                  (audit log step-head events). May be combined with another
                  selector as metadata only — it never scopes when one is given.
   --staged       Resolve the changeset from the git index (git diff --cached).
+                 The gates read the working copy, so a staged path whose
+                 working copy differs from its staged version is refused.
   --all          Enumerate the whole project (this script's own extension set).
   <path> ...     An explicit, space-separated file list.
   --help, -h     Print this usage block and exit 0.
@@ -297,7 +341,8 @@ and explicit paths cannot be combined with each other.
 Exit codes: 0 = ran (or nothing to check); 1 = a blocking finding;
 2 = usage error (nothing ran); 3 = the changeset could not be resolved
 (nothing ran) — including a changeset naming a path that begins with '-',
-which is refused rather than forwarded to tools.
+which is refused rather than forwarded to tools, and a --staged path whose
+working copy differs from its staged version or cannot be compared with it.
 USAGE
 }
 
