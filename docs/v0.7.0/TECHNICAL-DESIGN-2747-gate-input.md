@@ -1,6 +1,6 @@
 # Technical design: gates must not pass on input they did not read (#2747, part 2)
 
-**Status:** revision 2, approved by the architect after one round of review (section 7).
+**Status:** revision 3, approved by the architect after two rounds of review (section 7). One question for the human who approves this PR: section 2.5.
 **Trigger:** design review after two overseer bounces (#2209 ruling, 2026-12-26): PR #2754 at `1524a9f50` and PR #2756 at `32881e43f` ("r2" below).
 **Question:** "What in our design should we reconsider?"
 **Redesign count for this slice:** 1 of 2.
@@ -71,11 +71,11 @@ All of this was run on 2026-12-28 with git 2.53.0 and detect-secrets 1.5.0, in s
 | Argument | Action |
 |---|---|
 | Readable regular file, or a link to one | Check it. |
-| Empty folder; link to a folder; folder that belongs to another repository (a submodule) | Leave out and name it. If every argument is left out, print `NOT CHECKED` and exit 0, without `GATE PASS`. |
+| Empty folder; link to a folder; submodule | Leave out and name it. If every argument is left out, print `NOT CHECKED` and exit 0, without `GATE PASS`. |
 | Any other folder | **Refuse:** `is a directory; pass its files, or use --all`. |
 | Pipe, socket, device, unreadable file | **Refuse.** Opening a pipe would hang. |
 
-A folder belongs to another repository if `git -C <folder> rev-parse --show-toplevel` succeeds and differs from the same call in the current folder. Unset `GIT_DIR` and `GIT_WORK_TREE` for both. The three "leave out" cases are normal in a changeset, and git tracks none of our files under those paths. A folder with our own files is different: the runner reports exit 0 as a pass, so it must be refused. Each refusal is a finding; the gate checks the other files and exits 1.
+A folder counts as a submodule only if `git --literal-pathspecs -c core.quotePath=false ls-files -s -- <folder>` succeeds and prints exactly that path with mode `160000`. So other repositories, and every folder outside a git repository, are refused. An odd spelling such as `./sub` is refused too, which is safe. The three "leave out" cases are normal in a changeset, and git tracks none of our files under those paths. A folder with our own files is different: the runner reports exit 0 as a pass, so it must be refused. Each refusal is a finding; the gate checks the other files and exits 1.
 
 **The scanner:** `scripts/oversight/gates/bash_check_scan.py`, run as `python3 -I bash_check_scan.py <file>`. It has to be a separate file, or the gate would report its own patterns.
 
@@ -128,14 +128,16 @@ python3 -I secret_scan_input.py --out <dir> --paths-from <file>         # NUL-se
 |---|---|---|
 | `--staged` | `git diff --cached --raw` | the git object |
 | `--diff`, `--step` | `git diff --raw <arg>` | the git object. If the id is all zeros, the content is only in the working copy: read that |
-| `--diff` with one revision, **also** | `git diff --cached --raw <arg>` | the git object, **and** the working copy of every path in either list. An id alone isn't enough: git prints one for a changed file marked `assume-unchanged` (tested) |
+| `--diff` with one revision, **also** | `git diff --cached --raw <arg>` | the git object, **and** the working copy of every path in either list. An id alone isn't enough: git prints one for a changed file marked `assume-unchanged` (tested). If the working copy doesn't exist, skip it only if an object was read for that path; otherwise refuse |
 | explicit paths, `--all`, no selector | the paths given | the working copy, **and** the index entry for that path if its bytes differ. If only one of them exists, that one. If neither does, leave the path out and name it |
 
-- **One revision or a range?** Don't look for `..`: `HEAD^!` and `HEAD^-` are ranges too. Count the lines of `git rev-parse --revs-only <arg> --`. One line means that git compares with the working copy, more means a range. This agreed with `git diff` for all 14 valid forms tried. A wrong answer can't drop an object, because every id that git names is always read.
-- The full command is `git diff [--cached] --raw -z --no-abbrev --no-renames --diff-filter=d <args> --`. Mode, object id and path come from this one call, so the list and the ids can't disagree.
+- **One revision or a range?** Don't look for `..`: `HEAD^!` and `HEAD^-` are ranges too. Count the lines of `git rev-parse --revs-only <arg> --`. One line means that git compares with the working copy, more means a range, and none is exit 2 (`HEAD^@` on a first commit). This agreed with `git diff` for all 14 valid forms tried. A wrong answer can't drop an object, because every id that git names is always read.
+- The full command is `git diff [--cached] --raw -z --no-abbrev --no-renames --no-relative --diff-filter=d <args> --`. Mode, object id and path come from this one call, so the list and the ids can't disagree.
 - **Check every record against one strict pattern**, and exit 2 on anything else. `--diff HEAD^!` on a merge prints records that start with `::` and hold several ids. Ids have 40 or 64 digits.
 - Read objects with `git cat-file --batch`. It applies no filter and no encoding. Write the ids to a file and use it as standard input, so that writing and reading can't block each other. For each id, accept only a reply with the same id and type `blob`, then exactly the announced number of bytes and a line feed. After the last one, require the end of the output and exit 0. A missing object exits 0, and a damaged one ends early (both tested).
-- **Make every git call through one helper.** It sets `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, and passes `-c core.fsmonitor=false`. Local replacements, grafts and a wrong file monitor otherwise change the content or the list (tested). Any non-zero exit is exit 2, except in the "outside a repository" test below. No call uses a path pattern, so `GIT_LITERAL_PATHSPECS` and the like have no effect. Settings for colour, renames, quoting, relative paths, external diff tools and submodules didn't change the output (tested).
+- **Make every git call through one helper.** It sets `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, and passes `-c core.fsmonitor=false`. Local replacements, grafts and a wrong file monitor otherwise change the content or the list (tested). Any non-zero exit is exit 2, except in the "outside a repository" test below. The `git diff` calls in `changeset.sh` and in `staged-differs` (S3) use the same settings and `--no-relative`.
+- **Paths from git are relative to the top.** Resolve them against `git rev-parse --show-toplevel`. The gates already refuse `--diff`, `--step` and `--staged` from a subfolder (exit 3); keep that. `diff.relative` drops files only in a subfolder (tested), so `--no-relative` is a second guard.
+- No call that builds the list uses a path pattern, so `GIT_LITERAL_PATHSPECS` and the like have no effect. Settings for colour, renames, quoting, external diff tools and submodules didn't change the output (tested).
 - For explicit paths, read the whole index once with `git -C <top> ls-files -s -z`. Look each path up in two forms, relative to the top: with its parent folder resolved, and as text only. So `./a`, `d/../a`, absolute paths and runs from a subfolder all match, also if a parent folder was replaced by a link. If the forms name two entries, read both. This is what catches `working-tree-encoding` in CI, which passes paths. CI needs no change.
 - Outside a git repository, scan the working copy only, and print one line that says so. "Outside" means that `git rev-parse` fails **and** there is no `.git` in the current folder or above it, and no `GIT_DIR`. In every other case a git failure is exit 2. A repository owned by someone else also makes `git rev-parse` fail with 128.
 - Pass the rest of the environment to git unchanged. A pre-commit hook depends on `GIT_INDEX_FILE`.
@@ -147,7 +149,7 @@ python3 -I secret_scan_input.py --out <dir> --paths-from <file>         # NUL-se
 |---|---|
 | Regular file | Scan its bytes. |
 | Link, also a broken one | Scan the target text. Never follow it. In that text, replace line feeds and carriage returns with spaces. |
-| Link whose text contains `pragma:` | **Refuse.** Otherwise the text could switch off its own scan. |
+| Link whose text contains `pragma:`, in any case | **Refuse,** from the working copy and from a git object. Otherwise the text could switch off its own scan. |
 | Submodule (mode `160000` in the diff or the index) | Leave out and name it. Its content belongs to another repository. |
 | Empty directory | Leave out and name it. |
 | Any other directory | **Refuse:** `is a directory; pass its files, or use --all`. |
@@ -194,7 +196,7 @@ detect-secrets scan --all-files --no-verify \
 - The time limit for each pass is `GATE_TIMEOUT` plus 20 s per MiB in `totals`. `GATE_TIMEOUT=0` still means no limit. A fixed limit would newly fail large images and archives, which the plain-text pass reads and today's gate skips.
 - If a run doesn't complete, also print the three largest inputs from `inputs.json`.
 
-**Without detect-secrets:** run the existing `grep` patterns with `grep -rlaiE` over `raw/`, and print names from `names.txt`. It never prints the matching line. A `grep` exit of 2 or more fails the gate.
+**Without detect-secrets:** run the existing `grep` patterns with `grep -rlaiE` over `raw/`, and print names from `names.txt`. `N.txt` and `Ns.txt` both stand for line `N`; report it once. Ignore `marker.txt`. Any other name fails the gate, and so does a `grep` exit of 2 or more, which is also what a missing folder gives. It never prints the matching line.
 
 #### Step 3: report
 
@@ -205,7 +207,7 @@ secret_scan_logic.py filter --inputs <dir>     # reads <dir>/typed.json, <dir>/r
 secret_scan_logic.py filter                    # stdin, unchanged
 ```
 
-- Run the known-benign rules once **for each copy**, with its real path and its own text from `<dir>`. Only then remove duplicates: report the same path, line and type once, and report it if any copy keeps it. Two copies of one path can differ, and the text of one must not excuse the other (tested).
+- Run the known-benign rules once **for each copy**, with its real path and its own text from `<dir>`, without the `x ` that was added to a `raw` copy. Only then remove duplicates: report the same path, line and type once, and report it if any copy keeps it. Two copies of one path can differ, and the text of one must not excuse the other (tested).
 - Name the source for anything but a working copy: `a.txt (git object):3`, `link (link target):1`.
 - A result for an unknown `N` is a failure (exit 2), never dropped.
 - Each pass must report its marker file. If one doesn't, exit 2. The marker is then left out of the report and the counts.
@@ -245,14 +247,14 @@ secret_scan_logic.py filter                    # stdin, unchanged
 - Only `secret_scan.sh` calls it. It takes "nothing to scan" from `totals`.
 - `run_gates.sh` passes `secret_scan` the original arguments (`"$@"`) instead of a file list. Other gates get what they get today.
 - In `gate-results.json`, `secret_scan`'s record has `files_forwarded: null` and `outcome: "self-resolved"`. Nothing in the repo reads either field.
-- The runner's last line for an empty list becomes `GATE NOT RUN: <source> resolved to 0 scannable files for the other gates; secret_scan made its own list, see above`.
+- A failure of `secret_scan` always fails the run: exit 1 and `GATE FAIL`, also if the list for the other gates is empty. Only if no gate failed, the last line for an empty list becomes `GATE NOT RUN: <source> resolved to 0 scannable files for the other gates; secret_scan made its own list, see above`.
 - Drop r2's `HOS_CHANGESET_BROKEN_LINKS` and `LINK_SCAN_ARGS`.
 
 **For the other gates with `--staged`**
 
 They run tools on real files, so they keep reading the working copy. Refuse if it isn't what is staged, but compare the bytes ourselves instead of asking git.
 
-- Add `changeset_logic.py staged-differs`. It reads `git diff --cached --raw -z --no-abbrev --no-renames --diff-filter=d`, and hashes the raw bytes of each working copy (or the link's target) as a git blob. Use sha1 for a 40-digit id and sha256 for a 64-digit id. Skip submodules. A missing file, a different kind of entry or a merge conflict counts as different.
+- Add `changeset_logic.py staged-differs`. It reads `git diff --cached --raw -z --no-abbrev --no-renames --diff-filter=d`, and hashes the raw bytes of each working copy (or the link's target) as a git blob. Use sha1 for a 40-digit id and sha256 for a 64-digit id. Skip submodules. Use the git settings and path rule of section 2.3. A missing file, a different kind of entry or a merge conflict counts as different.
 - Output: the paths that differ, NUL-separated. Exit 0 = none, 1 = some, 2 = could not compare.
 - `hos_changeset_parse` calls it for `--staged`, before missing files are dropped. For 1 or 2 it ends with exit 3. This replaces the `git diff` inside r2's `_hcs_require_staged_unchanged`.
 - Message: `the working copy differs from the staged version of: <paths>. Stage or stash the change, or use --diff HEAD to check the working copy.`
@@ -260,6 +262,23 @@ They run tools on real files, so they keep reading the working copy. Refuse if i
 - Also stop ignoring a failure of the second file listing in `_hcs_resolve_via_diff` (`|| true`). It becomes exit 3.
 
 `--step` and `--diff A..B` keep checking today's working copy in these gates. A later step may have changed the same file, so refusing would break normal use. Say so in the usage text.
+
+### 2.5 Allowlist comments (slice S4, a decision for the human)
+
+**The finding (Codex: high, CWE-807; ours: medium).** A PR can add a key and, on the same line, `# pragma: allowlist secret`. Both passes then skip that line. `main` does the same, and the comment is visible in the diff. But the 2026-12-18 amendment on #2654 says that high security findings always block. Leaving this as it is would be an exception, and only the human can grant one.
+
+**Recommendation: adopt S4.** The plain-text pass ignores these comments, with one more option: `--disable-filter detect_secrets.filters.allowlist.is_line_allowlisted`. The normal pass keeps them. So a comment can still excuse a password or a random string, but not a key with a known format.
+
+**The way out** is `contract/secret-scan-exceptions.txt`, one `<git blob id> <path>` per line. `contract/**` is already protected here and in consumer projects, so each entry needs a human's approval. An entry excuses the plain-text findings of an input with exactly that path and those bytes (`git hash-object <file>` prints the id). Any edit ends it. A missing file means no exceptions, a line that can't be parsed is exit 2, and each finding excused is printed. The failure message names this file.
+
+| | |
+|---|---|
+| Measured here | 27 files mention the comment. The change gives **5 new findings in 5 test files**, all fake. S4 rewrites them to build the value at run time, so no entry is needed. Ignoring the comments in the normal pass too would give 37 in 22 files, mostly hashes and test strings. |
+| For | One comment no longer hides a real key. Few false findings. No exception to the ruling for keys with a known format. |
+| Against | Consumer projects with fake keys, tokens or private keys in fixtures get a failure when such a file is in a changeset, and need an approved entry. |
+| Risk that stays | A comment still hides a password or random string from a contributor's own PR. Someone who means harm can also split or encode a key. |
+
+**What the human decides.** Approving this PR accepts S4, and accepts the first remaining risk as open. To leave S4 out, say `keep allowlist comments`: the finding then stays open at Codex's high, as an exception to the amendment. S1 to S3 don't depend on the answer.
 
 ---
 
@@ -297,7 +316,7 @@ They run tools on real files, so they keep reading the working copy. Refuse if i
 | 16 | `portability_check` ignores link text and folders | Folders and pipes fixed in S1. **Open, low:** link text |
 | 17 | Temporary files left after a kill | Fixed in S1. SIGKILL still leaves them; the reaper removes them |
 | 18 | Git told not to report a change | Moot in S2, fixed in S3 |
-| 19 | File changes between comparison and scan | Moot in S2. **Open, low** for the other gates with `--staged`; only the person running them can cause it |
+| 19 | File changes between comparison and scan | Moot in S2. **Open, low** for the other gates with `--staged`; Codex rates it medium. It needs a process that can write to the user's checkout, which could also change the gate itself, and CI doesn't use `--staged`. Scanning a snapshot isn't cheap: lint, type and security tools need the project's settings, imports and paths around the file |
 | 20 | `working-tree-encoding` hides a key | Fixed in S2, also in CI. **Open, low:** `bash_check` and `portability_check` still read the checked-out text |
 | 21 | A failed second listing is ignored | Moot in S2 for the secret scan, fixed in S3 |
 | 22-26 | More lines read as a heredoc start | Moot in S1 |
@@ -310,26 +329,27 @@ They run tools on real files, so they keep reading the working copy. Refuse if i
 - **UTF-16 text in which a non-Latin character touches a key** (low). For example, hiragana directly before an Artifactory key: the character leaves a letter or digit beside the key. A space or quote between them is enough to find it.
 - **`--step` and ranges in the other gates** read the working copy (low, section 2.4).
 - **Encoded or compressed content is not decoded** (low). This holds for any text scanner.
-- **`allowlist` comments in ordinary files** still hide a key. That is detect-secrets' normal opt-out, and it shows in the diff. On line 1, the `nextline` form no longer works.
+- **`allowlist` comments** (Codex: high; ours: medium). They hide a key from both passes until S4, and a password or random string after it. See section 2.5. In the plain-text pass, the `nextline` form no longer works on line 1.
 - The base-commit work, and every other item on #2747, stays open.
 
 ---
 
 ## 4. PR slices
 
-This document merges first, in a PR of its own. Then the slices land in this order. Each is a separate PR from fresh `main`, stays on #2747, and says "part of" instead of closing it. Expected tier is **HIGH** for all three, because they change protected gate files. The risk assessor confirms it.
+This document merges first, in a PR of its own. Then the slices land in this order. Each is a separate PR from fresh `main`, stays on #2747, and says "part of" instead of closing it. Expected tier is **HIGH** for all of them, because they change protected gate files. The risk assessor confirms it.
 
 | Slice | Content | Files |
 |---|---|---|
 | **S1** | Sections 2.1 and 2.2 | `gates/bash_check.sh`, `gates/bash_check_scan.py` (new), `gates/portability_check.sh`, `lib/changeset.sh` (one new function), `docs/SHELL-PORTABILITY.md`, `SCRIPTS-INDEX.md`, `tests/oversight/test_shell_gates_input.py` (new), one reworded line in `scripts/framework/validate_scripts.sh`, prompt artifact: **9** |
 | **S2** | Section 2.3 and the first half of 2.4 | `gates/secret_scan.sh`, `gates/secret_scan_input.py` (new), `secret_scan_logic.py`, `lib/changeset.sh`, `run_gates.sh`, `docs/OVERSIGHT-RUNBOOK.md`, `SCRIPTS-INDEX.md`, `tests/oversight/test_secret_scan_input.py` (new), `test_scan_gates_empty_args.py`, `test_run_gates_artifact.py`, prompt artifact: **11** |
 | **S3** | Second half of 2.4 | `lib/changeset.sh`, `changeset_logic.py`, `run_gates.sh` (header), `docs/OVERSIGHT-RUNBOOK.md`, `tests/oversight/test_staged_matches_worktree.py` (new), prompt artifact: **6** |
+| **S4** | Section 2.5, unless the human leaves it out | `gates/secret_scan.sh`, `gates/secret_scan_input.py`, `secret_scan_logic.py`, `docs/OVERSIGHT-RUNBOOK.md`, `tests/oversight/test_secret_scan_input.py`, the 5 test files with a fake key, prompt artifact: **11** |
 
 - Sign-off files are not counted.
-- S1 doesn't depend on S2 or S3. S3 comes after S2, because it builds on the same part of `changeset.sh`. S1 only adds a function there.
+- S1 doesn't depend on S2 or S3. S3 comes after S2, because it builds on the same part of `changeset.sh`. S1 only adds a function there. S4 comes after S2; land it soon, because the finding stays open until then. S2's PR body must say so.
 - Start each slice from `main`, and copy from `32881e43f` only what section 2 says to keep. Don't rebase the old branch.
 - Until S3 lands, the other gates with `--staged` behave as they do on `main`. The S2 PR body must say so.
-- These existing tests must pass **unchanged**: `test_gate_arg_grammar.py` (its summary line and bad-ref cases fix what the selector prints), `test_run_gates_changeset.py`, `test_gate_diff_parity.py`, `test_secret_scan_validator_artifact.py` and `test_oversight_gates_workflow.py`. The installer copies all of `scripts/oversight/`, so the new files need no list entry.
+- These existing tests must pass **unchanged** in S1 to S3: `test_gate_arg_grammar.py` (its summary line and bad-ref cases fix what the selector prints), `test_run_gates_changeset.py`, `test_gate_diff_parity.py`, `test_secret_scan_validator_artifact.py` and `test_oversight_gates_workflow.py`. The installer copies all of `scripts/oversight/`, so the new files need no list entry.
 - All shell code must parse on bash 3.2. Check with `docker run --rm -i bash:3.2 bash -n`.
 
 ---
@@ -347,7 +367,7 @@ Use real gates in scratch repositories. Build test keys at run time, so that our
 | Word end | `mapfile\` and a line break, `mapfile$IFS-t`, `bash -c "\${x^^}"`: reported. `mapfile/readarray` in text: not reported. |
 | Comment lines | `# no mapfile`: not reported. A carriage return or form feed before `# ; mapfile`, and a NUL inside `mapfile`: reported. |
 | Unread input | Unreadable file, pipe named `x.sh`, link to a pipe (with a time limit): exit 1 and named, both gates. Scanner crash: exit 1. A failed `find`: exit 1. |
-| Folders | Both gates. Ordinary folder, `.` and a folder named `x.sh`: exit 1 and named. Empty folder, submodule and link to a folder: left out and named; alone, `NOT CHECKED` and no `GATE PASS`. Also with `GIT_DIR=.git`. |
+| Folders | Both gates. Ordinary folder, `.` and a folder named `x.sh`: exit 1 and named. Empty folder, submodule and link to a folder: left out and named; alone, `NOT CHECKED` and no `GATE PASS`. Another repository that isn't a submodule, and a folder outside any repository: exit 1. |
 | No false findings here | The scanner over this repo's `.sh` files reports only the two known files. |
 
 ### S2
@@ -357,26 +377,26 @@ Use real gates in scratch repositories. Build test keys at run time, so that our
 | Staged text isn't the working copy | Key staged, then: file changed, link changed, `assume-unchanged`, `skip-worktree`, deleted from disk, clean filter in the user's git settings. All must fail, for `secret_scan.sh --staged` **and** `run_gates.sh --staged`. |
 | The reverse | Clean text staged, key only in the working copy: `--staged` passes. |
 | Range isn't the working copy | Key in the commit, working copy cleaned: `--diff A...B` and `--step` fail. |
-| Ranges without `..` | Key in the commit, working copy cleaned: `--diff 'HEAD^!'` and `--diff 'HEAD^-'` fail. `HEAD^!` on a merge: exit 1, no pass. |
+| Ranges without `..` | Key in the commit, working copy cleaned: `--diff 'HEAD^!'` and `--diff 'HEAD^-'` fail. `HEAD^!` on a merge and `HEAD^@` on a first commit: exit 1, no pass. |
 | `--diff <ref>` | Fails for a key that is only in the working copy (also for `:/text` and `HEAD^@`), one in a staged change marked `assume-unchanged`, and one that was staged and then cleaned or deleted on disk. |
 | Path forms | `working-tree-encoding` file given as `./a`, `d/../a`, an absolute path, and from a subfolder: all fail. A path that is staged but missing on disk, or whose parent was replaced by a link: fails. A path that is neither: left out and named. |
 | Object ids | `--staged` in a sha256 repository. |
 | Outside git | No repository: scanned, with the notice. `git rev-parse` fails but `.git` exists: exit 1. |
 | Encoding | `working-tree-encoding` with explicit paths and with `--staged`; Latin-1; UTF-16; a NUL inside a key; a NUL, control byte or `é` directly beside a GitLab or Artifactory key; lone carriage returns; one 5 MB line. All fail and name the file, in both passes where the type allows. |
-| Git settings | None of these hides a key: `git replace`, a graft, a file monitor that reports nothing, `GIT_LITERAL_PATHSPECS=1`, `color.ui=always`, `diff.relative`. |
+| Git settings | None of these hides a key: `git replace`, a graft, a file monitor that reports nothing, `GIT_LITERAL_PATHSPECS=1`, `color.ui=always`. With `diff.relative=true`, the collector and the shared listing, called from a subfolder, still list a file outside it; the gate itself gives exit 3 there. |
 | Git output | A damaged object, a short reply and 1,000 large objects: refused, refused, and no hang. |
-| Links | To a file, to a folder, broken; explicit, `--diff`, `--staged`, `--all`. A target with `pragma:` is refused. A link as the only change is scanned by `run_gates.sh`. |
+| Links | To a file, to a folder, broken; explicit, `--diff`, `--staged`, `--all`. A target with `pragma:` or `PRAGMA:` is refused, from disk and from git. A link with a key as the only change: `run_gates.sh` exits 1 and ends with `GATE FAIL`, not `GATE NOT RUN`. |
 | Skipped by detect-secrets | `.svg`, `.lock`, `package-lock.json`, `.bin`, a `swagger` name, an INI comment, a YAML comment: all fail. A clean `package-lock.json` with real-looking hashes passes. |
 | Refusals | Folder, merge conflict, unreadable file, pipe, missing object: exit 1 and named. A refusal next to a finding prints both. |
 | Submodule | A non-empty submodule folder beside a key in a non-ASCII name: left out, and the key is found. |
 | Names | Line break, quote, leading `-`, two files with the same name in different folders: right name in the output, no control characters. |
-| Known-benign rule | The `head_sha` exemption still works through `--inputs`, and reads the scanned copy. The hidden finding shows the real path. If the index copy qualifies and the working copy holds another value on that line, it fails; also the other way round. |
+| Known-benign rule | The `head_sha` exemption still works through `--inputs`, and reads the scanned copy. The hidden finding shows the real path. If the index copy qualifies and the working copy holds another value on that line, it fails; also the other way round. A rule sees line 1 of a `raw` copy without the `x `. |
 | Stamps | A clean stamp passes. A stamp with a key fails. |
 | Tool failures | git fails, detect-secrets exits 2, times out, prints bad JSON, or returns an empty result with exit 0 (no marker); the collector crashes, is killed or times out: exit 1, never `NOT CHECKED`. `<dir>` is gone after each of these and after SIGTERM. |
 | Time limit | A stub that needs longer than `GATE_TIMEOUT` passes when the input is large and fails when it is small. |
 | Network | Both runs get `--no-verify`. |
 | Many files | `--all` with a list longer than the argument limit completes. |
-| Fallback | Same unread-input cases without detect-secrets. A `grep` error fails. The matching line is never printed. |
+| Fallback | Same unread-input cases without detect-secrets. A clean run passes. A hit in `Ns.txt` names the right file, once. A `grep` error fails. The matching line is never printed. |
 
 In `test_scan_gates_empty_args.py`, change only the tests that expect a folder argument to be scanned, or a link to a folder to be left out. In `test_run_gates_artifact.py`, change the `secret_scan` record.
 
@@ -384,10 +404,17 @@ In `test_scan_gates_empty_args.py`, change only the tests that expect a folder a
 
 | Bug class | Cases |
 |---|---|
-| Comparison misled | File, link, deleted file, `assume-unchanged`, `skip-worktree`, clean filter, file replaced by a link, merge conflict: exit 3 and named, for `run_gates.sh`, `bash_check.sh` and `portability_check.sh`. |
+| Comparison misled | File, link, deleted file, `assume-unchanged`, `skip-worktree`, clean filter, file replaced by a link, merge conflict: exit 3 and named, also with `diff.relative=true`, for `run_gates.sh`, `bash_check.sh` and `portability_check.sh`. |
 | No false refusal | No later change; file only touched; an unstaged change in a file that isn't staged; a staged deletion; a submodule. |
 | Hash format | A repository with sha256 object ids. |
 | git fails | Exit 3 for the comparison and for the second listing. |
+
+### S4
+
+| Bug class | Cases |
+|---|---|
+| Comment excuses a key | Known-format key with the comment on its line or the line before, working copy and staged: fails. A random string with the comment: passes. |
+| Exceptions | Matching id and path: passes, and the finding is printed. One changed byte, another path, or a password in the normal pass: fails. Bad line: exit 1. No file: no exceptions. |
 
 For each slice, undo each guard in a copy and check that a test fails. Do this in the first review round.
 
@@ -399,7 +426,7 @@ For each slice, undo each guard in a copy and check that a test fails. Do this i
 
 1. **"Don't rebuild the scan around the index"** (human-proxy, #2754, 2026-12-28). **Withdrawn** by the human-proxy on #2756 (2026-12-28, 18:05Z): "I withdraw that limit." The other half of that note is met: "It must hold for `secret_scan.sh --staged` and for `run_gates.sh --staged`."
 2. **Ruling C of the #1759 design** kept the `--staged` extension filter: it "is **not** removed here". That was for that slice. Its follow-up list (D1) recommends removing the filter.
-3. **High security findings always block** (2026-12-18 amendment on #2654, as quoted in PR #2756). This design needs no exception for the findings listed here.
+3. **High security findings always block** (2026-12-18 amendment on #2654, as quoted in PR #2756). With S4, one remainder needs the human's acceptance; without it, the whole finding does (section 2.5).
 4. **The base-commit design is the next step on #2747** (human-proxy, 2026-12-27). This design doesn't replace or delay that decision. It changes what the gates read, not where their code comes from.
 
 This is a behaviour change to gate contracts, so it counts as **structural**. The #2209 ruling sends a design review to the architect with "No `needs-human`, no reviewer request and no wait". The human still approves each PR, because the files are protected.
@@ -412,6 +439,7 @@ BLAST RADIUS: three gates, the runner, the shared file-list library, and every p
 
 ## Human Review Required
 
+- **Decide about allowlist comments (section 2.5).** Approving accepts S4 and its remaining risk. `keep allowlist comments` leaves S4 out, as an exception to the amendment on #2654.
 - **Folder arguments and heredoc text can now fail a run that used to pass.** Both fail with a message that says what to do.
 - **A gate that no longer checks keys online reports revoked keys too.** This repo showed no new findings.
 
@@ -463,3 +491,18 @@ BLAST RADIUS: three gates, the runner, the shared file-list library, and every p
 | 11 | Accepted, with one shared function for both shell gates |
 | 12 | A path that is staged but missing on disk is scanned |
 | 13 | An ordinary folder is refused, as in S2. Empty folders, links to folders and submodules give `NOT CHECKED`: they are normal in a changeset, and git tracks none of our files under them |
+
+### Round 3, 2026-12-28
+
+**Verdict: APPROVED**, for revision 3, with one question for the human (point 10). The outside review (agy, Codex) raised ten points. I tested or checked each one. This is still redesign 1 of 2.
+
+| # | Ruling |
+|---|---|
+| 1 | Accepted as a second guard. Not reachable today: the gates refuse these selectors from a subfolder. Our claim that relative paths had no effect was tested only from the top; corrected |
+| 2 | Half right. The marker doesn't match the fallback's patterns, so there was no false failure. `Ns` did need a rule |
+| 3, 6, 8 | Accepted. For 6, today's runner already behaves this way; now it is written down |
+| 4 | Accepted for safety. The stated reason is wrong: detect-secrets matches the comment only in lower case |
+| 5 | Accepted. No effect today, because no rule applies to the plain-text pass |
+| 7 | Accepted: only a submodule in the index counts |
+| 9 | Stays open, low, with the reason in row 19 |
+| 10 | S4 recommended. The human decides (section 2.5) |

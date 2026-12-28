@@ -20,3 +20,6 @@ The 2026-12-26 ruling on #2209 sends a slice with two overseer bounces to the de
 3. **Worker.** Record in section 6 that the human-proxy withdrew "Don't rebuild the scan around the index" on #2756.
 4. **`code-reviewer`, `security-reviewer`, `reliability-reviewer`, round 1.** Review the design as the contract a coder will build from. Can a gate built from it still pass on unread input? Result: three CONDITIONAL verdicts.
 5. **`architect`, round 2.** Rule on all 13 points in one pass, by class and not by example, and test each answer. Result: revision 2, approved.
+6. **The three reviewers, round 2.** Check that revision 2 answers their findings. Result: all approved.
+7. **agy and Codex, full range.** Result: request_changes, ten distinct points.
+8. **`architect`, round 3.** Verify and rule on all ten points in one pass. For the finding on `allowlist` comments, measure the cost of ignoring them, and either adopt a fix with a protected way out or put the decision to the human. Result: revision 3, approved, with slice S4 and one question for the human.
