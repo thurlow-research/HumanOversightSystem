@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import errno
 import hashlib
 import importlib.util
 import io
@@ -63,6 +64,10 @@ _B40 = "b" * 40
 # --------------------------------------------------------------------------- #
 # Shared git-faking harness (TD §1.2 — every test monkeypatches run_git)      #
 # --------------------------------------------------------------------------- #
+_NAME_DIFF = ["diff", "-z", "--name-only", "--no-renames", "--ignore-submodules=none"]
+_NAME_DIFF.append("--no-relative")
+
+
 def _fake_run_git(
     *, shallow=False, describe=(1, "", "not a git repository"), rev_parse=None, diff=None
 ):
@@ -82,8 +87,8 @@ def _fake_run_git(
         if len(args) == 4 and args[:3] == ["rev-parse", "--verify", "--quiet"]:
             rev = args[3]
             return rev_parse.get(rev, (1, "", "unknown revision"))
-        if args[:4] == ["diff", "-z", "--name-only", "--no-renames"] and args[6:] == ["--"]:
-            base, head = args[4], args[5]
+        if args[:6] == _NAME_DIFF and args[8:] == ["--"]:
+            base, head = args[6], args[7]
             return diff.get((base, head), (0, "", ""))
         raise AssertionError(f"unexpected git call in fake: {args}")
 
@@ -242,7 +247,7 @@ def test_tr9_changed_files_uses_two_dot_never_three_dot(tmp_path, monkeypatch):
     monkeypatch.setattr(rpl, "run_git", fake)
     rpl.derive_range(cwd=".", exclusions_path=str(excl))
     diff_calls = [c for c in fake.calls if c and c[0] == "diff"]
-    assert diff_calls == [["diff", "-z", "--name-only", "--no-renames", _A40, _B40, "--"]]
+    assert diff_calls == [[*_NAME_DIFF, _A40, _B40, "--"]]
     assert not any(f"{_A40}...{_B40}" in " ".join(c) for c in fake.calls)
 
 
@@ -665,8 +670,8 @@ def _compose_with_files_reviewed(excl_file, files_reviewed, panel_exit_code=0):
 
 @pytest.mark.parametrize(
     "files_reviewed",
-    [["a.py"], ["a.py", "b.py", "c.py"], _ABSENT, "a.py\nb.py"],
-    ids=["missing-file", "extra-file", "absent", "string"],
+    [["a.py"], ["a.py", "b.py", "c.py"], ["a.py", "c.py"], _ABSENT, "a.py\nb.py"],
+    ids=["missing-file", "extra-file", "swapped-file", "absent", "string"],
 )
 def test_the_panel_must_report_exactly_the_reviewed_list(excl_file, files_reviewed):
     verdict = _compose_with_files_reviewed(excl_file, files_reviewed)
@@ -1117,7 +1122,13 @@ def test_tv18_flipping_result_to_pass_does_not_forge_a_pass(verify_fixture):
 def _derive_with(root: Path, *names: str):
     _make_tagged_repo(root)
     for name in names:
-        (root / name).write_bytes(b"z = 3\n")
+        try:
+            (root / name).write_bytes(b"z = 3\n")
+        except OSError as exc:
+            # macOS refuses a name that is not UTF-8.
+            if exc.errno != errno.EILSEQ:
+                raise
+            pytest.skip("the filesystem refuses this name")
     _git("add", "-A", cwd=root)
     _git("commit", "-q", "-m", "names", cwd=root)
     return rpl.derive_range(cwd=str(root), exclusions_path=_REAL_EXCLUSIONS)
@@ -1219,3 +1230,57 @@ def test_run_git_survives_stderr_that_is_not_utf8(tmp_path):
 
     assert code != 0
     assert "\ufffd" in err
+
+
+# --------------------------------------------------------------------------- #
+# check-diff and the name list (#2735) — real git, no fake                    #
+# --------------------------------------------------------------------------- #
+def test_diff_relative_does_not_shorten_the_list_from_a_subdirectory(tmp_path):
+    _derive_with(tmp_path, "top.py")
+    (tmp_path / "sub").mkdir()
+    _git("config", "diff.relative", "true", cwd=tmp_path)
+    base = rpl.rev_parse("v0.1.0", cwd=str(tmp_path))
+
+    names = rpl.changed_files(base, "HEAD", cwd=str(tmp_path / "sub"))
+
+    assert names == ["b.py", "top.py"]
+
+
+def _check(root: Path, reviewed: list[str], base: str = "v0.1.0") -> list[str]:
+    return rpl.check_diff(base, "HEAD", reviewed=reviewed, patch=b"", cwd=str(root))
+
+
+def test_check_diff_names_a_listed_path_the_patch_does_not_have(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    assert _check(tmp_path, ["b.py"]) == []
+    assert _check(tmp_path, ["b.py", "gone.py"]) == [
+        "in the reviewed list but not in the patch: 'gone.py'"
+    ]
+
+
+def test_check_diff_refuses_an_empty_list(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    assert _check(tmp_path, []) == ["the reviewed file list is empty"]
+
+
+def test_check_diff_refuses_when_git_fails(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    assert _check(tmp_path, ["b.py"], base="no-such-rev") == [
+        "git diff failed while listing the paths in the patch"
+    ]
+
+
+@pytest.mark.parametrize("missing", ["--reviewed", "--diff"])
+def test_check_diff_command_fails_on_an_unreadable_file(tmp_path, missing):
+    _make_tagged_repo(tmp_path)
+    (tmp_path / "list").write_text("b.py\n")
+    (tmp_path / "patch").write_text("")
+    paths = {"--reviewed": str(tmp_path / "list"), "--diff": str(tmp_path / "patch")}
+    paths[missing] = str(tmp_path / "absent")
+    argv = ["check-diff", "--base", "v0.1.0", "--head", "HEAD", "--cwd", str(tmp_path)]
+
+    with pytest.raises(FileNotFoundError):
+        rpl.main([*argv, *(part for pair in paths.items() for part in pair)])

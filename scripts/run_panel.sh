@@ -366,13 +366,26 @@ panel_fetch_diff() {
     # would leave the reviewers only "Binary files differ". --no-ext-diff and
     # --no-textconv: a configured diff driver would replace or rewrite the
     # changed lines (#2730).
-    git --literal-pathspecs diff --no-renames --text --no-ext-diff --no-textconv "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
+    # The rest overrides local config and .gitmodules (#2735):
+    # --ignore-submodules=none and --submodule=short keep a moved pointer in the
+    # patch as "Subproject commit" lines; --no-color keeps escape codes out; the
+    # prefixes keep the "diff --git a/x b/x" headers; --unified=3 keeps the
+    # context.
+    git --literal-pathspecs diff --no-renames --text --no-ext-diff --no-textconv \
+      --ignore-submodules=none --submodule=short --no-color --src-prefix=a/ --dst-prefix=b/ \
+      --unified=3 "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
       || die "release mode: git diff failed for ${BASE_SHA}..${HEAD_SHA} (#1340 C5)"
     [[ -s "$DIFF_FILE" ]] \
       || die "release mode: git diff produced an empty file for a non-empty reviewed file set (#1340 C5) — refusing to review nothing while attesting full coverage"
 
     CHANGED_FILES="$(printf '%s\n' "${REVIEWED[@]}")"
     printf '%s\n' "${REVIEWED[@]}" > "$RUN_DIR/reviewed-files.txt"
+
+    # Before any reviewer: the patch holds exactly the listed paths, and every
+    # byte of it survives the trip into a prompt (#2735).
+    python3 "$release_logic" check-diff --base "$BASE_SHA" --head "$HEAD_SHA" \
+      --reviewed "$RUN_DIR/reviewed-files.txt" --diff "$DIFF_FILE" \
+      || die "release mode: the release diff was refused (reasons above) (#2735)"
   else
     gh pr diff "$PR" > "$DIFF_FILE" 2>/dev/null || die "could not fetch diff for PR #$PR"
     CHANGED_FILES="$(gh pr diff "$PR" --name-only 2>/dev/null || true)"
@@ -1057,8 +1070,8 @@ if [[ "$PANEL_MODE" == "release" ]]; then
     ROSTER_JSON="$(jq -cn --argjson a "$ROSTER_JSON" --arg r "$rtool" --arg l "$rlens" --arg s "$rstatus" \
       '$a + [{reviewer:$r, lens:$l, status:$s}]')"
   done
-  FILES_REVIEWED_JSON="$(printf '%s\n' "${REVIEWED[@]}" | jq -R . | jq -cs '.')"
 
+  # The file list goes to jq as a file: Linux caps one argument at 128 KiB (#2735).
   jq -n \
     --arg mode "release" \
     --arg base_sha "$BASE_SHA" --arg head_sha "$HEAD_SHA" \
@@ -1067,7 +1080,7 @@ if [[ "$PANEL_MODE" == "release" ]]; then
     --argjson total "$FCOUNT" --argjson tier1 "$TIER1_COUNT" --argjson tier2 "$TIER2_COUNT" \
     --argjson arbiter_salvaged "$([[ "${ARBITER_SALVAGED:-0}" -eq 1 ]] && echo true || echo false)" \
     --argjson chunks_attempted "${CHUNKS_ATTEMPTED:-0}" --argjson chunks_completed "${CHUNKS_COMPLETED:-0}" \
-    --argjson files_reviewed "$FILES_REVIEWED_JSON" \
+    --rawfile files_reviewed "$RUN_DIR/reviewed-files.txt" \
     --arg run_dir "$RUN_DIR" --arg summary_body_path "$RUN_DIR/summary-body.md" \
     --arg arbiter_sha256 "$(sha256_file "$RUN_DIR/arbiter.json")" \
     --arg findings_raw_sha256 "$(sha256_file "$RUN_DIR/findings.raw.json")" \
@@ -1078,7 +1091,7 @@ if [[ "$PANEL_MODE" == "release" ]]; then
       findings: {total: $total, tier1: $tier1, tier2: $tier2, tier1_undispositioned: $tier1},
       arbiter_salvaged: $arbiter_salvaged,
       chunks_attempted: $chunks_attempted, chunks_completed: $chunks_completed,
-      files_reviewed: $files_reviewed,
+      files_reviewed: ($files_reviewed | split("\n") | map(select(length > 0))),
       run_dir: $run_dir, summary_body_path: $summary_body_path,
       arbiter_sha256: $arbiter_sha256, findings_raw_sha256: $findings_raw_sha256,
       sqc: {sampled: $sampled, rate: $rate, advisory: true}}' \

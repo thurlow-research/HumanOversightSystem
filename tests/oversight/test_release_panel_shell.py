@@ -771,17 +771,17 @@ def test_release_diff_ignores_configured_diff_commands(tmp_path, key, attributes
     assert "HIDDEN" not in diff
 
 
-def test_release_diff_of_a_binary_file_passes_through_chunk_diff(tmp_path):
-    _release_repo(tmp_path)
+def test_chunk_diff_keeps_the_raw_bytes_of_a_binary_patch(tmp_path):
+    _init_tagged_repo(tmp_path)
     blob = b"".join(b"\x00\xff\xfe\r%d\n" % i for i in range(200))
     _commit_files(tmp_path, {"blob.bin": blob})
-
-    res = _run_fetch_diff(tmp_path)
-
-    assert res.returncode == 0, res.stdout + res.stderr
-    data = (tmp_path / "pr.diff").read_bytes()
-    assert b"+\x00\xff\xfe\r199\n" in data
-    assert b"Binary files" not in data
+    patch = subprocess.run(
+        ["git", "diff", "--text", "v1.0.0", "HEAD"],
+        cwd=str(tmp_path),
+        check=True,
+        capture_output=True,
+    ).stdout
+    (tmp_path / "pr.diff").write_bytes(patch)
 
     chunked = subprocess.run(
         [
@@ -809,6 +809,200 @@ def test_release_diff_of_a_binary_file_passes_through_chunk_diff(tmp_path):
     assert all(b"+" + line + b"\n" in joined for line in blob.split(b"\n")[:-1])
 
 
+# --------------------------------------------------------------------------- #
+# What the reviewers would not see is refused or shown (#2735)                #
+# --------------------------------------------------------------------------- #
+def _fetch_change(
+    root: Path, before: dict[str, bytes], after: dict[str, bytes]
+) -> subprocess.CompletedProcess:
+    """Tag `before`, commit `after` on top, and run the release fetch."""
+    _release_repo(root)
+    if before:
+        _commit_files(root, before)
+        _git("tag", "-f", "v1.0.0", cwd=root)
+    _commit_files(root, after)
+    return _run_fetch_diff(root)
+
+
+def _header(name: str) -> str:
+    return ascii(f"diff --git a/{name} b/{name}")
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        (b"", b"ok = 1\x00\n"),
+        (b"", "caf\u00e9\n".encode("latin-1")),
+        (b"\x00\x01\n", b"now text\n"),
+    ],
+    ids=["nul", "latin-1", "binary-on-the-deleted-side"],
+)
+def test_release_diff_refuses_a_file_it_cannot_show(tmp_path, before, after):
+    res = _fetch_change(
+        tmp_path,
+        {"bad.txt": before} if before else {},
+        {"bad.txt": after, "good.txt": b"fine\n"},
+    )
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "release diff was refused" in res.stdout
+    assert f"NUL byte or not UTF-8: {_header('bad.txt')}" in res.stderr
+    assert "good.txt" not in res.stderr
+    assert "scripts/oversight/release_panel_exclusions.txt" in res.stderr
+
+
+def test_release_diff_passes_non_ascii_utf8(tmp_path):
+    res = _fetch_change(tmp_path, {}, {"a.txt": "caf\u00e9 \u2014 \u2603\n".encode()})
+
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_release_diff_attributes_a_file_holding_header_like_lines(tmp_path):
+    lookalike = b"diff --git a/good.txt b/good.txt\n+diff --git a/good.txt b/good.txt\n"
+
+    res = _fetch_change(tmp_path, {}, {"bad.txt": lookalike + b"\x00\n", "good.txt": lookalike})
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert f"NUL byte or not UTF-8: {_header('bad.txt')}" in res.stderr
+    assert "good.txt" not in res.stderr
+
+
+def _replace_file_with_directory(root: Path, path: str, inside: str):
+    _release_repo(root)
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    _commit_files(root, {path: b"a file\n"})
+    _git("tag", "-f", "v1.0.0", cwd=root)
+    (root / path).unlink()
+    (root / path).mkdir()
+    (root / path / inside).write_bytes(b"inside\n")
+    _git("add", "-A", "--", path, cwd=root)
+    _git("commit", "-q", "-m", "directory", cwd=root)
+    return _run_fetch_diff(root)
+
+
+def test_release_diff_refuses_excluded_files_under_a_replaced_file(tmp_path):
+    res = _replace_file_with_directory(tmp_path, "audit/log", "x\x1b[31m.json")
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    named = ascii("audit/log/x\x1b[31m.json")
+    assert f"in the patch but not in the reviewed list: {named}" in res.stderr
+    assert "\x1b" not in res.stderr
+
+
+def test_release_diff_allows_a_replaced_file_with_nothing_excluded(tmp_path):
+    res = _replace_file_with_directory(tmp_path, "pkg", "mod.py")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+_OLD_POINTER, _NEW_POINTER = "1" * 40, "2" * 40
+
+
+def _commit_pointer(root: Path, sha: str) -> None:
+    _git("update-index", "--add", "--cacheinfo", f"160000,{sha},vendored", cwd=root)
+    # "ignore = all" hides the staged pointer from commit's own "anything to do?".
+    _git("commit", "-q", "--allow-empty", "-m", "pointer", cwd=root)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{}, {"diff.submodule": "log", "diff.ignoreSubmodules": "all"}],
+    ids=["gitmodules", "local-config"],
+)
+def test_release_diff_shows_a_moved_submodule_pointer(tmp_path, config):
+    _release_repo(tmp_path)
+    _commit_files(
+        tmp_path,
+        {
+            ".gitmodules": b'[submodule "vendored"]\n\tpath = vendored\n'
+            b"\turl = ./nowhere\n\tignore = all\n"
+        },
+    )
+    _commit_pointer(tmp_path, _OLD_POINTER)
+    _git("tag", "-f", "v1.0.0", cwd=tmp_path)
+    _commit_pointer(tmp_path, _NEW_POINTER)
+    for key, value in config.items():
+        _git("config", key, value, cwd=tmp_path)
+
+    assert _derive(tmp_path).reviewed == ("vendored",)
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_text()
+    assert f"-Subproject commit {_OLD_POINTER}\n" in diff
+    assert f"+Subproject commit {_NEW_POINTER}\n" in diff
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("color.diff", "always"),
+        ("diff.noprefix", "true"),
+        ("diff.srcPrefix", "elsewhere/"),
+        ("diff.dstPrefix", "elsewhere/"),
+        ("diff.context", "0"),
+    ],
+)
+def test_release_diff_ignores_presentation_config(tmp_path, key, value):
+    _release_repo(tmp_path)
+    _commit_files(tmp_path, {"a.py": b"keep\nold\n"})
+    _git("tag", "-f", "v1.0.0", cwd=tmp_path)
+    _commit_files(tmp_path, {"a.py": b"keep\nnew\n"})
+    _git("config", key, value, cwd=tmp_path)
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    diff = (tmp_path / "pr.diff").read_bytes()
+    assert b"\x1b" not in diff
+    assert diff.startswith(b"diff --git a/a.py b/a.py\n")
+    assert b"\n keep\n-old\n+new\n" in diff
+    # run_panel.sh's own added-line count.
+    count = re.search(r"^ADDED=\$\((grep [^\n]*?) 2>/dev/null", _RUN_PANEL.read_text(), re.M)
+    assert count
+    added = subprocess.run(
+        ["bash", "-c", f"DIFF_FILE=pr.diff; {count.group(1)}"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+    assert added.stdout.strip() == "1"
+
+
+def test_release_verdict_input_holds_a_file_list_over_one_argument(tmp_path):
+    names = [f"d/{i:04d}-{'x' * 90}.py" for i in range(1600)] + [" lead.py", 'q"\\ \u00e9.py']
+    listed = "".join(name + "\n" for name in names)
+    assert len(listed.encode()) > 128 * 1024
+    (tmp_path / "reviewed-files.txt").write_text(listed)
+    block = re.search(
+        r'^if \[\[ "\$PANEL_MODE" == "release" \]\]; then\n  sha256_file\(\).*?^fi$',
+        _RUN_PANEL.read_text(),
+        re.M | re.S,
+    )
+    assert block, "release-mode verdict-input block not found in run_panel.sh"
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        "PANEL_MODE=release; RUN_DIR=.; BASE_SHA=b; HEAD_SHA=h; RISK=MEDIUM; FLOOR=MEDIUM\n"
+        "FCOUNT=0; TIER1_COUNT=0; TIER2_COUNT=0; SAMPLED=0; RATE=0\n"
+        "ROSTER=(agy:correctness); DEGRADED_TOOLS=()\n"
+        "mapfile -t REVIEWED < reviewed-files.txt\n" + block.group(0) + "\n"
+    )
+
+    res = subprocess.run(
+        ["bash", str(harness)],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+    )
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    written = json.loads((tmp_path / "panel-release.json").read_text())
+    assert written["files_reviewed"] == names
+
+
 def test_release_diff_refuses_when_head_moved_after_the_pin(tmp_path):
     _release_repo(tmp_path)
 
@@ -833,3 +1027,13 @@ def test_release_diff_refuses_when_the_tag_moved_after_the_pin(tmp_path):
         res.stdout
     )
     assert not (tmp_path / "pr.diff").exists()
+
+
+def test_release_diff_allows_an_excluded_change_elsewhere_in_the_range(tmp_path):
+    _release_repo(tmp_path)
+    (tmp_path / "docs" / "releases").mkdir(parents=True)
+    _commit_files(tmp_path, {"docs/releases/notes.md": b"left out\n"})
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
