@@ -228,3 +228,44 @@ Each must fail when its line is reverted.
 
 RUN and REPORT as before, appended to .claudetmp/2735/coder-report.md under "Round 4".
 ```
+
+## Round 5
+
+Codex's remaining high (CWE-367) was a grafts file planted after the check. The same approach as round 4 closes it, and two reviewers' forged commit-graph. The coder's brief:
+
+```
+Issue #2735, round 5, the last one: Codex's remaining high and two reviewer NITs. Branch as before, at a0640a00a.
+Same rules as .claudetmp/2735/coder-brief.md; files: scripts/run_panel.sh,
+scripts/oversight/release_panel_logic.py, tests/oversight/test_release_panel_logic.py,
+tests/oversight/test_release_panel_shell.py. Commit nothing. Smallest change. Do not touch the frozen span.
+
+BACKGROUND (worker; checked in a scratch repo with git 2.53)
+- Codex, high (CWE-367): a grafts file created after _grafts_refusal has looked, and before `git describe`, still
+  changes which tag is found. GIT_GRAFT_FILE=/dev/null makes git ignore grafts, and overrides a caller's value.
+- Two reviewers: git trusts .git/objects/info/commit-graph, and a forged one makes `git diff` show another tree under
+  the real commit ID. `git -c core.commitGraph=false` shows the real one.
+- The repository-root check passes inside .git, where --show-prefix prints nothing too.
+
+CODE
+1. release_panel_logic: remove _grafts_refusal and its use. run_git sets GIT_GRAFT_FILE to os.devnull beside
+   GIT_NO_REPLACE_OBJECTS, and runs git with core.commitGraph=false. One comment for all three: git must read the real
+   commits, whatever the clone's local state says.
+2. run_panel.sh, release branch of panel_fetch_diff: export GIT_GRAFT_FILE=/dev/null beside the existing export, and
+   run the release `git diff` with -c core.commitGraph=false. Update the comment.
+3. The root check also requires `git rev-parse --is-inside-work-tree` to print true. Keep it readable.
+4. Wrap the over-long docstring line in changed_files ("so an empty `paths` selects none...").
+Keep the remediation lines in run_release_panel.sh: the newline-name refusal uses them.
+
+TESTS
+- A grafts file in the clone, and GIT_GRAFT_FILE set by the caller, both leading to a nearer unrelated tag: derive_range
+  still finds the real tag and list. Replace the refusal tests for grafts with these. The real run_release_panel.sh keeps
+  one remedy test per mode, through the newline name.
+- A forged commit-graph (replace the HEAD tree ID inside the file by the tag's tree ID, then fix the trailing SHA-1):
+  derive_range gives the real list and pr.diff the real content.
+- Inside .git: refused.
+Each must fail when its line is reverted.
+
+RUN and REPORT as before, appended to .claudetmp/2735/coder-report.md under "Round 5".
+```
+
+The worker also asked the coder to keep git's grafts deprecation hint away from the operator.

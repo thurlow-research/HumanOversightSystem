@@ -62,6 +62,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.oversight.test_release_panel_logic import _forge_commit_graph, _graft_unrelated_tag
 from tests.tmp_hygiene import child_env
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -467,19 +468,6 @@ def _refused_run(root: Path, mode: str) -> subprocess.CompletedProcess:
 
 
 @pytest.mark.parametrize("mode", ["execute", "verify"])
-def test_grafts_refusal_prints_its_remedy(tmp_path, mode):
-    _init_tagged_repo(tmp_path)
-    _make_release_tree(tmp_path, panel_stub_fails=True)
-    (tmp_path / ".git" / "info").mkdir(exist_ok=True)
-    (tmp_path / ".git" / "info" / "grafts").write_text("")
-
-    res = _refused_run(tmp_path, mode)
-
-    assert res.returncode == 3, res.stdout + res.stderr
-    assert "remediation: remove the grafts file" in res.stderr
-
-
-@pytest.mark.parametrize("mode", ["execute", "verify"])
 def test_newline_name_refusal_prints_its_remedy(tmp_path, mode):
     _init_tagged_repo(tmp_path)
     _make_release_tree(tmp_path, panel_stub_fails=True)
@@ -689,8 +677,11 @@ def _fetch_release_diff(root: Path, names: list[str]) -> subprocess.CompletedPro
     return _run_fetch_diff(root)
 
 
-def _run_fetch_diff(root: Path, after_pin: str = "") -> subprocess.CompletedProcess:
-    """`after_pin` runs between pinning BASE_SHA/HEAD_SHA and the fetch."""
+def _run_fetch_diff(
+    root: Path, after_pin: str = "", after_fetch: str = ""
+) -> subprocess.CompletedProcess:
+    """`after_pin` runs between pinning BASE_SHA/HEAD_SHA and the fetch,
+    `after_fetch` after it."""
     harness = root / "scripts" / "harness.sh"
     harness.write_text(
         "set -euo pipefail\n"
@@ -700,6 +691,7 @@ def _run_fetch_diff(root: Path, after_pin: str = "") -> subprocess.CompletedProc
         + 'BASE_SHA="$(git rev-parse v1.0.0)"; HEAD_SHA="$(git rev-parse HEAD)"\n'
         + after_pin
         + "\npanel_fetch_diff\n"
+        + after_fetch
     )
     return subprocess.run(
         ["bash", str(harness)],
@@ -1164,11 +1156,43 @@ def test_release_diff_shows_the_real_content_despite_replacements(tmp_path, monk
     assert "+print('release candidate')\n" in (tmp_path / "pr.diff").read_text()
 
 
-def test_release_diff_refuses_to_run_from_a_subdirectory(tmp_path):
+@pytest.mark.parametrize("where", ["sub", ".git"])
+def test_release_diff_refuses_to_run_outside_the_repository_root(tmp_path, where):
     _release_repo(tmp_path)
+    (tmp_path / "sub").mkdir()
 
-    res = _run_fetch_diff(tmp_path, after_pin="mkdir sub; cd sub")
+    res = _run_fetch_diff(tmp_path, after_pin=f"cd {where}")
 
     assert res.returncode == 1, res.stdout + res.stderr
     assert "run from the repository root" in res.stdout
-    assert not (tmp_path / "sub" / "pr.diff").exists()
+    assert not (tmp_path / where / "pr.diff").exists()
+
+
+def test_release_diff_leaves_grafts_off_for_later_git_calls(tmp_path, monkeypatch):
+    _release_repo(tmp_path)
+    monkeypatch.delenv("GIT_GRAFT_FILE", raising=False)
+    _graft_unrelated_tag(tmp_path, tmp_path / ".git" / "info" / "grafts")
+
+    res = _run_fetch_diff(tmp_path, after_fetch="git describe --tags --abbrev=0")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.stdout.splitlines()[-1] == "v1.0.0"
+
+
+def test_release_diff_shows_the_real_content_despite_a_forged_commit_graph(tmp_path):
+    _release_repo(tmp_path)
+    _forge_commit_graph(tmp_path, "v1.0.0")
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "+print('release candidate')\n" in (tmp_path / "pr.diff").read_text()
+
+
+def test_release_diff_prints_no_graft_hint(tmp_path):
+    _release_repo(tmp_path)
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "hint:" not in res.stderr

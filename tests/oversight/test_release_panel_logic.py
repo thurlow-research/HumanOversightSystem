@@ -82,8 +82,6 @@ def _fake_run_git(
         calls.append(list(args))
         if args == ["rev-parse", "--is-shallow-repository"]:
             return (0, "true", "") if shallow else (0, "false", "")
-        if args == ["rev-parse", "--git-path", "info/grafts"]:
-            return (0, "no-such-grafts-file", "")
         if args == ["describe", "--tags", "--abbrev=0"]:
             return describe
         if len(args) == 4 and args[:3] == ["rev-parse", "--verify", "--quiet"]:
@@ -1413,54 +1411,66 @@ def test_changed_files_with_no_paths_lists_nothing(tmp_path):
     assert rpl.changed_files("v0.1.0", "HEAD", cwd=str(tmp_path), paths=[]) == []
 
 
-def test_derive_range_refuses_a_graft_file_named_by_the_environment(tmp_path, monkeypatch):
+def _graft_unrelated_tag(root: Path, grafts: Path) -> None:
+    """Write `grafts` so that HEAD's only parent is an unrelated commit tagged
+    v9.9.9, which is nearer than the real tag."""
+
+    def out(*args):
+        return subprocess.run(
+            ["git", *args], cwd=str(root), check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    unrelated = out("commit-tree", "HEAD^{tree}", "-m", "unrelated")
+    out("tag", "v9.9.9", unrelated)
+    grafts.parent.mkdir(exist_ok=True)
+    grafts.write_text(f"{out('rev-parse', 'HEAD')} {unrelated}\n")
+    assert out("describe", "--tags", "--abbrev=0") == "v9.9.9", "the graft did not take effect"
+
+
+@pytest.mark.parametrize("where", ["clone", "environment"])
+def test_derive_range_ignores_grafts(tmp_path, monkeypatch, where):
     root = tmp_path / "repo"
     root.mkdir()
     _make_tagged_repo(root)
-    (tmp_path / "grafts").write_text("")
-    monkeypatch.setenv("GIT_GRAFT_FILE", str(tmp_path / "grafts"))
+    monkeypatch.delenv("GIT_GRAFT_FILE", raising=False)
+    grafts = root / ".git" / "info" / "grafts" if where == "clone" else tmp_path / "grafts"
+    if where == "environment":
+        monkeypatch.setenv("GIT_GRAFT_FILE", str(grafts))
+    _graft_unrelated_tag(root, grafts)
 
     rr = rpl.derive_range(cwd=str(root), exclusions_path=_REAL_EXCLUSIONS)
 
-    assert rr.reason == "range-derivation-failed: the clone has a grafts file"
+    assert (rr.state, rr.base_ref, rr.reviewed) == ("OK", "v0.1.0", ("b.py",)), rr.reason
 
 
-def test_derive_range_refuses_a_grafts_file_from_a_subdirectory(tmp_path):
+def _forge_commit_graph(root: Path, tag: str) -> None:
+    """Make the commit-graph file give HEAD the tree of `tag`, under its real ID."""
+
+    def tree(rev):
+        return bytes.fromhex(rpl.rev_parse(f"{rev}^{{tree}}", cwd=str(root)))
+
+    real, forged = tree("HEAD"), tree(tag)
+    _git("commit-graph", "write", "--reachable", cwd=root)
+    graph = root / ".git" / "objects" / "info" / "commit-graph"
+    body = graph.read_bytes()[:-20]
+    assert body.count(real) == 1
+    body = body.replace(real, forged)
+    graph.chmod(0o644)
+    graph.write_bytes(body + hashlib.sha1(body).digest())
+
+
+def test_derive_range_ignores_a_forged_commit_graph(tmp_path):
     _make_tagged_repo(tmp_path)
-    (tmp_path / "sub").mkdir()
-    (tmp_path / ".git" / "info").mkdir(exist_ok=True)
-    (tmp_path / ".git" / "info" / "grafts").write_text("")
-
-    rr = rpl.derive_range(cwd=str(tmp_path / "sub"), exclusions_path=_REAL_EXCLUSIONS)
-
-    assert (rr.state, rr.reviewed) == ("NO_TAG", ())
-    assert rr.reason == "range-derivation-failed: the clone has a grafts file"
-
-
-def test_derive_range_refuses_when_it_cannot_look_for_grafts(tmp_path, monkeypatch):
-    _make_tagged_repo(tmp_path)
-    real = rpl.run_git
-
-    def failing(args, *, cwd="."):
-        if "--git-path" in args:
-            return (128, "", "fatal")
-        return real(args, cwd=cwd)
-
-    monkeypatch.setattr(rpl, "run_git", failing)
+    _forge_commit_graph(tmp_path, "v0.1.0")
+    plain = subprocess.run(
+        ["git", "-c", "core.commitGraph=true", "diff", "--name-only", "v0.1.0", "HEAD"],
+        cwd=str(tmp_path),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert plain.stdout == "", "the forged graph did not take effect"
 
     rr = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
 
-    assert (rr.state, rr.reviewed) == ("NO_TAG", ())
-    assert "git rev-parse --git-path failed" in rr.reason
-
-
-def test_derive_range_keeps_the_shallow_reason_over_grafts(monkeypatch):
-    def fake(args, *, cwd="."):
-        # "." exists, so the grafts check would refuse if it ran first.
-        return (0, "true", "") if "--is-shallow-repository" in args else (0, ".", "")
-
-    monkeypatch.setattr(rpl, "run_git", fake)
-
-    rr = rpl.derive_range(cwd=".", exclusions_path=_REAL_EXCLUSIONS)
-
-    assert rr.state == "SHALLOW"
+    assert (rr.state, rr.reviewed) == ("OK", ("b.py",)), rr.reason

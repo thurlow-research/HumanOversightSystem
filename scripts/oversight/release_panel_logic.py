@@ -89,11 +89,13 @@ def run_git(args: list[str], *, cwd: str = ".") -> tuple[int, str, str]:
     Every git call in this module goes through this one function; tests
     monkeypatch it. No other function here may call subprocess directly.
 
-    Replacement objects are ignored, wherever their refs are kept: git would
-    otherwise show substitute content under a real commit ID.
     """
-    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
-    proc = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True)
+    # git must read the real commits, whatever the clone's local state says:
+    # replacement objects, grafts and the commit-graph file can each make it
+    # show another tree or history under a real commit ID.
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+    command = ["git", "-c", "core.commitGraph=false", *args]
+    proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True)
     # Decoded by hand: text mode would turn "\r" inside a file name into "\n",
     # and raise on a name that is not UTF-8.
     out = proc.stdout.decode("utf-8", "surrogateescape")
@@ -106,21 +108,6 @@ def run_git(args: list[str], *, cwd: str = ".") -> tuple[int, str, str]:
 def is_shallow(cwd: str = ".") -> bool:
     code, out, _ = run_git(["rev-parse", "--is-shallow-repository"], cwd=cwd)
     return code == 0 and out == "true"
-
-
-def _grafts_refusal(cwd: str) -> tuple[str, str] | None:
-    """(reason, remediation) when the clone has a grafts file, which changes
-    which tag is reachable, or git cannot say where it would be.
-    """
-    code, grafts, _ = run_git(["rev-parse", "--git-path", "info/grafts"], cwd=cwd)
-    if code != 0:
-        return "git rev-parse --git-path failed", ""
-    if os.path.lexists(os.path.join(cwd, grafts)):
-        return (
-            "the clone has a grafts file",
-            "remove the grafts file (git rev-parse --git-path info/grafts prints where it is)",
-        )
-    return None
 
 
 def latest_tag(cwd: str = ".") -> str | None:
@@ -155,7 +142,8 @@ def changed_files(
     quotes non-ASCII names, and the quoted text matches no file).
 
     With `paths` (each read literally), only the changes those paths select,
-    so an empty `paths` selects none. A path that is now a directory also selects everything under it.
+    so an empty `paths` selects none. A path that is now a directory also
+    selects everything under it.
 
     Three-dot would silently change what "the release range" means between the
     runner and the verifier.
@@ -248,12 +236,6 @@ def derive_range(*, cwd: str = ".", exclusions_path: str = EXCLUSIONS_PATH_DEFAU
             "range-derivation-failed: shallow clone",
             remediation="git fetch --unshallow --tags",
         )
-
-    grafts = _grafts_refusal(cwd)
-    if grafts:
-        # Also maps onto NO_TAG (TD §1.3).
-        reason, remediation = grafts
-        return _refused("NO_TAG", f"range-derivation-failed: {reason}", remediation=remediation)
 
     tag = latest_tag(cwd=cwd)
     if not tag:

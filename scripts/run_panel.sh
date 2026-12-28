@@ -334,13 +334,16 @@ panel_fetch_diff() {
     excl="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oversight/release_panel_exclusions.txt"
     [[ -f "$excl" ]] || excl="scripts/oversight/release_panel_exclusions.txt"
 
-    # A replace ref would make git show substitute content under a real commit
-    # ID. Exported, so the validators and ip_check ignore replacements too (#2735).
-    export GIT_NO_REPLACE_OBJECTS=1
+    # git must read the real commits, whatever the clone's local state says:
+    # replacement objects, grafts and the commit-graph file (off at the diff
+    # below) can each make it show another tree or history under a real commit
+    # ID. Exported, so the validators and ip_check get the first two too (#2735).
+    export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
     # Listed paths are relative to the root, but git reads a pathspec relative to
-    # the working directory (#2735).
-    local prefix
+    # the working directory. Inside .git there is no prefix either (#2735).
+    local prefix in_tree
     prefix="$(git rev-parse --show-prefix)" && [[ -z "$prefix" ]] \
+      && in_tree="$(git rev-parse --is-inside-work-tree)" && [[ "$in_tree" == true ]] \
       || die "release mode: run from the repository root; release paths are relative to it (#2735)"
 
     # Defensive only: run_release_panel.sh already refused a bad range upstream
@@ -380,7 +383,9 @@ panel_fetch_diff() {
     # patch as "Subproject commit" lines; --no-color keeps escape codes out; the
     # prefixes keep the "diff --git a/x b/x" headers; --unified=3 keeps the
     # context.
-    git --literal-pathspecs diff --no-renames --text --no-ext-diff --no-textconv \
+    # The advice setting silences the hint git prints for GIT_GRAFT_FILE.
+    git -c core.commitGraph=false -c advice.graftFileDeprecated=false \
+      --literal-pathspecs diff --no-renames --text --no-ext-diff --no-textconv \
       --ignore-submodules=none --submodule=short --no-color --src-prefix=a/ --dst-prefix=b/ \
       --unified=3 "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
       || die "release mode: git diff failed for ${BASE_SHA}..${HEAD_SHA} (#1340 C5)"
