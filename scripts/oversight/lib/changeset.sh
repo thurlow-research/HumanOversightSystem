@@ -244,7 +244,9 @@ _hcs_require_staged_unchanged() {
     out_file="$(mktemp)"
     local rc=0
     # --no-renames: each entry is the path that differs, never a rename target.
-    git --literal-pathspecs diff --name-only -z --no-renames --ignore-submodules=dirty \
+    # autoRefreshIndex: off, a file that was only touched is listed as differing.
+    git -c diff.autoRefreshIndex=true --literal-pathspecs \
+        diff --name-only -z --no-renames --ignore-submodules=dirty \
         -- "$@" >"$out_file" 2>"$stderr_file" || rc=$?
     if [[ $rc -ne 0 ]]; then
         local gstderr

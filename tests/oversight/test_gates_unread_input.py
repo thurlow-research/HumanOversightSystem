@@ -1400,3 +1400,53 @@ def test_the_staged_comparison_turns_renames_off(repo, staged, tmp_path):
     staged(repo, PATH=path)
 
     assert "--no-renames" in record.read_text().split()
+
+
+@needs_detect_secrets
+def test_staged_compares_only_the_staged_paths_taken_literally(repo, staged):
+    for name in ("a.py", "gone.py"):
+        (repo / name).write_text("x = 1\n")
+    _git(repo, "add", "a.py", "gone.py")
+    _git(repo, "commit", "-qm", "two")
+    (repo / "a.py").write_text("x = 2\n")
+
+    # No candidates at all: the unstaged change must not be compared.
+    _git(repo, "rm", "-q", "gone.py")
+    deletion_only = staged(repo)
+    # "[a].py" as a glob would also match the unstaged a.py.
+    (repo / "[a].py").write_text("x = 1\n")
+    _git(repo, "--literal-pathspecs", "add", "[a].py")
+    bracketed = staged(repo)
+
+    for res in (deletion_only, bracketed):
+        assert res.returncode == 0, _out(res)
+
+
+def test_diff_mode_does_not_compare_the_working_copy(repo, staged_gates, tmp_path):
+    (repo / "a.py").write_text("x = 1\n")
+    _git(repo, "add", "a.py")
+    _git(repo, "commit", "-qm", "a")
+    (repo / "a.py").write_text("x = 2\n")
+
+    res = _run(
+        staged_gates["secret_scan"],
+        repo,
+        "--diff",
+        "HEAD~1",
+        env_extra={"HOME": str(tmp_path)},
+    )
+
+    assert res.returncode != 3, _out(res)
+    assert _DIFFERS not in res.stderr
+
+
+@needs_detect_secrets
+def test_a_staged_file_only_touched_passes_with_index_refresh_off(repo, staged):
+    (repo / "a.py").write_text("x = 1\n")
+    _git(repo, "add", "a.py")
+    _git(repo, "config", "diff.autoRefreshIndex", "false")
+    os.utime(repo / "a.py", (1_000_000, 1_000_000))
+
+    res = staged(repo)
+
+    assert res.returncode == 0, _out(res)

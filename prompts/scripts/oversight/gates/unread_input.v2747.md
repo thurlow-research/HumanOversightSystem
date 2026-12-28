@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `scripts/oversight/gates/bash_check.sh`, `scripts/oversight/gates/bash_check_scan.py`, `scripts/oversight/gates/portability_check.sh`, `scripts/oversight/gates/secret_scan.sh`, `scripts/oversight/lib/changeset.sh`, `scripts/oversight/run_gates.sh`, `scripts/oversight/secret_scan_logic.py`, `tests/oversight/test_gates_unread_input.py` |
+| **Generated file** | `scripts/oversight/gates/bash_check.sh`, `scripts/oversight/gates/bash_check_scan.py`, `scripts/oversight/gates/portability_check.sh`, `scripts/oversight/gates/secret_scan.sh`, `scripts/oversight/lib/changeset.sh`, `scripts/oversight/run_gates.sh`, `scripts/oversight/secret_scan_logic.py`, `tests/oversight/test_gates_unread_input.py`, `docs/OVERSIGHT-RUNBOOK.md` |
 | **Description** | Three gates printed GATE PASS on lines, files or link text they had skipped, dropped or could not read. They now check that input, fail, or say NOT CHECKED. |
 | **Date** | 2026-12-28 |
 | **Model** | claude-opus-5-6 |
@@ -296,4 +296,19 @@ staged check, --no-renames, the git-failure branch. Each must make a test fail.
 
 REPORT: append to .claudetmp/2747b/coder-report.md and reply briefly with files changed, tests, reversion results,
 deviations, anything skipped, and the AGENTS.md self-flag (RISK/CONFIDENCE/BLAST RADIUS). Finish before you reply.
+```
+
+## Prompt, round 8
+
+After the reviews of round 7:
+
+```
+Round 8, tiny. Your round 7 work is committed at 9deffe535. Commit nothing; same rules as before.
+1. scripts/oversight/lib/changeset.sh, _hcs_require_staged_unchanged: add -c diff.autoRefreshIndex=true to the new
+   git call. With that setting off, a staged file that was only touched is refused although nothing differs.
+   One test, failing on revert, for a touched file with the setting off in the scratch repo.
+2. Apply .claudetmp/2747b/unit-test-kill-r7.patch (it applies cleanly).
+Change nothing else. Run tests/oversight/test_gates_unread_input.py in the foreground, then black, isort, flake8 and
+mypy on it and shellcheck on changeset.sh. Append a few lines to coder-report.md. As the very last step write
+.claudetmp/2747b/r8.done.
 ```
