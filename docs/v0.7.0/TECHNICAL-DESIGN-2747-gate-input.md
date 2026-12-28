@@ -1,6 +1,6 @@
 # Technical design: gates must not pass on input they did not read (#2747, part 2)
 
-**Status:** revision 3, approved by the architect after two rounds of review (section 7). One question for the human who approves this PR: section 2.5.
+**Status:** revision 4, approved by the architect after three rounds of review (section 7). One decision is left for the human, on the S4 code PR: section 2.5.
 **Trigger:** design review after two overseer bounces (#2209 ruling, 2026-12-26): PR #2754 at `1524a9f50` and PR #2756 at `32881e43f` ("r2" below).
 **Question:** "What in our design should we reconsider?"
 **Redesign count for this slice:** 1 of 2.
@@ -167,7 +167,7 @@ Deleting a NUL can also join a key to the text beside it, and some formats are f
 | `typed/N<suffix>` | the cleaned bytes of input `N` | detect-secrets' normal pass |
 | `raw/N.txt` | `x ` and then the cleaned bytes | the plain-text pass. The `x ` stops INI parsing and keeps line numbers |
 | `typed/marker.txt`, `raw/marker.txt` | a made-up AWS key id, built at run time | proof that each pass read its folder |
-| `inputs.json` | for each `N`: path, source (`working copy`, `git object`, `link`), size | reporting |
+| `inputs.json` | for each `N`: path, source (`working copy`, `git object`, `link`), size; from S4 also the blob id of the original bytes | reporting |
 | `names.txt` | the printable name for each `N`, one per line | the shell fallback |
 | `totals` | the number of inputs, and the size of the larger folder in MiB, rounded up | "nothing to scan" and the time limit |
 
@@ -269,7 +269,12 @@ They run tools on real files, so they keep reading the working copy. Refuse if i
 
 **Recommendation: adopt S4.** The plain-text pass ignores these comments, with one more option: `--disable-filter detect_secrets.filters.allowlist.is_line_allowlisted`. The normal pass keeps them. So a comment can still excuse a password or a random string, but not a key with a known format.
 
-**The way out** is `contract/secret-scan-exceptions.txt`, one `<git blob id> <path>` per line. `contract/**` is already protected here and in consumer projects, so each entry needs a human's approval. An entry excuses the plain-text findings of an input with exactly that path and those bytes (`git hash-object <file>` prints the id). Any edit ends it. A missing file means no exceptions, a line that can't be parsed is exit 2, and each finding excused is printed. The failure message names this file.
+**The way out** is `contract/secret-scan-exceptions.txt`, one `<git blob id> <path>` per line. `contract/**` is already protected here and in consumer projects, so each entry needs a human's approval. An entry excuses the plain-text findings of an input with exactly that path and that id. Any edit ends it. Each finding excused is printed, and the failure message names this file.
+
+- **The id** is that of the input's original bytes. The collector records it in `inputs.json`, and an entry is matched against that id only; the path is never read again. `git hash-object --no-filters <file>` prints it for a working copy. If the working copy and the staged copy differ, each needs its own entry.
+- **Where the list is read from:** the regular file of that name at the top of the repository, from the index for `--staged` and otherwise from the checked-out `HEAD`. Never from the working copy or the current folder. No such entry in git, no commit yet, or no repository means no exceptions. A link, a line that can't be parsed or a git failure is exit 2.
+- **Trying an entry locally:** stage the file and the entry, and run `secret_scan.sh --staged`. For the other selectors, commit the entry first. An entry that is only on disk has no effect, and the failure message says so.
+- **What this does not stop:** a PR can add its own entry, and the scan in CI then passes. The human approval that `contract/**` needs is what stops the merge. A key that was already pushed is exposed in any case and must be revoked.
 
 | | |
 |---|---|
@@ -278,7 +283,7 @@ They run tools on real files, so they keep reading the working copy. Refuse if i
 | Against | Consumer projects with fake keys, tokens or private keys in fixtures get a failure when such a file is in a changeset, and need an approved entry. |
 | Risk that stays | A comment still hides a password or random string from a contributor's own PR. Someone who means harm can also split or encode a key. |
 
-**What the human decides.** Approving this PR accepts S4, and accepts the first remaining risk as open. To leave S4 out, say `keep allowlist comments`: the finding then stays open at Codex's high, as an exception to the amendment. S1 to S3 don't depend on the answer.
+**What the human decides, and where.** The decision is made on the **S4 code PR**. Its files are protected, so it can't merge without the human's approval. Approving it accepts the change and the first remaining risk. `keep allowlist comments` there drops S4, as an exception to the amendment. Merging this design is not an answer, because `docs/v0.7.0` isn't protected. Until the decision, the finding is open at Codex's high, and S2's PR body says so. S1 to S3 don't wait for it.
 
 ---
 
@@ -343,10 +348,10 @@ This document merges first, in a PR of its own. Then the slices land in this ord
 | **S1** | Sections 2.1 and 2.2 | `gates/bash_check.sh`, `gates/bash_check_scan.py` (new), `gates/portability_check.sh`, `lib/changeset.sh` (one new function), `docs/SHELL-PORTABILITY.md`, `SCRIPTS-INDEX.md`, `tests/oversight/test_shell_gates_input.py` (new), one reworded line in `scripts/framework/validate_scripts.sh`, prompt artifact: **9** |
 | **S2** | Section 2.3 and the first half of 2.4 | `gates/secret_scan.sh`, `gates/secret_scan_input.py` (new), `secret_scan_logic.py`, `lib/changeset.sh`, `run_gates.sh`, `docs/OVERSIGHT-RUNBOOK.md`, `SCRIPTS-INDEX.md`, `tests/oversight/test_secret_scan_input.py` (new), `test_scan_gates_empty_args.py`, `test_run_gates_artifact.py`, prompt artifact: **11** |
 | **S3** | Second half of 2.4 | `lib/changeset.sh`, `changeset_logic.py`, `run_gates.sh` (header), `docs/OVERSIGHT-RUNBOOK.md`, `tests/oversight/test_staged_matches_worktree.py` (new), prompt artifact: **6** |
-| **S4** | Section 2.5, unless the human leaves it out | `gates/secret_scan.sh`, `gates/secret_scan_input.py`, `secret_scan_logic.py`, `docs/OVERSIGHT-RUNBOOK.md`, `tests/oversight/test_secret_scan_input.py`, the 5 test files with a fake key, prompt artifact: **11** |
+| **S4** | Section 2.5. The human decides on this PR | `gates/secret_scan.sh`, `gates/secret_scan_input.py`, `secret_scan_logic.py`, `docs/OVERSIGHT-RUNBOOK.md`, `tests/oversight/test_secret_scan_input.py`, the 5 test files with a fake key, prompt artifact: **11** |
 
 - Sign-off files are not counted.
-- S1 doesn't depend on S2 or S3. S3 comes after S2, because it builds on the same part of `changeset.sh`. S1 only adds a function there. S4 comes after S2; land it soon, because the finding stays open until then. S2's PR body must say so.
+- S1 doesn't depend on S2 or S3. S3 comes after S2, because it builds on the same part of `changeset.sh`. S1 only adds a function there. S4 comes after S2; land it soon, because the finding stays open at Codex's high until then. S2's PR body must say so.
 - Start each slice from `main`, and copy from `32881e43f` only what section 2 says to keep. Don't rebase the old branch.
 - Until S3 lands, the other gates with `--staged` behave as they do on `main`. The S2 PR body must say so.
 - These existing tests must pass **unchanged** in S1 to S3: `test_gate_arg_grammar.py` (its summary line and bad-ref cases fix what the selector prints), `test_run_gates_changeset.py`, `test_gate_diff_parity.py`, `test_secret_scan_validator_artifact.py` and `test_oversight_gates_workflow.py`. The installer copies all of `scripts/oversight/`, so the new files need no list entry.
@@ -414,7 +419,7 @@ In `test_scan_gates_empty_args.py`, change only the tests that expect a folder a
 | Bug class | Cases |
 |---|---|
 | Comment excuses a key | Known-format key with the comment on its line or the line before, working copy and staged: fails. A random string with the comment: passes. |
-| Exceptions | Matching id and path: passes, and the finding is printed. One changed byte, another path, or a password in the normal pass: fails. Bad line: exit 1. No file: no exceptions. |
+| Exceptions | Matching id and path: passes, and the finding is printed. One changed byte, another path, or a password in the normal pass: fails. Working copy listed, different staged copy: fails. Entry only on disk, or in a subfolder: no effect. Entry staged: counts for `--staged` only. Bad line, or the list is a link: exit 1. No list: no exceptions. |
 
 For each slice, undo each guard in a copy and check that a test fails. Do this in the first review round.
 
@@ -426,7 +431,7 @@ For each slice, undo each guard in a copy and check that a test fails. Do this i
 
 1. **"Don't rebuild the scan around the index"** (human-proxy, #2754, 2026-12-28). **Withdrawn** by the human-proxy on #2756 (2026-12-28, 18:05Z): "I withdraw that limit." The other half of that note is met: "It must hold for `secret_scan.sh --staged` and for `run_gates.sh --staged`."
 2. **Ruling C of the #1759 design** kept the `--staged` extension filter: it "is **not** removed here". That was for that slice. Its follow-up list (D1) recommends removing the filter.
-3. **High security findings always block** (2026-12-18 amendment on #2654, as quoted in PR #2756). With S4, one remainder needs the human's acceptance; without it, the whole finding does (section 2.5).
+3. **High security findings always block** (2026-12-18 amendment on #2654, as quoted in PR #2756). The human decides on the S4 PR (section 2.5): with S4, one remainder needs acceptance; without it, the whole finding does. Until then it is open.
 4. **The base-commit design is the next step on #2747** (human-proxy, 2026-12-27). This design doesn't replace or delay that decision. It changes what the gates read, not where their code comes from.
 
 This is a behaviour change to gate contracts, so it counts as **structural**. The #2209 ruling sends a design review to the architect with "No `needs-human`, no reviewer request and no wait". The human still approves each PR, because the files are protected.
@@ -439,7 +444,7 @@ BLAST RADIUS: three gates, the runner, the shared file-list library, and every p
 
 ## Human Review Required
 
-- **Decide about allowlist comments (section 2.5).** Approving accepts S4 and its remaining risk. `keep allowlist comments` leaves S4 out, as an exception to the amendment on #2654.
+- **Allowlist comments (section 2.5): decide on the S4 code PR, not here.** Approving that PR accepts S4 and its remaining risk. `keep allowlist comments` there drops it, as an exception to the amendment on #2654. Merging this design decides nothing.
 - **Folder arguments and heredoc text can now fail a run that used to pass.** Both fail with a message that says what to do.
 - **A gate that no longer checks keys online reports revoked keys too.** This repo showed no new findings.
 
@@ -494,7 +499,7 @@ BLAST RADIUS: three gates, the runner, the shared file-list library, and every p
 
 ### Round 3, 2026-12-28
 
-**Verdict: APPROVED**, for revision 3, with one question for the human (point 10). The outside review (agy, Codex) raised ten points. I tested or checked each one. This is still redesign 1 of 2.
+**Verdict: APPROVED**, for revision 3, with one decision for the human (point 10). The outside review (agy, Codex) raised ten points. I tested or checked each one. This is still redesign 1 of 2.
 
 | # | Ruling |
 |---|---|
@@ -505,4 +510,9 @@ BLAST RADIUS: three gates, the runner, the shared file-list library, and every p
 | 5 | Accepted. No effect today, because no rule applies to the plain-text pass |
 | 7 | Accepted: only a submodule in the index counts |
 | 9 | Stays open, low, with the reason in row 19 |
-| 10 | S4 recommended. The human decides (section 2.5) |
+| 10 | S4 recommended. The human decides on the S4 PR (section 2.5) |
+
+### Round 4, 2026-12-28
+
+**Verdict: APPROVED**, for revision 4. All four points on S4 are accepted: the human decides on the protected S4 PR, not by merging this design.
+The exceptions list is read from git, and entries match the recorded id of the original bytes. Staging an entry is enough to try it locally.

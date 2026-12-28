@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2747-gate-input.md` (new) |
-| **Description** | Design review after two overseer bounces (PRs #2754 and #2756). Answer: redesign, in three code slices |
+| **Description** | Design review after two overseer bounces (PRs #2754 and #2756). Answer: redesign, in four code slices (S4 needs a human decision on its own PR) |
 | **Date** | 2026-12-28 |
 | **Model** | claude-opus-5-6 |
 | **Risk level** | HIGH (design for a blocking security gate; documents only in this PR) |
@@ -23,3 +23,5 @@ The 2026-12-26 ruling on #2209 sends a slice with two overseer bounces to the de
 6. **The three reviewers, round 2.** Check that revision 2 answers their findings. Result: all approved.
 7. **agy and Codex, full range.** Result: request_changes, ten distinct points.
 8. **`architect`, round 3.** Verify and rule on all ten points in one pass. For the finding on `allowlist` comments, measure the cost of ignoring them, and either adopt a fix with a protected way out or put the decision to the human. Result: revision 3, approved, with slice S4 and one question for the human.
+9. **The three reviewers, round 3.** Result: code review approved; security and reliability asked for clearer rules for the S4 exceptions file, and for the human's decision to be made where approval is enforced.
+10. **`architect`, round 4.** Apply those points only. Result: revision 4, approved.
