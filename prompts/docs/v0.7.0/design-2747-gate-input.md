@@ -1,0 +1,20 @@
+# Prompt Artifact: #2747 part 2, redesign of what the gates read
+
+| Field | Value |
+|---|---|
+| **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2747-gate-input.md` (new) |
+| **Description** | Design review after two overseer bounces (PRs #2754 and #2756). Answer: redesign, in three code slices |
+| **Date** | 2026-12-28 |
+| **Model** | claude-opus-5-6 |
+| **Risk level** | HIGH (design for a blocking security gate; documents only in this PR) |
+| **Human review status** | PR approval pending |
+
+## Provenance
+
+The 2026-12-26 ruling on #2209 sends a slice with two overseer bounces to the design crew before any more code. The human-proxy confirmed this for PR #2756 on 2026-12-28. The question is fixed by the ruling: "What in our design should we reconsider?"
+
+## Prompts
+
+1. **`technical-design`.** Answer the question from the bounce findings, the gap list on #2747 and the rulings. Explain why the bounces happened and whether they share a cause. Choose redesign or keep. Prefer the smallest design that removes the bug class. A gate may refuse input it can't handle; it must never silently pass it. Measure claims in a scratch folder. Cover each gate's behaviour, interfaces and exit codes, a table of every finding and gap, PR slices, tests, and conflicts with rulings. The base-commit step stays separate.
+2. **`architect`.** Approve the design, or say what must change. Don't trust its measurements. Try to find input that still passes unread in every mode. Check bash 3.2, the effect on consumers, whether each slice is safe to merge alone, and conflicts with rulings, `DECISIONS.md` and ADRs. Correct the document directly.
+3. **Worker.** Record in section 6 that the human-proxy withdrew "Don't rebuild the scan around the index" on #2756.
