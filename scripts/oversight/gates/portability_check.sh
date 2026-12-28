@@ -54,12 +54,12 @@ case "$HOS_CHANGESET_STATUS" in
         # -prune, so that find never enters a folder that is left out.
         if ! find . -type d \( -path "*/.venv" -o -path ./.git -o -path ./node_modules \) -prune \
             -o -type f \( -name '*.py' -o -name '*.sh' -o -name '*.toml' -o -name '*.cfg' -o -name '*.ini' \) \
-            -print > "$_list"; then
+            -print0 > "$_list"; then
             rm -f "$_list"
             echo "GATE FAIL: could not list every file — see the error above"
             exit $FAIL
         fi
-        while IFS= read -r _f; do
+        while IFS= read -r -d '' _f; do
             [[ -n "$_f" ]] && FILES+=("$_f")
         done < "$_list"
         rm -f "$_list"

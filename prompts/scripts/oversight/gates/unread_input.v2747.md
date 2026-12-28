@@ -196,3 +196,28 @@ Round 4, small. Your work is committed at 76e0e2829. Commit nothing; same rules 
 One test per item, each failing on revert. Run the test files you touch and the run_gates tests, black, isort,
 flake8, mypy. Append a few lines to coder-report.md, then write .claudetmp/2747b/r4.done as the last step.
 ```
+
+## Prompt, round 5
+
+```
+Round 5, small, from the outside vendors' review. Your work is committed at 24dc277ea. Commit nothing; same
+rules as before. Findings: .claudetmp/second-review/step2747-gates-20261228T134216.md.
+1. secret_scan.sh, link text (Codex high, reproduced): "pragma: allowlist secret" inside a target hides the
+   secret. Reproduced with the target "a: b: <key> # pragma: allowlist secret", and with the two links
+   "<key> # pragma: allowlist secret" and "[". Scan the link file in its own _scan_list call with
+   --disable-filter detect_secrets.filters.allowlist.is_line_allowlisted. The copies of non-UTF-8 files keep
+   the filter, as ordinary files do. Correct the comment about the "link " prefix: it stops INI parsing.
+2. All three gates, --all (agy high, reproduced): a file name with a newline is split into names that do not
+   exist, and the gate passes. Use -print0 and read -d ''. In secret_scan.sh, a listed path that is neither a
+   file nor a directory counts as UNREAD.
+3. bash_check_scan.py: take out the four lookbehinds from round 4 and their test. Three reviewers and agy
+   showed that they can hide code; the false finding they removed is the smaller problem.
+4. secret_scan.sh, fallback grep (Codex medium): it prints the whole matching line, so the secret lands in the
+   log. Print only the file name and the pattern (grep -l). Update tests that pin the old text.
+5. secret_scan.sh: readlink -- "$l".
+6. test_gates_unread_input.py near line 805: the "dependency_audit: NOT CHECKED" assertion sits outside its
+   loop, so the first run is never checked. Fix it.
+Do not change run_gates.sh: names that begin with "-" are already refused with exit 3.
+Tests for 1, 2 and 4, each failing on revert. Run the test files you touch and the run_gates tests, black,
+isort, flake8, mypy. Append a few lines to coder-report.md, then write .claudetmp/2747b/r5.done last.
+```

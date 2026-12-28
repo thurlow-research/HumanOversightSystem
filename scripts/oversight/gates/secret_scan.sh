@@ -89,8 +89,8 @@ case "$HOS_CHANGESET_STATUS" in
         find . -type d \( -path ./.venv -o -path ./scripts/oversight/.venv -o -path ./.git \) -prune \
             -o -type f \( -name "*.py" -o -name "*.txt" -o -name "*.yaml" -o -name "*.yml" \
                -o -name "*.json" -o -name "*.env" -o -name "*.cfg" -o -name "*.ini" \
-               -o -name "*.sh" \) -print > "$_list" || _list_failed
-        while IFS= read -r line; do FILES+=("$line"); done < "$_list"
+               -o -name "*.sh" \) -print0 > "$_list" || _list_failed
+        while IFS= read -r -d '' line; do FILES+=("$line"); done < "$_list"
         find . -type d \( -path ./.venv -o -path ./scripts/oversight/.venv -o -path ./.git \
             -o -path ./node_modules \) -prune -o -type l -print0 > "$_list" || _list_failed
         while IFS= read -r -d '' line; do LINKS+=("$line"); done < "$_list"
@@ -160,7 +160,7 @@ if [[ ${#FILES[@]} -gt 0 ]]; then
             continue
         fi
         names=""
-        if [[ ( -f "$f" && ! -r "$f" ) || ( -d "$f" && ! ( -r "$f" && -x "$f" ) ) ]] \
+        if [[ ( ! -f "$f" && ! -d "$f" ) || ( -f "$f" && ! -r "$f" ) || ( -d "$f" && ! ( -r "$f" && -x "$f" ) ) ]] \
             || { [[ -d "$f" ]] && ! names=$(ls -qA -- "$f"); }; then
             echo "secret_scan: cannot read $(_show "$f"), so it was not scanned"
             UNREAD=1
@@ -206,15 +206,15 @@ LINK_FILE="link-targets.txt"
 if [[ ${#LINKS[@]} -gt 0 ]]; then
     _make_copy_dir
     for l in "${LINKS[@]}"; do
-        if ! target=$(readlink "$l"); then
+        if ! target=$(readlink -- "$l"); then
             echo "secret_scan: cannot read the link $(_show "$l"), so it was not scanned"
             UNREAD=1
             target=""
         fi
         # Newlines would shift the line numbers; detect-secrets silently skips a
         # whole file that is not valid text.
-        # The prefix stops a target from being read as an INI section, a comment
-        # or an allowlist pragma that changes how other lines are read.
+        # The prefix stops INI parsing, which would let one target change how
+        # the others are read. Allowlist pragmas are turned off at the scan.
         printf 'link ' >> "$COPY_DIR/$LINK_FILE"
         printf '%s' "$target" | LC_ALL=C tr '\n\r\200-\377' ' ' >> "$COPY_DIR/$LINK_FILE"
         printf '\n' >> "$COPY_DIR/$LINK_FILE"
@@ -373,9 +373,12 @@ if [[ -n "$DETECT_SECRETS" ]]; then
     echo "=== detect-secrets ==="
     COPY_ARGS=()
     COPY_SOURCES=()
-    if [[ ${#LINKS[@]} -gt 0 ]]; then COPY_ARGS=("$LINK_FILE"); fi
     _copy_non_utf8_files
     # It also drops a path outside its cwd, so stand-ins are scanned in their folder.
+    # A link has no comment syntax, so no allowlist pragma counts in its target.
+    if [[ ${#LINKS[@]} -gt 0 ]]; then
+        _scan_list "$COPY_DIR" --disable-filter detect_secrets.filters.allowlist.is_line_allowlisted "$LINK_FILE"
+    fi
     if [[ ${#COPY_ARGS[@]} -gt 0 ]]; then _scan_list "$COPY_DIR" "${COPY_ARGS[@]}"; fi
     if [[ ${#PLAIN_FILES[@]} -gt 0 ]]; then _scan_list . "${PLAIN_FILES[@]}"; fi
     # Given a directory, detect-secrets keeps only the names that git ls-files
@@ -395,17 +398,19 @@ else
         'AWS_SECRET'
         'private_key'
     )
+    HITS=$(mktemp "${TMPDIR:-/tmp}/secret_scan_XXXXXX")
+    _TMP_CLEANUP+=("$HITS")
     for pattern in "${PATTERNS[@]}"; do
         # grep: 0 = match, 1 = none, 2 or more = something could not be read.
         if [[ ${#FILES[@]} -gt 0 ]]; then
             rc=0
-            MATCHES=$(grep -raniE "$pattern" -- "${FILES[@]}") || rc=$?
+            # Names only: a matching line would put the secret in the log.
+            grep --null -raliE "$pattern" -- "${FILES[@]}" > "$HITS" || rc=$?
             if [[ $rc -ge 2 ]]; then UNREAD=1; fi
-            if [[ -n "$MATCHES" ]]; then
-                # -a prints binary lines too; keep their control characters out.
-                printf 'POTENTIAL SECRET: %s\n' "$MATCHES" | LC_ALL=C tr '\001-\011\013-\037\177' '?'
+            while IFS= read -r -d '' f; do
+                echo "POTENTIAL SECRET: $(_show "$f") matches ${pattern}"
                 FOUND=1
-            fi
+            done < "$HITS"
         fi
         if [[ ${#LINKS[@]} -gt 0 ]]; then
             rc=0
