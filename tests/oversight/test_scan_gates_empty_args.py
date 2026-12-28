@@ -1006,7 +1006,9 @@ def test_secret_scan_skips_validation_stamp_hash_line(tmp_path):
     stamp.write_text(_STAMP_BODY)
     res = _run(_SECRET, tmp_path, _STAMP_RELPATH)
     assert res.returncode == 0
-    assert "GATE PASS" in res.stdout
+    # Nothing was scanned, so this is not a pass (#2747).
+    assert "NOT CHECKED — all 1 supplied file(s) are stamp-exempt" in res.stdout
+    assert "GATE PASS" not in res.stdout
 
 
 @pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")

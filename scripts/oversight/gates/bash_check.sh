@@ -16,8 +16,12 @@
 #        readarray         alias for mapfile (Bash 4+)
 #        ${var^^}          case-upper (Bash 4+)
 #        ${var,,}          case-lower (Bash 4+)
-#      Comments that *mention* these constructs are exempt
-#      (e.g. "no mapfile — bash 3.2" is a portability note).
+#      Comment lines that *mention* these constructs are exempt
+#      (e.g. "no mapfile — bash 3.2" is a portability note), and so are
+#      heredoc bodies. mapfile/readarray must end as a shell word, and
+#      ${var^^} / ${var,,} after a backslash is literal text.
+#
+# A file that cannot be read is a finding, never a pass.
 #
 # Exit 0 = all checks pass. Exit 1 = one or more findings.
 #
@@ -129,12 +133,15 @@ path = sys.argv[1]
 
 # Bash-4+-only constructs — name and description.
 UNSAFE_DECL_A  = re.compile(r'^\s*declare\s+-[a-zA-Z]*A[a-zA-Z]*\b')
-UNSAFE_MAPFILE = re.compile(r'(?<![#\w])(?:mapfile|readarray)\b')
-UNSAFE_UPPER   = re.compile(r'\$\{[a-zA-Z_][a-zA-Z0-9_]*\^\^')
-UNSAFE_LOWER   = re.compile(r'\$\{[a-zA-Z_][a-zA-Z0-9_]*,,')
+# The word must end as a shell word does, so prose such as mapfile/readarray is not a hit.
+UNSAFE_MAPFILE = re.compile(r'(?<![#\w])(?:mapfile|readarray)(?=\s|$|[;)&|<>])')
+UNSAFE_UPPER   = re.compile(r'(?<!\\)\$\{[a-zA-Z_][a-zA-Z0-9_]*\^\^')
+UNSAFE_LOWER   = re.compile(r'(?<!\\)\$\{[a-zA-Z_][a-zA-Z0-9_]*,,')
 
-# Heredoc-open: <<[-] ['"]?MARKER or << MARKER (quoted marker = no substitution).
-HEREDOC_START  = re.compile(r'''<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)''')
+# Heredoc open: << or <<- , an optional backslash or quote, then the marker.
+# A here-string, with three < signs, is not one.
+HEREDOC_START  = re.compile(r'''(?<!<)<<(?!<)-?\s*\\?['"]?([A-Za-z_][A-Za-z0-9_]*)''')
+COMMENT_START  = re.compile(r'(^|\s)#')
 
 def check_line(line):
     stripped = line.lstrip()
@@ -152,47 +159,51 @@ def check_line(line):
         return '${var,,} case-lower (Bash 4+; use tr or awk)'
     return None
 
-found = []
+def heredoc_marker(line):
+    # The closing marker of a heredoc that starts on this line, or None.
+    m = HEREDOC_START.search(line)
+    if not m:
+        return None
+    before = line[:m.start()]
+    # Not a heredoc: a shift inside arithmetic, or text in a trailing comment.
+    if before.rfind('((') > before.rfind('))') or COMMENT_START.search(before):
+        return None
+    return m.group(1)
+
 try:
-    heredoc_end = None   # set to the closing marker when inside a heredoc
-    in_dquote = False    # True when inside a multi-line double-quoted string
-    for i, raw in enumerate(open(path, errors='replace'), 1):
-        line = raw.rstrip()
-        # Heredoc takes priority: skip content between << MARKER and MARKER lines.
-        if heredoc_end is not None:
-            if line.strip() == heredoc_end:
-                heredoc_end = None
-            continue
-        # Multi-line double-quote tracking: if a line has an odd number of
-        # unescaped '"' chars, we are toggling in/out of a string context.
-        # Skip bash-4 checks when we are inside an open multi-line string.
-        # (Simple heuristic; handles the common LENS="...\n...\n..." pattern.)
-        #
-        # Comments are excluded from dquote tracking: a comment like
-        # '# 5" diameter pipe' must not toggle in_dquote and cause the
-        # very next real code line to be silently skipped.
-        stripped = line.lstrip()
-        if not stripped.startswith('#'):
-            dquote_count = line.count('"') - line.count('\\"')
-            if in_dquote:
-                if dquote_count % 2 == 1:
-                    in_dquote = False  # closing quote on this line
-                continue  # inside multi-line string — skip check
-            if dquote_count % 2 == 1:
-                in_dquote = True   # opening of multi-line string; still check THIS line
-        elif in_dquote:
-            continue  # comment inside an open multi-line string — still skip
-        # After toggling, detect heredoc opens on this same line.
-        if not in_dquote:
-            m = HEREDOC_START.search(line)
-            if m:
-                heredoc_end = m.group(2)
-        msg = check_line(line)
+    lines = [raw.rstrip() for raw in open(path, errors='replace')]
+except OSError as exc:
+    print(f'  {path}: cannot read this file ({exc.strerror}), so it was not checked')
+    sys.exit(0)
+
+found = []
+
+def check(first, last):
+    for index in range(first, last):
+        msg = check_line(lines[index])
         if msg:
-            found.append(f'  {path}:{i}: {msg}')
-            found.append(f'    {line}')
-except Exception:
-    pass
+            found.append(f'  {path}:{index + 1}: {msg}')
+            found.append(f'    {lines[index]}')
+
+# Heredoc bodies are skipped. The start may be false, for example << inside a
+# string, so skipped lines are checked after all when the marker never closes
+# or when another start with the same marker turns up among them.
+end = None
+unchecked = 0
+for i, line in enumerate(lines):
+    if end is None:
+        check(i, i + 1)
+        end = heredoc_marker(line)
+        unchecked = i + 1
+    elif line.strip() == end:
+        end = None
+    else:
+        m = HEREDOC_START.search(line)
+        if m and m.group(1) == end:
+            check(unchecked, i + 1)
+            unchecked = i + 1
+if end is not None:
+    check(unchecked, len(lines))
 print('\n'.join(found))
 PYSCAN
 )

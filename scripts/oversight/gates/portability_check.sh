@@ -12,7 +12,8 @@
 # Scans Python, shell, TOML, ini, cfg files — broader than the portability_check.py
 # validator (which scores risk) — this gate is the blocking Phase-1 check.
 #
-# Exit 0 = no machine-specific paths found. Exit 1 = found.
+# Exit 0 = no machine-specific paths found. Exit 1 = found, or a file could not
+# be read.
 #
 # Usage: ./portability_check.sh file.py [file2.py ...]
 #        ./portability_check.sh --diff <ref> | --step <n> | --staged | --all | --help
@@ -83,14 +84,16 @@ for p in sys.argv[1:]:
         for i, line in enumerate(open(p, errors='replace'), 1):
             if PAT.search(line):
                 found.append(f"{p}:{i}: {line.rstrip()}")
-    except Exception:
+    except IsADirectoryError:
         pass
+    except OSError as exc:
+        found.append(f"{p}: cannot read this file ({exc.strerror}), so it was not checked")
 print('\n'.join(found))
 PYEOF
 ) || { echo "GATE FAIL: portability check script error (Python unavailable?)"; exit $FAIL; }
 
 if [[ -n "$HITS" ]]; then
-    echo "GATE FAIL: machine-specific absolute path(s) found"
+    echo "GATE FAIL: machine-specific absolute path(s) found, or a file could not be read"
     echo ""
     echo "$HITS"
     echo ""
