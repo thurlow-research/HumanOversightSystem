@@ -1087,7 +1087,7 @@ def test_release_diff_allows_an_excluded_change_elsewhere_in_the_range(tmp_path)
     assert res.returncode == 0, res.stdout + res.stderr
 
 
-def _load_context(root: Path, mode: str) -> subprocess.CompletedProcess:
+def _load_context(root: Path, mode: str, arrange=None) -> subprocess.CompletedProcess:
     """Run run_panel.sh's own panel-context block in `mode`."""
     block = re.search(r'^HANDOFF_CONTEXT=""\n.*?(?=^ADDED=)', _RUN_PANEL.read_text(), re.M | re.S)
     assert block, "panel-context block not found in run_panel.sh"
@@ -1097,11 +1097,14 @@ def _load_context(root: Path, mode: str) -> subprocess.CompletedProcess:
     (root / "glob.py").write_text(
         "open('planted-ran', 'w').close()\ndef glob(pattern):\n    return []\n"
     )
+    if arrange:
+        arrange()
     harness = root / "harness.sh"
     harness.write_text(
         "set -euo pipefail\n"
         'info() { echo "INFO $*"; }\n'
         'warn() { echo "WARN $*"; }\n'
+        'die() { echo "DIE $*"; exit 1; }\n'
         f"PANEL_MODE={mode}; DRY_RUN=0\n" + block.group(0) + 'echo "CTX=$HANDOFF_CONTEXT"\n'
     )
     env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
@@ -1129,6 +1132,35 @@ def test_pr_mode_loads_the_context_without_importing_a_planted_module(tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     assert "CTX=STEP NINE SIGNALS\n" in res.stdout
     assert not (tmp_path / "planted-ran").exists()
+
+
+@pytest.mark.parametrize(
+    "linked, target",
+    [
+        ("file", "outside"),
+        ("file", "inside"),
+        ("file", "dangling"),
+        (".claudetmp/oversight", "inside"),
+        (".claudetmp", "inside"),
+    ],
+)
+def test_pr_mode_refuses_a_linked_panel_context(tmp_path, linked, target):
+    root = tmp_path / "clone"
+    root.mkdir()
+    path = ".claudetmp/oversight/step9-panel-context.md" if linked == "file" else linked
+
+    def arrange():
+        dest = (tmp_path if target == "outside" else root) / "moved"
+        (root / path).rename(dest)
+        (root / path).symlink_to(dest)
+        if target == "dangling":
+            dest.unlink()
+
+    res = _load_context(root, "pr", arrange)
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert f"DIE panel context: {path} is a symlink" in res.stdout
+    assert "STEP NINE SIGNALS" not in res.stdout + res.stderr
 
 
 @pytest.mark.parametrize("kind", ["blob", "head", "other-namespace", "after-pin"])

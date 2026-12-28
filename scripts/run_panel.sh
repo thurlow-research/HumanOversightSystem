@@ -429,6 +429,15 @@ if files:
     print(files[-1])
 PYEOF
 )"
+  # A PR can commit a link, and the panel would send the linked file to the
+  # outside vendors. A link that stays inside the clone is refused too: it could
+  # name a local settings file or a handoff file.
+  if [[ -n "$HANDOFF_FILE" ]]; then
+    for _path in .claudetmp .claudetmp/oversight "$HANDOFF_FILE"; do
+      [[ ! -L "$_path" ]] \
+        || die "panel context: $_path is a symlink; replace it with a real file or folder"
+    done
+  fi
   if [[ -n "$HANDOFF_FILE" && -f "$HANDOFF_FILE" ]]; then
       HANDOFF_CONTEXT="$(cat "$HANDOFF_FILE")"
       info "Panel context: $HANDOFF_FILE ($(wc -c < "$HANDOFF_FILE") bytes)"

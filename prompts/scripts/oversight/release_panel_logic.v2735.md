@@ -269,3 +269,36 @@ RUN and REPORT as before, appended to .claudetmp/2735/coder-report.md under "Rou
 ```
 
 The worker also asked the coder to keep git's grafts deprecation hint away from the operator.
+
+## Round 6
+
+The one extra round the human-proxy allowed (ruling `2735 A` on #2735): the Bandit line, and Codex's high about a symlinked context file (CWE-59). The coder's brief:
+
+```
+Issue #2735, round 6: the one extra round the human-proxy allowed (ruling `2735 A`). Two fixes and nothing else.
+Branch: the one checked out now, at 37b014f9d. Same rules as .claudetmp/2735/coder-brief.md.
+Files: scripts/run_panel.sh, tests/oversight/test_release_panel_logic.py, tests/oversight/test_release_panel_shell.py.
+Commit nothing. Smallest change. Do not touch the frozen span.
+
+CODE
+1. tests/oversight/test_release_panel_logic.py, _forge_commit_graph: hashlib.sha1(body, usedforsecurity=False). The
+   checksum is part of git's file format. Do not exclude the file or lower the gate.
+2. scripts/run_panel.sh, PR branch of the panel-context block (HANDOFF_FILE): when a context file was found, die if
+   .claudetmp, .claudetmp/oversight or the file itself is a symlink (-L), before the -f test and before anything reads
+   it, also with --dry-run. The message names the path that is the link and says to replace it with a real file or
+   folder. Reason for the comment: a PR can commit a link, and the panel would send the linked file to the outside
+   vendors. A link that stays inside the clone is refused too, because it could name a local settings file or a
+   handoff file. Release mode is unchanged: it never loads the file.
+
+TESTS (test_release_panel_shell.py, through _load_context; extend it as little as possible)
+- The context file is a link to a file outside the clone: refused, and the linked text is not in the output.
+- The context file is a link to a file inside the clone: the same.
+- .claudetmp/oversight is a link to a folder, and .claudetmp is a link to a folder: refused, one case each.
+- A dangling link: refused, not reported as "no context".
+- The existing test that a regular file loads must still pass.
+Each refusal test must fail when its own path is removed from the check.
+
+RUN: the two release panel test files; scripts/oversight/gates lint, type, portability and bash checks on the three
+files; bandit on test_release_panel_logic.py through the security gate. REPORT: append to
+.claudetmp/2735/coder-report.md under "Round 6": what changed, results, reversions tried, deviations, self-flag.
+```

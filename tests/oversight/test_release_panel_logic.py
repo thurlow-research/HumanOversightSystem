@@ -1456,7 +1456,7 @@ def _forge_commit_graph(root: Path, tag: str) -> None:
     assert body.count(real) == 1
     body = body.replace(real, forged)
     graph.chmod(0o644)
-    graph.write_bytes(body + hashlib.sha1(body).digest())
+    graph.write_bytes(body + hashlib.sha1(body, usedforsecurity=False).digest())
 
 
 def test_derive_range_ignores_a_forged_commit_graph(tmp_path):
