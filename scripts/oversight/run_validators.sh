@@ -282,11 +282,12 @@ run_validator() {
 
     # Unit of work — one attempt. Sees name/script/args/timeout/tmpout via bash
     # dynamic scope (it is called from run_with_retry, which we call from here).
-    # PYTHONPATH includes the validators dir so `from schema import` works.
+    # No PYTHONPATH for the validators dir (#2747): `site` would run a
+    # sitecustomize.py planted there. `from schema import` works without it,
+    # because Python puts the script's own folder on sys.path after `site`.
     # with_timeout (from run_with_retry.sh) returns 124 on timeout.
     _validator_unit() {
-        PYTHONPATH="$VALIDATORS_DIR${PYTHONPATH:+:$PYTHONPATH}" \
-            with_timeout "$timeout" "$PYTHON" "$script" "${args[@]}" > "$tmpout" 2>/dev/null
+        with_timeout "$timeout" "$PYTHON" "$script" "${args[@]}" > "$tmpout" 2>/dev/null
     }
 
     local rc=0

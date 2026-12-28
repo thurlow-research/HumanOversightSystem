@@ -38,6 +38,18 @@ scripts/oversight/security_scan_logic.py
 # MCP approved list and its checker (#2197): an entry is valid only via CODEOWNER approval.
 scripts/oversight/mcp_approved_list.json
 scripts/oversight/mcp_policy_logic.py
+# Gate code (#2747): these decide whether a gate is suspended, which tools run and
+# which files are checked.
+scripts/oversight/suspension_manager.py
+scripts/oversight/lib/audit_log.py
+scripts/oversight/ensure_venv.sh
+scripts/oversight/requirements.txt
+scripts/oversight/run_gates.sh
+scripts/oversight/lib/changeset.sh
+scripts/oversight/lib/step_range.sh
+scripts/oversight/changeset_logic.py
+scripts/oversight/lib/git_depth.py
+scripts/oversight/lib/resolve_node_tool.sh
 .github/CODEOWNERS
 .github/workflows/**
 

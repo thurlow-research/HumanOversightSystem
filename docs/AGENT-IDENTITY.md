@@ -181,6 +181,22 @@ scripts/oversight/security_scan_logic.py               (advisory-level suppressi
 scripts/oversight/mcp_approved_list.json               (approved MCP software list, #2197)
 scripts/oversight/mcp_policy_logic.py                  (MCP list checker, #2197)
 .github/CODEOWNERS         .github/workflows/**
+scripts/run_second_review.sh                           (second-review chain, #2631)
+scripts/oversight/lib/vendor_invoke.sh
+scripts/automation/lib/overseer_second_review.py
+scripts/automation/pr_review_cli.py
+scripts/oversight/run_with_retry.sh
+scripts/oversight/lib/audit_log.sh
+scripts/oversight/suspension_manager.py                (gate code, #2747)
+scripts/oversight/lib/audit_log.py
+scripts/oversight/ensure_venv.sh
+scripts/oversight/requirements.txt
+scripts/oversight/run_gates.sh
+scripts/oversight/lib/changeset.sh
+scripts/oversight/lib/step_range.sh
+scripts/oversight/changeset_logic.py
+scripts/oversight/lib/git_depth.py
+scripts/oversight/lib/resolve_node_tool.sh
 ```
 (Anything that defines an agent's behavior, the contract, a gate/validator, the installer/release path, or the identity/authority model itself. `CLAUDE.md` is included because it contains the `HOS:HUMAN-PROXY` identity block — a bot that edits that block could grant itself human-approval status or suppress the identity guard.)
 
