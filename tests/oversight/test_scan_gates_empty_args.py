@@ -1023,7 +1023,7 @@ def test_secret_scan_still_flags_real_secret_alongside_stamp(tmp_path):
     assert "creds.py" in res.stdout
 
 
-_LEFT_OUT = "left out {} supplied path(s): directory links or empty directories"
+_LEFT_OUT = "left out {} supplied path(s): empty directories"
 
 
 def _tree_with(root: Path, *secret_files: str) -> None:
@@ -1055,18 +1055,19 @@ def test_a_left_out_directory_does_not_hide_a_secret_in_a_non_ascii_name(tmp_pat
 
     assert res.returncode == 1, res.stdout + res.stderr
     assert "GATE FAIL: potential secrets detected" in res.stdout
-    assert _LEFT_OUT.format(1) in res.stdout
+    # A link is scanned as its text, so only the empty directory is left out.
+    assert (_LEFT_OUT.format(1) in res.stdout) == (directory == "empty")
 
 
-def test_only_a_directory_link_and_an_empty_directory_is_not_checked(tmp_path):
+def test_only_an_empty_directory_is_not_checked(tmp_path):
     _tree_with(tmp_path)
     _link_and_empty(tmp_path)
 
-    res = _run(_SECRET, tmp_path, "link", "empty")
+    res = _run(_SECRET, tmp_path, "empty")
 
     assert res.returncode == 0, res.stdout + res.stderr
     assert "NOT CHECKED" in res.stdout
-    assert "2 supplied path(s) are directories; nothing was scanned" in res.stdout
+    assert "1 supplied path(s) are empty directories; nothing was scanned" in res.stdout
     assert "GATE PASS" not in res.stdout
 
 
@@ -1079,7 +1080,7 @@ def test_a_mixed_list_scans_the_rest_and_counts_what_was_left_out(tmp_path):
 
     assert res.returncode == 0, res.stdout + res.stderr
     assert "GATE PASS" in res.stdout
-    assert _LEFT_OUT.format(2) in res.stdout
+    assert _LEFT_OUT.format(1) in res.stdout
 
 
 @pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")

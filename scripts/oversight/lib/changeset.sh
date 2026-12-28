@@ -40,8 +40,8 @@
 #   HOS_CHANGESET_DROPPED    paths dropped because they are not on disk
 #   HOS_CHANGESET_BROKEN_LINKS
 #                             array — candidates that are symlinks with no
-#                             target. They are still dropped like any path not
-#                             on disk; secret_scan reads their link text.
+#                             target. Counted as dropped; run_gates.sh and
+#                             secret_scan read their link text.
 #   HOS_CHANGESET_DELETED    paths excluded by --diff-filter=ACMRT
 #                             (diff/step/staged only)
 #   HOS_CHANGESET_REF        raw --diff ref / resolved BASE..HEAD / empty
@@ -199,10 +199,13 @@ _hcs_apply_rex() {
     for c in ${candidates[@]+"${candidates[@]}"}; do
         if [[ -e "$c" ]]; then
             HOS_CHANGESET_FILES+=("$c")
+        elif [[ -L "$c" ]]; then
+            # On disk, so not a question for the missing-path classifier.
+            HOS_CHANGESET_BROKEN_LINKS+=("$c")
+            HOS_CHANGESET_DROPPED=$((HOS_CHANGESET_DROPPED + 1))
+            echo "${label}: link with no target, excluded: ${c//[[:cntrl:]]/?}" >&2
         else
             missing+=("$c")
-            # Not -e, so a link here has no target.
-            if [[ -L "$c" ]]; then HOS_CHANGESET_BROKEN_LINKS+=("$c"); fi
         fi
     done
 

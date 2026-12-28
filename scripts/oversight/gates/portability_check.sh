@@ -49,11 +49,19 @@ case "$HOS_CHANGESET_STATUS" in
     all|unscoped)
         # bash 3.2 (macOS default) has no `mapfile` — use a portable read loop.
         FILES=()
+        # Through a file, so that a failure of find is seen.
+        _list=$(mktemp "${TMPDIR:-/tmp}/portability_XXXXXX")
+        if ! find . -type f \
+            \( -name '*.py' -o -name '*.sh' -o -name '*.toml' -o -name '*.cfg' -o -name '*.ini' \) \
+            -not -path "*/.venv/*" -not -path "./.git/*" -not -path "./node_modules/*" > "$_list"; then
+            rm -f "$_list"
+            echo "GATE FAIL: could not list every file — see the error above"
+            exit $FAIL
+        fi
         while IFS= read -r _f; do
             [[ -n "$_f" ]] && FILES+=("$_f")
-        done < <(find . -type f \
-            \( -name '*.py' -o -name '*.sh' -o -name '*.toml' -o -name '*.cfg' -o -name '*.ini' \) \
-            -not -path "*/.venv/*" -not -path "./.git/*" -not -path "./node_modules/*")
+        done < "$_list"
+        rm -f "$_list"
         ;;
     ok)
         FILES=("${HOS_CHANGESET_FILES[@]}")

@@ -8,7 +8,8 @@
 # Exit 0 = no secrets found, or NOT CHECKED (nothing to scan). Exit 1 =
 # potential secrets detected, or some input could not be read.
 #
-# git stores a symlink's target as its content, so link targets are scanned too.
+# git stores a symlink's target as its content, so a link is scanned as that
+# text. What it points to is not read through the link.
 #
 # Usage: ./secret_scan.sh file.py [file2.py ...]
 #        ./secret_scan.sh --diff <ref> | --step <n> | --staged | --all | --help
@@ -50,6 +51,14 @@ source "$_GATES_DIR/../lib/changeset.sh"
 hos_changeset_parse secret_scan "$@" || exit $HOS_CHANGESET_EXIT
 hos_changeset_summary secret_scan
 
+# A name from the PR, safe to print: control characters become "?".
+_show() { printf '%s' "${1//[[:cntrl:]]/?}"; }
+
+_list_failed() {
+    echo "GATE FAIL: could not list every file — see the error above"
+    exit 1
+}
+
 FILES=()
 LINKS=()
 # INV-SELECTOR: switch on STATUS, never on ${#FILES[@]} (#1759).
@@ -73,26 +82,32 @@ case "$HOS_CHANGESET_STATUS" in
             echo "secret_scan: no files specified — defaulting to full project scan"
         fi
         FILES=()
-        while IFS= read -r line; do FILES+=("$line"); done < <(find . -type f \
+        # Through a file, so that a failure of find is seen.
+        _list=$(mktemp "${TMPDIR:-/tmp}/secret_scan_XXXXXX")
+        _TMP_CLEANUP+=("$_list")
+        find . -type f \
             \( -name "*.py" -o -name "*.txt" -o -name "*.yaml" -o -name "*.yml" \
                -o -name "*.json" -o -name "*.env" -o -name "*.cfg" -o -name "*.ini" \
                -o -name "*.sh" \) \
             -not -path "./.venv/*" -not -path "./scripts/oversight/.venv/*" \
-            -not -path "./.git/*")
-        while IFS= read -r -d '' line; do LINKS+=("$line"); done < <(find . -type l \
+            -not -path "./.git/*" > "$_list" || _list_failed
+        while IFS= read -r line; do FILES+=("$line"); done < "$_list"
+        find . -type l \
             -not -path "./.venv/*" -not -path "./scripts/oversight/.venv/*" \
-            -not -path "./.git/*" -not -path "./node_modules/*" -print0)
+            -not -path "./.git/*" -not -path "./node_modules/*" -print0 > "$_list" || _list_failed
+        while IFS= read -r -d '' line; do LINKS+=("$line"); done < "$_list"
+        rm -f "$_list"
         ;;
     ok)
-        FILES=("${HOS_CHANGESET_FILES[@]}")
-        # Links are collected before the --staged suffix filter.
-        for f in "${FILES[@]}" ${HOS_CHANGESET_BROKEN_LINKS[@]+"${HOS_CHANGESET_BROKEN_LINKS[@]}"}; do
-            if [[ -L "$f" ]]; then LINKS+=("$f"); fi
+        # A link leaves the file list here, before the --staged suffix filter.
+        for f in "${HOS_CHANGESET_FILES[@]}"; do
+            if [[ -L "$f" ]]; then LINKS+=("$f"); else FILES+=("$f"); fi
         done
+        LINKS+=(${HOS_CHANGESET_BROKEN_LINKS[@]+"${HOS_CHANGESET_BROKEN_LINKS[@]}"})
         if [[ "$HOS_CHANGESET_MODE" == "staged" ]]; then
             # Ruling C: this gate's own --staged extension filter, preserved.
             STAGED_FILTERED=()
-            for f in "${FILES[@]}"; do
+            for f in ${FILES[@]+"${FILES[@]}"}; do
                 case "$f" in
                     *.py|*.txt|*.yaml|*.yml|*.json|*.env|*.cfg|*.ini|*.sh)
                         STAGED_FILTERED+=("$f") ;;
@@ -133,11 +148,9 @@ esac
 #      and prints every suppression it makes.
 PRE_STAMP_COUNT=${#FILES[@]}
 FILTERED_FILES=()
-# A link to a directory, and an empty directory (a submodule that is not checked
-# out), are left out and counted: given either, detect-secrets can drop non-ASCII
-# names from the whole list (#2734). An ordinary directory still reaches it.
+# An empty directory (a submodule that is not checked out) is left out and
+# counted: given one, detect-secrets can drop non-ASCII names (#2734).
 DIR_COUNT=0
-EMPTY_DIR_COUNT=0
 # FOUND and UNREAD both fail the gate; the last lines say which it was.
 FOUND=0
 UNREAD=0
@@ -145,39 +158,40 @@ PLAIN_FILES=()
 DIRS=()
 if [[ ${#FILES[@]} -gt 0 ]]; then
     for f in "${FILES[@]}"; do
-        # A directory that cannot be read is not empty: ls fails on it.
-        if [[ -d "$f" ]] && { [[ -L "$f" ]] || { names=$(ls -qA -- "$f" 2>/dev/null) && [[ -z "$names" ]]; }; }; then
-            DIR_COUNT=$((DIR_COUNT + 1))
-            if [[ ! -L "$f" ]]; then EMPTY_DIR_COUNT=$((EMPTY_DIR_COUNT + 1)); fi
-            continue
-        fi
         if [[ "$f" == scripts/framework/validation-stamps/*.stamp ]]; then
             continue
         fi
-        if [[ -f "$f" && ! -r "$f" ]]; then
-            echo "secret_scan: cannot read ${f}, so it was not scanned"
+        if [[ ( -f "$f" && ! -r "$f" ) || ( -d "$f" && ! ( -r "$f" && -x "$f" ) ) ]]; then
+            echo "secret_scan: cannot read $(_show "$f"), so it was not scanned"
             UNREAD=1
             continue
         fi
-        if [[ -d "$f" ]]; then DIRS+=("$f"); else PLAIN_FILES+=("$f"); fi
+        if [[ -d "$f" ]]; then
+            if [[ -z "$(ls -qA -- "$f")" ]]; then
+                DIR_COUNT=$((DIR_COUNT + 1))
+                continue
+            fi
+            DIRS+=("$f")
+        else
+            PLAIN_FILES+=("$f")
+        fi
         FILTERED_FILES+=("$f")
     done
 fi
 FILES=("${FILTERED_FILES[@]+"${FILTERED_FILES[@]}"}")
 
-# Why there is nothing to report a pass on, or empty. A clean link scan is a
-# pass, unless an empty directory was also supplied and nothing else was.
+# Why there is nothing to report a pass on, or empty.
 NOT_CHECKED=""
-if [[ ${#FILES[@]} -eq 0 ]] && { [[ ${#LINKS[@]} -eq 0 ]] || [[ $EMPTY_DIR_COUNT -gt 0 ]]; }; then
+if [[ ${#FILES[@]} -eq 0 && ${#LINKS[@]} -eq 0 ]]; then
     if [[ $DIR_COUNT -gt 0 ]]; then
-        NOT_CHECKED="no scannable file(s): ${DIR_COUNT} supplied path(s) are directories; nothing was scanned inside them"
+        NOT_CHECKED="no scannable file(s): ${DIR_COUNT} supplied path(s) are empty directories; nothing was scanned"
     elif [[ "$PRE_STAMP_COUNT" -gt 0 ]]; then
         NOT_CHECKED="all ${PRE_STAMP_COUNT} supplied file(s) are stamp-exempt; nothing was scanned"
     else
         NOT_CHECKED="no scannable file(s) resolved; nothing was scanned"
     fi
 elif [[ $DIR_COUNT -gt 0 ]]; then
-    echo "secret_scan: left out ${DIR_COUNT} supplied path(s): directory links or empty directories"
+    echo "secret_scan: left out ${DIR_COUNT} supplied path(s): empty directories"
 fi
 
 # Stand-ins for what detect-secrets cannot read in place go in a folder of
@@ -193,20 +207,20 @@ if [[ ${#LINKS[@]} -gt 0 ]]; then
     _make_copy_dir
     for l in "${LINKS[@]}"; do
         if ! target=$(readlink "$l"); then
-            echo "secret_scan: cannot read the link ${l}, so it was not scanned"
+            echo "secret_scan: cannot read the link $(_show "$l"), so it was not scanned"
             UNREAD=1
             target=""
         fi
         # Newlines would shift the line numbers; detect-secrets silently skips a
         # whole file that is not valid text.
+        # The prefix stops a target from being read as an INI section, a comment
+        # or an allowlist pragma that changes how other lines are read.
+        printf 'link ' >> "$COPY_DIR/$LINK_FILE"
         printf '%s' "$target" | LC_ALL=C tr '\n\r\200-\377' ' ' >> "$COPY_DIR/$LINK_FILE"
         printf '\n' >> "$COPY_DIR/$LINK_FILE"
     done
 fi
 
-ERRORS=0
-# Declared out here, not in the detect-secrets branch, so it is always set.
-SCAN_STATUS=0
 GATE_TIMEOUT="${GATE_TIMEOUT:-60}"
 GATE_RETRIES="${GATE_RETRIES:-2}"
 
@@ -224,6 +238,11 @@ elif [[ -x "$VENV_BIN/detect-secrets" ]]; then
 elif command -v detect-secrets &>/dev/null; then
     DETECT_SECRETS="$(command -v detect-secrets)"
 fi
+# A relative path would be lost by the cd before a stand-in scan.
+case "$DETECT_SECRETS" in
+    /*) ;;
+    */*) DETECT_SECRETS="$PWD/$DETECT_SECRETS" ;;
+esac
 PARSE_PY="${OVERSIGHT_PYTHON:-python3}"
 
 _found_message() {
@@ -272,9 +291,9 @@ _scan_list() {
         # A finding on a stand-in is reported under what it stands for.
         if [[ "$DS_CWD" != "." ]]; then
             if [[ "$line" =~ ^\ \ link-targets\.txt:([0-9]+)(\ .*)$ ]]; then
-                line="  target of link ${LINKS[$((BASH_REMATCH[1] - 1))]}${BASH_REMATCH[2]}"
-            elif [[ "$line" =~ ^\ \ ([0-9]+)(\..*)?:([0-9]+)(\ .*)$ ]]; then
-                line="  ${COPY_SOURCES[${BASH_REMATCH[1]}]}:${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+                line="  target of link $(_show "${LINKS[$((BASH_REMATCH[1] - 1))]}")${BASH_REMATCH[2]}"
+            elif [[ "$line" =~ ^\ \ ([0-9]+)(\.[A-Za-z0-9_]+)?:([0-9]+)(\ .*)$ ]]; then
+                line="  $(_show "${COPY_SOURCES[${BASH_REMATCH[1]}]}"):${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
             fi
         fi
         printf '%s\n' "$line"
@@ -287,30 +306,31 @@ _scan_list() {
 }
 
 # Reads NUL-delimited names; writes a kind and the name for each, NUL-delimited:
-# u = scan in place, t = text but not UTF-8, b = not UTF-8 and holds a NUL.
+# u = scan in place, t = scan a copy (not UTF-8, or holds a NUL byte).
 _ENCODING_PY='
 import codecs, os, sys
 for name in sys.stdin.buffer.read().split(b"\0")[:-1]:
-    valid, nul = True, False
+    kind = b"u"
     if os.path.isfile(name):
         decoder = codecs.getincrementaldecoder("utf-8")()
         with open(name, "rb") as handle:
-            while True:
+            while kind == b"u":
                 chunk = handle.read(65536)
-                nul = nul or b"\0" in chunk
-                if valid:
-                    try:
-                        decoder.decode(chunk, not chunk)
-                    except UnicodeDecodeError:
-                        valid = False
+                try:
+                    decoder.decode(chunk, not chunk)
+                except UnicodeDecodeError:
+                    kind = b"t"
+                if b"\0" in chunk:
+                    kind = b"t"
                 if not chunk:
                     break
-    kind = b"u" if valid else b"b" if nul else b"t"
     sys.stdout.buffer.write(kind + b"\0" + name + b"\0")
 '
 
-# detect-secrets silently skips a file that is not valid UTF-8. Takes those out
-# of PLAIN_FILES: text is scanned as an ASCII copy, binary is reported.
+# detect-secrets silently skips a file that is not valid UTF-8, and a NUL byte
+# hides a match. Takes such files out of PLAIN_FILES and scans a copy with the
+# NULs deleted (so UTF-16 reads as text) and other high bytes blanked. The copy
+# keeps the suffix, so detect-secrets still skips images and the like.
 # Files inside a directory argument are not covered.
 _copy_non_utf8_files() {
     [[ ${#PLAIN_FILES[@]} -gt 0 ]] || return 0
@@ -324,26 +344,21 @@ _copy_non_utf8_files() {
         return 0
     fi
     while IFS= read -r -d '' kind && IFS= read -r -d '' f; do
-        case "$kind" in
-            u) in_place+=("$f") ;;
-            b)
-                echo "secret_scan: ${f} is not text, so it was not scanned"
-                BINARY_COUNT=$((BINARY_COUNT + 1))
-                ;;
-            t)
-                _make_copy_dir
-                base=${f##*/}
-                copy=${#COPY_SOURCES[@]}
-                if [[ "$base" == *.* ]]; then copy="${copy}.${base##*.}"; fi
-                if ! LC_ALL=C tr '\200-\377' ' ' < "$f" > "$COPY_DIR/$copy"; then
-                    echo "secret_scan: cannot copy ${f}, so it was not scanned"
-                    UNREAD=1
-                    continue
-                fi
-                COPY_SOURCES+=("$f")
-                COPY_ARGS+=("$copy")
-                ;;
-        esac
+        if [[ "$kind" == u ]]; then
+            in_place+=("$f")
+            continue
+        fi
+        _make_copy_dir
+        base=${f##*/}
+        copy=${#COPY_SOURCES[@]}
+        if [[ "$base" =~ \.([A-Za-z0-9_]+)$ ]]; then copy="${copy}.${BASH_REMATCH[1]}"; fi
+        if ! LC_ALL=C tr -d '\000' < "$f" | LC_ALL=C tr '\200-\377' ' ' > "$COPY_DIR/$copy"; then
+            echo "secret_scan: cannot copy $(_show "$f"), so it was not scanned"
+            UNREAD=1
+            continue
+        fi
+        COPY_SOURCES+=("$f")
+        COPY_ARGS+=("$copy")
     done < "$kinds"
     PLAIN_FILES=(${in_place[@]+"${in_place[@]}"})
 }
@@ -356,24 +371,19 @@ _run_detect_secrets() {
 
 if [[ -n "$DETECT_SECRETS" ]]; then
     echo "=== detect-secrets ==="
-    # Given a directory, detect-secrets keeps only the names that git ls-files
-    # prints unquoted, for every path in the call. So directories get their own
-    # call, and git is told not to quote non-ASCII names.
-    n=${GIT_CONFIG_COUNT:-0}
-    export "GIT_CONFIG_KEY_${n}=core.quotePath" "GIT_CONFIG_VALUE_${n}=false"
-    export GIT_CONFIG_COUNT=$((n + 1))
     COPY_ARGS=()
     COPY_SOURCES=()
-    BINARY_COUNT=0
     if [[ ${#LINKS[@]} -gt 0 ]]; then COPY_ARGS=("$LINK_FILE"); fi
     _copy_non_utf8_files
-    if [[ $BINARY_COUNT -gt 0 && ${#PLAIN_FILES[@]} -eq 0 && ${#DIRS[@]} -eq 0 && ${#COPY_ARGS[@]} -eq 0 ]]; then
-        NOT_CHECKED="no scannable file(s): ${BINARY_COUNT} supplied file(s) are not text; nothing was scanned"
-    fi
     # It also drops a path outside its cwd, so stand-ins are scanned in their folder.
     if [[ ${#COPY_ARGS[@]} -gt 0 ]]; then _scan_list "$COPY_DIR" "${COPY_ARGS[@]}"; fi
     if [[ ${#PLAIN_FILES[@]} -gt 0 ]]; then _scan_list . "${PLAIN_FILES[@]}"; fi
-    if [[ ${#DIRS[@]} -gt 0 ]]; then _scan_list . "${DIRS[@]}"; fi
+    # Given a directory, detect-secrets keeps only the names that git ls-files
+    # prints unquoted, for every path in the call. So directories get their own.
+    if [[ ${#DIRS[@]} -gt 0 ]]; then
+        echo "secret_scan: untracked, unreadable and non-ASCII names inside a directory may not be scanned"
+        _scan_list . "${DIRS[@]}"
+    fi
 else
     # Fallback: grep for common secret patterns
     echo "=== fallback secret grep (detect-secrets not installed) ==="
@@ -389,21 +399,22 @@ else
         # grep: 0 = match, 1 = none, 2 or more = something could not be read.
         if [[ ${#FILES[@]} -gt 0 ]]; then
             rc=0
-            MATCHES=$(grep -rniE "$pattern" -- "${FILES[@]}") || rc=$?
+            MATCHES=$(grep -raniE "$pattern" -- "${FILES[@]}") || rc=$?
             if [[ $rc -ge 2 ]]; then UNREAD=1; fi
             if [[ -n "$MATCHES" ]]; then
-                echo "POTENTIAL SECRET: $MATCHES"
+                # -a prints binary lines too; keep their control characters out.
+                printf 'POTENTIAL SECRET: %s\n' "$MATCHES" | LC_ALL=C tr '\001-\011\013-\037\177' '?'
                 FOUND=1
             fi
         fi
         if [[ ${#LINKS[@]} -gt 0 ]]; then
             rc=0
-            MATCHES=$(grep -niE "$pattern" -- "$COPY_DIR/$LINK_FILE") || rc=$?
+            MATCHES=$(grep -aniE "$pattern" -- "$COPY_DIR/$LINK_FILE") || rc=$?
             if [[ $rc -ge 2 ]]; then UNREAD=1; fi
             if [[ -n "$MATCHES" ]]; then
                 # Name the link; never print its target.
                 while IFS=: read -r n _; do
-                    echo "POTENTIAL SECRET: in the target of link ${LINKS[$((n - 1))]}"
+                    echo "POTENTIAL SECRET: in the target of link $(_show "${LINKS[$((n - 1))]}")"
                 done <<< "$MATCHES"
                 FOUND=1
             fi

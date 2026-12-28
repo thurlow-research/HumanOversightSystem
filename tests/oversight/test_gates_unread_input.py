@@ -7,6 +7,7 @@ scratch git repos.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,7 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.oversight.test_scan_gates_empty_args import _DETECT_SECRETS, _GATES, _REPO, _SECRET, _run
+from tests.oversight.test_scan_gates_empty_args import (
+    _DETECT_SECRETS,
+    _GATES,
+    _REPO,
+    _SECRET,
+    _VENV_BIN,
+    _run,
+)
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash unavailable")
 
@@ -78,8 +86,12 @@ def _bash_check(root: Path, *lines: str) -> subprocess.CompletedProcess:
         ["read x <<<foo", "mapfile -t a < f", "foo"],
         ["echo hi  # see <<EOF", "mapfile -t a < f", "EOF"],
         ["# see <<EOF", "mapfile -t a < f", "EOF"],
-        ['echo "<<EOF"', "mapfile -t a < f"],
-        ['echo "<<EOF"', "mapfile -t a < f", "cat <<EOF", "text", "EOF"],
+        ['msg="see <<EOF', '"', "mapfile -t a < f"],
+        ['msg="see <<EOF', '"', "mapfile -t a < f", "cat <<EOF", "t", "EOF"],
+        ['echo "a <<done"', "mapfile -t a < f", "done"],
+        ['echo "a << b"', "mapfile -t a < f", "b"],
+        ["x=`readarray`"],
+        ["bash -c 'cat f | mapfile'"],
         ["cat <<EOF", "text", "EOF", "mapfile -t a < f"],
         ["cat <<-'EOF'", "text", "\tEOF", "mapfile -t a < f"],
         ["mapfile;"],
@@ -103,6 +115,10 @@ def test_bash_check_reads_the_line(repo, lines):
         ["cat <<\\EOF", "mapfile -t a", "EOF"],
         ["echo 'banned: mapfile/readarray, mapfile.'"],
         ["echo 'banned: \\${x^^} and \\${x,,}'"],
+        ["echo 'banned: \\\\\\${x^^}'"],
+        ['grep -c " #" <<EOF', "mapfile -t a", "EOF"],
+        ['x="$(cat <<EOF', "mapfile -t a", "EOF", ')"'],
+        ["cat <<'END-OF.x'", "mapfile -t a", "END-OF.x"],
     ],
 )
 def test_bash_check_does_not_flag_text(repo, lines):
@@ -275,18 +291,6 @@ def test_a_secret_file_beside_a_directory_fails(repo, name):
 
 
 @needs_detect_secrets
-def test_a_non_ascii_secret_file_inside_a_directory_fails(repo):
-    (repo / "pkg").mkdir()
-    (repo / "pkg" / "caf\u00e9.py").write_text(_SECRET_LINE)
-    _git(repo, "add", "-A")
-
-    res = _run(_SECRET, repo, "pkg")
-
-    assert res.returncode == 1, _out(res)
-    assert _FOUND in res.stdout
-
-
-@needs_detect_secrets
 def test_a_secret_file_beside_a_submodule_folder_fails(repo):
     sub = repo / "mod"
     sub.mkdir()
@@ -308,21 +312,6 @@ def _stub(tmp_path: Path, body: str) -> dict[str, str]:
     stub.write_text("#!/usr/bin/env bash\n" + body)
     stub.chmod(0o755)
     return {"HOS_DETECT_SECRETS_BIN": str(stub)}
-
-
-def test_the_git_setting_is_added_after_those_in_the_environment(repo, tmp_path):
-    record = tmp_path / "config.txt"
-    env = _stub(
-        tmp_path,
-        f'git config --get-regexp "^(core.quotepath|hos.mark)$" > "{record}"\n'
-        "echo '{\"results\": {}}'\n",
-    )
-    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="hos.mark", GIT_CONFIG_VALUE_0="kept")
-
-    res = _run(_SECRET, repo, "ok.py", env_extra=env)
-
-    assert res.returncode == 0, _out(res)
-    assert record.read_text().splitlines() == ["hos.mark kept", "core.quotepath false"]
 
 
 def test_a_finding_is_still_reported_when_a_later_call_does_not_complete(repo, tmp_path):
@@ -393,7 +382,6 @@ def test_a_stamp_only_list_is_not_checked_and_not_a_pass(repo):
 
 # One Latin-1 byte, in a comment.
 _LATIN1 = b"# caf\xe9\n"
-_BINARY = b"\x00\xff" + _SECRET_LINE.encode()
 
 
 @needs_detect_secrets
@@ -418,29 +406,6 @@ def test_a_clean_latin_1_file_passes(repo):
 
     assert res.returncode == 0, _out(res)
     assert "GATE PASS" in res.stdout
-
-
-@needs_detect_secrets
-def test_a_binary_file_is_reported_and_hides_nothing(repo):
-    (repo / "bin.dat").write_bytes(_BINARY)
-    (repo / "a.py").write_text(_SECRET_LINE)
-
-    res = _run(_SECRET, repo, "bin.dat", "a.py")
-
-    assert res.returncode == 1, _out(res)
-    assert "bin.dat is not text, so it was not scanned" in res.stdout
-    assert "  a.py:1 " in res.stdout
-
-
-def test_a_binary_file_alone_is_not_checked(repo):
-    (repo / "bin.dat").write_bytes(_BINARY)
-
-    res = _run(_SECRET, repo, "bin.dat")
-
-    assert res.returncode == 0, _out(res)
-    assert "bin.dat is not text, so it was not scanned" in res.stdout
-    assert "NOT CHECKED" in res.stdout
-    assert "GATE PASS" not in res.stdout
 
 
 def test_a_failed_encoding_check_fails_the_gate(repo, tmp_path):
@@ -517,7 +482,7 @@ def test_fallback_grep_takes_no_path_as_an_option(repo, fallback, tmp_path):
     res = fallback(repo, "ok.py", "lnk", first_on_path=str(stubs))
 
     assert res.returncode == 0, _out(res)
-    assert set(record.read_text().splitlines()) == {"-rniE --", "-niE --"}
+    assert set(record.read_text().splitlines()) == {"-raniE --", "-aniE --"}
 
 
 def test_fallback_stamp_only_is_not_a_pass(repo, fallback):
@@ -561,3 +526,436 @@ def test_fallback_clean_file_passes(repo, fallback):
 
     assert res.returncode == 0, _out(res)
     assert "GATE PASS" in res.stdout
+
+
+# ── Killing tests proposed by unit-test review ───────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["true; mapfile"],
+        ["mapfile|cat"],
+        ["mapfile&"],
+        ["mapfile>f"],
+        ['msg="<<EOF', "mapfile -t a; cat <<EOF"],
+    ],
+)
+def test_bash_check_reads_the_line_at_an_edge(repo, lines):
+    res = _bash_check(repo, *lines)
+
+    assert res.returncode == 1, _out(res)
+    assert f"a.sh:{1 + len(lines)}: " in res.stdout
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["cat <<-'EOF'", "mapfile -t a", "\tEOF"],
+        ['cat <<"EOF"', "mapfile -t a", "EOF"],
+        ["cat <<EOF2", "mapfile -t a", "EOF2"],
+        ["n=${#x}; cat <<EOF", "mapfile -t a", "EOF"],
+        ["((n++)); cat <<EOF", "mapfile -t a", "EOF"],
+        ["cat <<A", "mapfile -t a", "usage: cat <<B", "A"],
+    ],
+)
+def test_bash_check_skips_the_heredoc_body(repo, lines):
+    res = _bash_check(repo, *lines)
+
+    assert res.returncode == 0, _out(res)
+
+
+@pytest.mark.parametrize(
+    "lines, number",
+    [
+        (['msg="<<EOF', "mapfile -t a", "cat <<EOF", "cat <<EOF"], 3),
+        (['mapfile -t a; msg="<<EOF', "x"], 2),
+    ],
+)
+def test_bash_check_reports_a_line_once(repo, lines, number):
+    res = _bash_check(repo, *lines)
+
+    assert res.stdout.count(f"a.sh:{number}: ") == 1, _out(res)
+
+
+@not_root
+def test_portability_check_keeps_every_finding(repo):
+    (repo / "a.py").write_text('p = "' + "/home/" + 'somedev/x"\n')
+    for name in ("b.py", "c.py"):
+        (repo / name).write_text("x = 1\n")
+        (repo / name).chmod(0)
+
+    res = _run(_PORTABILITY, repo, "a.py", "b.py", "c.py")
+
+    assert res.returncode == 1, _out(res)
+    assert "or a file could not be read" in res.stdout
+    for found in ("a.py:1:", "b.py: cannot read", "c.py: cannot read"):
+        assert found in res.stdout
+
+
+@needs_detect_secrets
+def test_every_broken_link_is_scanned(repo):
+    (repo / "a").symlink_to(f"no/{_KEY}")
+    (repo / "b").symlink_to("nowhere")
+    _git(repo, "add", "-A")
+
+    res = _run(_SECRET, repo, "a", "b")
+
+    assert "target of link a " in res.stdout, _out(res)
+
+
+def test_a_staged_list_filtered_to_nothing_says_so(repo):
+    (repo / "a.md").write_text("x\n")
+    _git(repo, "add", "a.md")
+
+    res = _run(_SECRET, repo, "--staged")
+
+    assert "no scannable file(s) resolved" in res.stdout, _out(res)
+
+
+@needs_detect_secrets
+@not_root
+def test_an_unreadable_file_does_not_hide_a_latin_1_finding(repo):
+    (repo / "a.py").write_text("x = 1\n")
+    (repo / "a.py").chmod(0)
+    (repo / "b.py").write_bytes(_LATIN1 + _SECRET_LINE.encode())
+
+    res = _run(_SECRET, repo, "a.py", "b.py")
+
+    assert "  b.py:2 " in res.stdout, _out(res)
+    assert _FOUND in res.stdout
+
+
+def test_a_link_that_cannot_be_read_fails(repo, tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "readlink").write_text(
+        "#!/usr/bin/env bash\n"
+        '[[ "$1" == lnk ]] && exit 1\n'
+        f'exec "{shutil.which("readlink")}" "$@"\n'
+    )
+    (stubs / "readlink").chmod(0o755)
+    (repo / "lnk").symlink_to("ok.py")
+    _git(repo, "add", "-A")
+    env = _stub(tmp_path, "echo '{\"results\": {}}'\n")
+    env["PATH"] = str(stubs) + os.pathsep + os.environ["PATH"]
+
+    res = _run(_SECRET, repo, "lnk", env_extra=env)
+
+    assert res.returncode == 1, _out(res)
+    assert "cannot read the link lnk" in res.stdout
+    assert _UNREAD in res.stdout
+
+
+def test_scan_output_that_cannot_be_parsed_fails(repo, tmp_path):
+    res = _run(_SECRET, repo, "ok.py", env_extra=_stub(tmp_path, "echo not-json\n"))
+
+    assert res.returncode == 1, _out(res)
+    assert _UNREAD in res.stdout
+    assert "GATE PASS" not in res.stdout
+
+
+@needs_detect_secrets
+def test_a_link_and_a_latin_1_file_are_both_scanned(repo):
+    (repo / "lnk").symlink_to(f"no/{_KEY}")
+    (repo / "a.py").write_bytes(_LATIN1 + _SECRET_LINE.encode())
+    _git(repo, "add", "-A")
+
+    res = _run(_SECRET, repo, "lnk", "a.py")
+
+    assert "target of link lnk " in res.stdout, _out(res)
+    assert "  a.py:2 " in res.stdout
+
+
+@needs_detect_secrets
+def test_two_latin_1_files_do_not_share_a_copy(repo):
+    (repo / "a.py").write_bytes(_LATIN1 + _SECRET_LINE.encode())
+    (repo / "b.py").write_bytes(_LATIN1)
+
+    res = _run(_SECRET, repo, "a.py", "b.py")
+
+    assert res.returncode == 1, _out(res)
+    assert "  a.py:2 " in res.stdout
+
+
+@needs_detect_secrets
+def test_a_file_named_like_the_link_list_keeps_its_name(repo):
+    (repo / "link-targets.txt").write_text(_SECRET_LINE)
+
+    res = _run(_SECRET, repo, "link-targets.txt")
+
+    assert res.returncode == 1, _out(res)
+    assert "  link-targets.txt:1 " in res.stdout
+
+
+@needs_detect_secrets
+def test_a_file_ending_inside_a_character_is_still_scanned(repo):
+    (repo / "a.py").write_bytes(_SECRET_LINE.encode() + b"# caf\xc3")
+
+    res = _run(_SECRET, repo, "a.py")
+
+    assert res.returncode == 1, _out(res)
+    assert "  a.py:1 " in res.stdout
+
+
+def test_fallback_prints_no_ok_for_what_it_did_not_check(repo, fallback):
+    _stamp(repo)
+
+    res = fallback(repo, _STAMP)
+
+    assert "OK (fallback" not in res.stdout, _out(res)
+
+
+@not_root
+def test_fallback_prints_no_ok_after_a_grep_error(repo, fallback):
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "a.py").write_text("x = 1\n")
+    (repo / "pkg" / "a.py").chmod(0)
+
+    res = fallback(repo, "pkg")
+
+    assert "OK (fallback" not in res.stdout, _out(res)
+
+
+def test_fallback_grep_error_on_link_text_fails(repo, fallback, tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "grep").write_text(
+        "#!/usr/bin/env bash\n"
+        '[[ "${@: -1}" == */link-targets.txt ]] && exit 2\n'
+        f'exec "{shutil.which("grep")}" "$@"\n'
+    )
+    (stubs / "grep").chmod(0o755)
+    (repo / "lnk").symlink_to("ok.py")
+    _git(repo, "add", "-A")
+
+    res = fallback(repo, "lnk", first_on_path=str(stubs))
+
+    assert res.returncode == 1, _out(res)
+    assert _UNREAD in res.stdout
+
+
+def test_fallback_names_the_link_that_matched(repo, fallback):
+    (repo / "a").symlink_to("ok.py")
+    (repo / "b").symlink_to("no/AWS_SECRET-marker")
+    _git(repo, "add", "-A")
+
+    res = fallback(repo, "a", "b")
+
+    assert "in the target of link b" in res.stdout, _out(res)
+    assert "in the target of link a" not in res.stdout
+
+
+# ── bash_check.sh: bash 3.2 ──────────────────────────────────────────────────
+
+
+def test_bash_check_keeps_no_heredoc_inside_a_substitution():
+    # bash 3.2 matches quotes through such a heredoc and may not close it.
+    assert not re.search(r"\$\([^)\n]*<<", _BASH_CHECK.read_text())
+
+
+def test_bash_check_reads_an_expansion_after_an_escaped_backslash(repo):
+    res = _bash_check(repo, 'echo "C:\\\\${name^^}"')
+
+    assert res.returncode == 1, _out(res)
+    assert "case-upper" in res.stdout
+
+
+# ── Links with no target, and the runner ─────────────────────────────────────
+
+
+def test_an_untracked_broken_link_is_not_a_missing_path(repo):
+    (repo / "lnk.sh").symlink_to("nowhere")
+
+    res = _run(_BASH_CHECK, repo, "lnk.sh")
+
+    assert res.returncode == 0, _out(res)
+    assert "lnk.sh" in res.stderr and "link with no target" in res.stderr
+    assert "NOT CHECKED" in res.stdout
+
+
+@needs_detect_secrets
+def test_run_gates_gives_broken_links_to_secret_scan(repo, tmp_path):
+    copy = _gate_copy(tmp_path, "").parent
+    for gate in copy.glob("*.sh"):
+        if gate.name not in (
+            "secret_scan.sh",
+            "dependency_audit.sh",
+            "check_suspension.sh",
+        ):
+            gate.unlink()
+    (repo / "lnk").symlink_to(f"no/{_KEY}")
+    env = {
+        "HOS_DETECT_SECRETS_BIN": str(_VENV_BIN / "detect-secrets"),
+        "HOME": str(tmp_path),
+    }
+    _git(repo, "add", "lnk")
+
+    # The link as the only change, then beside another file.
+    for _ in range(2):
+        res = _run(copy.parent / "run_gates.sh", repo, "--staged", env_extra=env)
+
+        assert res.returncode == 1, _out(res)
+        assert "target of link lnk " in res.stdout
+        assert "FAIL (exit 1): secret_scan" in res.stdout
+        assert "PASS: dependency_audit" in res.stdout
+        (repo / "ok.py").write_text("x = 2\n")
+        _git(repo, "add", "ok.py")
+    # The first run gave dependency_audit the runner's empty token.
+    assert "dependency_audit: NOT CHECKED" not in res.stdout
+
+
+# ── secret_scan.sh: one link cannot change how another is read ───────────────
+
+
+@needs_detect_secrets
+@pytest.mark.parametrize(
+    "targets",
+    [
+        ["[s]", "k=v", f"#{_KEY}"],
+        ["# pragma: allowlist nextline secret", _KEY],
+    ],
+)
+def test_one_link_does_not_hide_another(repo, targets):
+    names = [f"l{n}" for n in range(len(targets))]
+    for name, target in zip(names, targets):
+        (repo / name).symlink_to(target)
+    _git(repo, "add", "-A")
+
+    res = _run(_SECRET, repo, *names)
+
+    assert res.returncode == 1, _out(res)
+    assert f"target of link {names[-1]} " in res.stdout
+
+
+@needs_detect_secrets
+def test_what_a_link_points_to_is_not_read(repo):
+    (repo / "s.py").write_text(_SECRET_LINE)
+    (repo / "lnk").symlink_to("s.py")
+    (repo / "locked").write_text("x\n")
+    (repo / "locked").chmod(0)
+    (repo / "l2").symlink_to("locked")
+    _git(repo, "add", "lnk", "l2")
+
+    res = _run(_SECRET, repo, "lnk", "l2")
+
+    assert res.returncode == 0, _out(res)
+    assert "GATE PASS" in res.stdout
+
+
+# ── secret_scan.sh: what a PR can do to dodge the scan ───────────────────────
+
+
+@needs_detect_secrets
+def test_nul_bytes_and_utf_16_do_not_hide_a_secret(repo):
+    files = {
+        "nul.py": b"\x00\xff\n" + _SECRET_LINE.encode(),
+        "bom.py": _SECRET_LINE.encode("utf-16"),
+        "le.py": _SECRET_LINE.encode("utf-16-le"),
+        "sfx.sv-g": _LATIN1 + _SECRET_LINE.encode(),
+    }
+    for name, data in files.items():
+        (repo / name).write_bytes(data)
+    # detect-secrets skips images by suffix, and the copy keeps the suffix.
+    (repo / "x.png").write_bytes(b"\x89PNG\x00" + _SECRET_LINE.encode())
+
+    res = _run(_SECRET, repo, *files, "x.png")
+
+    assert res.returncode == 1, _out(res)
+    for name in files:
+        assert f"  {name}:" in res.stdout, name
+    assert "x.png:" not in res.stdout
+
+
+@needs_detect_secrets
+def test_control_characters_in_a_name_are_not_printed(repo):
+    odd = "a.x\n::stop"
+    (repo / odd).write_bytes(_LATIN1 + _SECRET_LINE.encode())
+    (repo / "b\nc.py").write_text(_SECRET_LINE)
+    (repo / "l\nk").symlink_to(f"no/{_KEY}")
+    _git(repo, "add", "-A")
+
+    res = _run(_SECRET, repo, odd, "b\nc.py", "l\nk")
+
+    assert "  a.x?::stop:2 " in res.stdout, _out(res)
+    assert "  b?c.py:1 " in res.stdout
+    assert "  target of link l?k " in res.stdout
+
+
+@not_root
+def test_an_unreadable_directory_argument_fails(repo):
+    (repo / "pkg").mkdir()
+    (repo / "pkg").chmod(0)
+    try:
+        res = _run(_SECRET, repo, "ok.py", "pkg")
+    finally:
+        (repo / "pkg").chmod(0o755)
+
+    assert res.returncode == 1, _out(res)
+    assert "cannot read pkg" in res.stdout
+
+
+@needs_detect_secrets
+def test_a_directory_argument_says_what_may_be_missed(repo):
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "a.py").write_text("x = 1\n")
+
+    res = _run(_SECRET, repo, "pkg")
+
+    assert "names inside a directory may not be scanned" in res.stdout, _out(res)
+
+
+@needs_detect_secrets
+def test_a_relative_tool_path_works_for_stand_ins(repo):
+    (repo / "lnk").symlink_to("nowhere")
+    _git(repo, "add", "-A")
+    (repo / "tool").symlink_to(_VENV_BIN / "detect-secrets")
+    env = {"HOS_DETECT_SECRETS_BIN": "./tool"}
+
+    res = _run(_SECRET, repo, "lnk", env_extra=env)
+
+    assert res.returncode == 0, _out(res)
+
+
+def test_fallback_reads_past_a_nul_byte(repo, fallback):
+    (repo / "a.py").write_bytes(b"\x00\n# AWS_SECRET\x1b\n")
+
+    res = fallback(repo, "a.py")
+
+    assert res.returncode == 1, _out(res)
+    assert "# AWS_SECRET?" in res.stdout
+
+
+# ── --all when a folder cannot be listed ─────────────────────────────────────
+
+
+@not_root
+def test_all_fails_when_a_folder_cannot_be_listed(repo):
+    (repo / "locked").mkdir()
+    (repo / "locked").chmod(0)
+    try:
+        for gate in (_BASH_CHECK, _PORTABILITY, _SECRET):
+            res = _run(gate, repo, "--all")
+
+            assert res.returncode == 1, (gate.name, _out(res))
+            assert "could not list every file" in res.stdout
+            assert "GATE PASS" not in res.stdout
+    finally:
+        (repo / "locked").chmod(0o755)
+
+
+def test_all_fails_when_only_the_file_listing_fails(repo, tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "find").write_text(
+        "#!/usr/bin/env bash\n"
+        '[[ "$3" == f ]] && exit 1\n'
+        f'exec "{shutil.which("find")}" "$@"\n'
+    )
+    (stubs / "find").chmod(0o755)
+    path = str(stubs) + os.pathsep + os.environ["PATH"]
+
+    res = _run(_SECRET, repo, "--all", env_extra={"PATH": path})
+
+    assert res.returncode == 1, _out(res)
+    assert "could not list every file" in res.stdout

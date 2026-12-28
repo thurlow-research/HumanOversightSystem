@@ -19,7 +19,8 @@
 #      Comment lines that *mention* these constructs are exempt
 #      (e.g. "no mapfile — bash 3.2" is a portability note), and so are
 #      heredoc bodies. mapfile/readarray must end as a shell word, and
-#      ${var^^} / ${var,,} after a backslash is literal text.
+#      ${var^^} / ${var,,} after an odd number of backslashes is literal text.
+#      The scanner is bash_check_scan.py.
 #
 # A file that cannot be read is a finding, never a pass.
 #
@@ -56,13 +57,21 @@ case "$HOS_CHANGESET_STATUS" in
         ;;
     all|unscoped)
         FILES=()
-        while IFS= read -r _f; do
-            [[ -n "$_f" ]] && FILES+=("$_f")
-        done < <(find . -type f -name '*.sh' \
+        # Through a file, so that a failure of find is seen.
+        _list=$(mktemp "${TMPDIR:-/tmp}/bash_check_XXXXXX")
+        if ! find . -type f -name '*.sh' \
             -not -path "./.git/*" \
             -not -path "./.venv/*" \
             -not -path "./scripts/oversight/.venv/*" \
-            -not -path "./node_modules/*")
+            -not -path "./node_modules/*" > "$_list"; then
+            rm -f "$_list"
+            echo "GATE FAIL: could not list every file — see the error above"
+            exit $FAIL
+        fi
+        while IFS= read -r _f; do
+            [[ -n "$_f" ]] && FILES+=("$_f")
+        done < "$_list"
+        rm -f "$_list"
         PROJECT_WIDE=true
         ;;
     ok)
@@ -122,91 +131,9 @@ for f in "${SH_FILES[@]}"; do
     esac
 
     # ── 2. Bash-3.2 unsafe-construct check ───────────────────────────────────
-    # Use Python for reliable regex + line-number reporting (portable; grep -nP
-    # is not available on BSD without GNU grep).
-    # The scanner strips heredoc content so patterns in bash heredocs (e.g.
-    # Python strings inside << 'PYEOF' blocks) are not flagged as bash constructs.
-    # -I: never import from the repo being scanned (a planted re.py) (#2734).
-    hits=$(python3 -I - "$f" << 'PYSCAN'
-import re, sys
-path = sys.argv[1]
-
-# Bash-4+-only constructs — name and description.
-UNSAFE_DECL_A  = re.compile(r'^\s*declare\s+-[a-zA-Z]*A[a-zA-Z]*\b')
-# The word must end as a shell word does, so prose such as mapfile/readarray is not a hit.
-UNSAFE_MAPFILE = re.compile(r'(?<![#\w])(?:mapfile|readarray)(?=\s|$|[;)&|<>])')
-UNSAFE_UPPER   = re.compile(r'(?<!\\)\$\{[a-zA-Z_][a-zA-Z0-9_]*\^\^')
-UNSAFE_LOWER   = re.compile(r'(?<!\\)\$\{[a-zA-Z_][a-zA-Z0-9_]*,,')
-
-# Heredoc open: << or <<- , an optional backslash or quote, then the marker.
-# A here-string, with three < signs, is not one.
-HEREDOC_START  = re.compile(r'''(?<!<)<<(?!<)-?\s*\\?['"]?([A-Za-z_][A-Za-z0-9_]*)''')
-COMMENT_START  = re.compile(r'(^|\s)#')
-
-def check_line(line):
-    stripped = line.lstrip()
-    if stripped.startswith('#'):
-        return None  # comment — skip
-    if UNSAFE_DECL_A.search(line):
-        return 'declare -A (associative arrays require Bash 4+; use sorted lists or file-based lookup)'
-    m = UNSAFE_MAPFILE.search(line)
-    if m:
-        kw = m.group()
-        return f'{kw} (Bash 4+; use portable read loop)'
-    if UNSAFE_UPPER.search(line):
-        return '${var^^} case-upper (Bash 4+; use tr or awk)'
-    if UNSAFE_LOWER.search(line):
-        return '${var,,} case-lower (Bash 4+; use tr or awk)'
-    return None
-
-def heredoc_marker(line):
-    # The closing marker of a heredoc that starts on this line, or None.
-    m = HEREDOC_START.search(line)
-    if not m:
-        return None
-    before = line[:m.start()]
-    # Not a heredoc: a shift inside arithmetic, or text in a trailing comment.
-    if before.rfind('((') > before.rfind('))') or COMMENT_START.search(before):
-        return None
-    return m.group(1)
-
-try:
-    lines = [raw.rstrip() for raw in open(path, errors='replace')]
-except OSError as exc:
-    print(f'  {path}: cannot read this file ({exc.strerror}), so it was not checked')
-    sys.exit(0)
-
-found = []
-
-def check(first, last):
-    for index in range(first, last):
-        msg = check_line(lines[index])
-        if msg:
-            found.append(f'  {path}:{index + 1}: {msg}')
-            found.append(f'    {lines[index]}')
-
-# Heredoc bodies are skipped. The start may be false, for example << inside a
-# string, so skipped lines are checked after all when the marker never closes
-# or when another start with the same marker turns up among them.
-end = None
-unchecked = 0
-for i, line in enumerate(lines):
-    if end is None:
-        check(i, i + 1)
-        end = heredoc_marker(line)
-        unchecked = i + 1
-    elif line.strip() == end:
-        end = None
-    else:
-        m = HEREDOC_START.search(line)
-        if m and m.group(1) == end:
-            check(unchecked, i + 1)
-            unchecked = i + 1
-if end is not None:
-    check(unchecked, len(lines))
-print('\n'.join(found))
-PYSCAN
-)
+    # Python gives reliable regex and line numbers (grep -nP is not available
+    # on BSD). -I: never import from the repo being scanned (#2734).
+    hits=$(python3 -I "$_GATES_DIR/bash_check_scan.py" "$f")
     if [[ -n "$hits" ]]; then
         UNSAFE_HITS+=("$hits")
         ERRORS=$((ERRORS + 1))

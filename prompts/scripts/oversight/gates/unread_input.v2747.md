@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `scripts/oversight/gates/bash_check.sh`, `scripts/oversight/gates/portability_check.sh`, `scripts/oversight/gates/secret_scan.sh`, `scripts/oversight/lib/changeset.sh`, `tests/oversight/test_gates_unread_input.py` |
+| **Generated file** | `scripts/oversight/gates/bash_check.sh`, `scripts/oversight/gates/bash_check_scan.py`, `scripts/oversight/gates/portability_check.sh`, `scripts/oversight/gates/secret_scan.sh`, `scripts/oversight/lib/changeset.sh`, `scripts/oversight/run_gates.sh`, `scripts/oversight/secret_scan_logic.py`, `tests/oversight/test_gates_unread_input.py` |
 | **Description** | Three gates printed GATE PASS on lines, files or link text they had skipped, dropped or could not read. They now check that input, fail, or say NOT CHECKED. |
 | **Date** | 2026-12-28 |
 | **Model** | claude-opus-5-6 |
@@ -125,4 +125,57 @@ and does not hide a secret beside it; a binary file alone is NOT CHECKED; revers
 Also add the two reversion checks you skipped: -- before the grep paths, and the directory exception in
 portability_check.sh. Run the same six test files, black, isort, flake8 and mypy. Append to
 .claudetmp/2747b/coder-report.md and write the word done to .claudetmp/2747b/r2.done as the last step.
+```
+
+## Prompt, round 3
+
+After the first review round, the worker sent the same `coder` these fixes:
+
+```
+Round 3. Your work is committed at bb37df776 on the current branch. Same rules as coder-brief.md (commit
+nothing; do not touch prompts/**, .claude/agents/**, .github/**). Reviewer entries with reproductions:
+.claudetmp/signoffs/step2747-gates-{code-review,security,reliability,test-unit}.md. Fix what is listed here
+and nothing else. Prefer removing code.
+
+1. bash_check.sh: on bash 3.2 the $(python3 - <<'PYSCAN') block no longer closes, because the regex leaves a
+   quote unpaired. Move the scanner to scripts/oversight/gates/bash_check_scan.py (that folder is protected;
+   check that run_gates.sh does not pick it up as a gate) and start it with python3 -I. Do the same for
+   nothing else. While moving it:
+   a. Blank complete quoted strings on a line before looking for a comment or a heredoc start, but keep the
+      quotes of a marker (<<'EOF'). Then `echo "a <<done"` starts nothing, `grep -c " #" <<EOF` does, and
+      x="$(cat <<EOF still does.
+   b. A marker starts with a letter or _ and may hold letters, digits, _ . and -.
+   c. mapfile/readarray may also be followed by a backquote or a quote character.
+   d. ${x^^} is literal only after an ODD number of backslashes.
+2. run_gates.sh does not forward broken links, so secret_scan never sees them locally. In _hcs_apply_rex a
+   broken link is on disk: record it, count it as dropped with its own short message, and do NOT send it to
+   the missing-path classifier. Then run_gates.sh forwards HOS_CHANGESET_FILES plus
+   HOS_CHANGESET_BROKEN_LINKS, also when the links are the only change. Other gates must still end as they do
+   today for such a path (dropped, or NOT CHECKED when nothing is left).
+3. secret_scan.sh:
+   a. Links hide each other: detect-secrets reads link-targets.txt as one document (INI parsing, and
+      "pragma: allowlist nextline secret"). Start every line with "link ". Test both shapes from security F1.
+   b. A link is only ever scanned as link text. Take links out of the file list altogether, so the gate no
+      longer reads what they point to. This should shrink the "left out" code.
+   c. Remove the GIT_CONFIG / quotePath part: one non-UTF-8 name in the repo makes it fail. Keep the separate
+      call for directories, and print one line saying that untracked, unreadable and non-ASCII names inside a
+      directory may not be scanned. A directory argument that cannot itself be read fails the gate.
+   d. Remove the "binary" class, which lets a PR dodge the scan by adding a NUL byte. Copy every non-UTF-8 file
+      with NUL bytes DELETED and bytes above 127 turned into spaces; UTF-16 text then becomes readable. Keep
+      the original suffix, so detect-secrets still skips images. First measure false findings: run the gate on
+      at least 60 real binaries from this machine (pdf, gz, woff/ttf, so, sqlite, pyc, zip, copied into a
+      scratch repo). If common types give false findings, keep the binary class and tell me the numbers.
+   e. The copy's suffix keeps only letters, digits and _. Control characters in any printed name become "?".
+   f. Fallback grep: add -a, so a NUL byte does not hide a match.
+   g. Delete the dead ERRORS=0 / SCAN_STATUS=0 initialisers. HOS_DETECT_SECRETS_BIN may be a relative path:
+      make it absolute before the cd.
+4. All three gates, --all: the exit status of find is lost, so an unreadable folder still ends in GATE PASS.
+   List into a mktemp file, fail the gate when find fails, remove the file.
+5. Tests: apply .claudetmp/2747b/unit-test-kill.patch where it still fits the code, and add a test for each
+   item above. The shell suite is slow: keep the new file under 35 s serial by sharing scratch repos or
+   combining cases where one run can check several things.
+
+RUN: the same six files plus the run_gates tests, in parallel; black, isort, flake8, mypy; reversion checks for
+the round 3 lines only, at most 4 at once, a few minutes in total. Append to coder-report.md, then write
+.claudetmp/2747b/r3.done as the last step.
 ```

@@ -187,6 +187,15 @@ RESULTS_JSON="["
 FIRST=1
 OVERALL_RC=0
 
+# secret_scan also gets the links with no target: git stores their text. Other
+# gates would drop them, and dependency_audit needs --empty-changeset as it is.
+LINK_SCAN_ARGS=(${GATE_ARGS[@]+"${GATE_ARGS[@]}"})
+LINK_SCAN_OUTCOME="$GATE_OUTCOME"
+if [[ ${#HOS_CHANGESET_BROKEN_LINKS[@]} -gt 0 ]]; then
+    LINK_SCAN_ARGS=(${HOS_CHANGESET_FILES[@]+"${HOS_CHANGESET_FILES[@]}"} "${HOS_CHANGESET_BROKEN_LINKS[@]}")
+    LINK_SCAN_OUTCOME="checked"
+fi
+
 for script in "${GATE_SCRIPTS[@]}"; do
     gate_name="$(basename "$script" .sh)"
     ts="$(_ts)"
@@ -199,7 +208,13 @@ for script in "${GATE_SCRIPTS[@]}"; do
 
     # Run the gate; capture exit code without aborting the runner.
     gate_rc=0
-    bash "$script" ${GATE_ARGS[@]+"${GATE_ARGS[@]}"} || gate_rc=$?
+    args=(${GATE_ARGS[@]+"${GATE_ARGS[@]}"})
+    outcome="$GATE_OUTCOME"
+    if [[ "$gate_name" == "secret_scan" ]]; then
+        args=(${LINK_SCAN_ARGS[@]+"${LINK_SCAN_ARGS[@]}"})
+        outcome="$LINK_SCAN_OUTCOME"
+    fi
+    bash "$script" ${args[@]+"${args[@]}"} || gate_rc=$?
 
     # A failed non-suspended gate causes the overall runner to fail.
     if [[ $gate_rc -ne 0 && "$suspended" == "false" ]]; then
@@ -214,7 +229,7 @@ for script in "${GATE_SCRIPTS[@]}"; do
     escaped_script="$(_escape_json_string "$script")"
     record=$(printf '{"gate":"%s","exit_code":%d,"suspended":%s,"script":"%s","ts":"%s","changeset_mode":"%s","files_forwarded":%s,"outcome":"%s"}' \
         "$gate_name" "$gate_rc" "$suspended" "$escaped_script" "$ts" \
-        "$HOS_CHANGESET_MODE" "$FILES_FORWARDED_JSON" "$GATE_OUTCOME")
+        "$HOS_CHANGESET_MODE" "$FILES_FORWARDED_JSON" "$outcome")
 
     if [[ $FIRST -eq 1 ]]; then
         RESULTS_JSON="${RESULTS_JSON}${record}"

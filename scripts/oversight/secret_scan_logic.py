@@ -233,6 +233,11 @@ class Suppressed(NamedTuple):
     reason: str
 
 
+def _printable(path: str) -> str:
+    """A name from the PR, safe to print: control characters become "?"."""
+    return "".join(c if c.isprintable() else "?" for c in path)
+
+
 def _normalize(path: str) -> str:
     """Strip a leading `./` so the full-project scan's paths match the rules."""
     return path[2:] if path.startswith("./") else path
@@ -528,14 +533,14 @@ def _cmd_filter(_args: argparse.Namespace) -> int:
         print(f"  {len(suppressed)} finding(s) suppressed by a known-benign-shape rule:")
         for item in suppressed:
             print(
-                f"    {item.finding.path}:{item.finding.line_number} — "
+                f"    {_printable(item.finding.path)}:{item.finding.line_number} — "
                 f"{item.finding.type} — {item.reason}"
             )
 
     if kept:
         print(f"GATE FAIL: {len(kept)} potential secret(s) detected:")
         for finding in kept:
-            print(f"  {finding.path}:{finding.line_number} — {finding.type}")
+            print(f"  {_printable(finding.path)}:{finding.line_number} — {finding.type}")
         return 1
 
     tail = f" ({len(suppressed)} suppressed)" if suppressed else ""
