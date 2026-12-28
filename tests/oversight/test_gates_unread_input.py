@@ -949,7 +949,7 @@ def test_all_fails_when_only_the_file_listing_fails(repo, tmp_path):
     stubs.mkdir()
     (stubs / "find").write_text(
         "#!/usr/bin/env bash\n"
-        '[[ "$3" == f ]] && exit 1\n'
+        '[[ "$*" == *"-type f"* ]] && exit 1\n'
         f'exec "{shutil.which("find")}" "$@"\n'
     )
     (stubs / "find").chmod(0o755)
@@ -959,3 +959,165 @@ def test_all_fails_when_only_the_file_listing_fails(repo, tmp_path):
 
     assert res.returncode == 1, _out(res)
     assert "could not list every file" in res.stdout
+
+
+# ── Round 2 killing tests ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ['echo "a \\" <<EOF"', "mapfile -t a < f", "EOF"],
+        ['bash -c "cat f | mapfile"'],
+    ],
+)
+def test_bash_check_reads_the_line_beside_quotes(repo, lines):
+    res = _bash_check(repo, *lines)
+
+    assert "a.sh:" in res.stdout, _out(res)
+    assert res.returncode == 1
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["echo \\' ; cat <<EOF ; echo \\'", "mapfile -t a", "EOF"],
+        ['echo "x"# <<EOF', "mapfile -t a", "EOF"],
+    ],
+)
+def test_bash_check_skips_a_body_beside_quotes(repo, lines):
+    res = _bash_check(repo, *lines)
+
+    assert res.returncode == 0, _out(res)
+
+
+def test_bash_check_reads_a_lower_expansion_after_an_escaped_backslash(repo):
+    res = _bash_check(repo, 'echo "C:\\\\${name,,}"')
+
+    assert "case-lower" in res.stdout, _out(res)
+
+
+def test_all_fails_when_only_the_link_listing_fails(repo, tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "find").write_text(
+        "#!/usr/bin/env bash\n"
+        '[[ "$*" == *"-type l"* ]] && exit 1\n'
+        f'exec "{shutil.which("find")}" "$@"\n'
+    )
+    (stubs / "find").chmod(0o755)
+    path = str(stubs) + os.pathsep + os.environ["PATH"]
+
+    res = _run(_SECRET, repo, "--all", env_extra={"PATH": path})
+
+    assert res.returncode == 1, _out(res)
+    assert "could not list every file" in res.stdout
+
+
+@not_root
+def test_a_directory_that_cannot_be_entered_fails(repo):
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "a.py").write_text("x = 1\n")
+    (repo / "pkg").chmod(0o600)
+    try:
+        res = _run(_SECRET, repo, "pkg")
+    finally:
+        (repo / "pkg").chmod(0o755)
+
+    assert res.returncode == 1, _out(res)
+    assert "cannot read pkg" in res.stdout
+
+
+def test_fallback_prints_no_control_character_in_a_link_name(repo, fallback):
+    (repo / "l\nk").symlink_to("no/AWS_SECRET-marker")
+    _git(repo, "add", "-A")
+
+    res = fallback(repo, "l\nk")
+
+    assert "in the target of link l?k" in res.stdout, _out(res)
+
+
+def test_a_broken_link_is_counted_as_dropped_and_named_safely(repo):
+    (repo / "l\nk.sh").symlink_to("nowhere")
+
+    res = _run(_BASH_CHECK, repo, "l\nk.sh")
+
+    assert "excluded: l?k.sh" in res.stderr, _out(res)
+    assert "(1 path(s) not on disk)" in res.stdout
+
+
+@needs_detect_secrets
+def test_run_gates_keeps_the_files_beside_a_broken_link(repo, tmp_path):
+    copy = _gate_copy(tmp_path, "").parent
+    for gate in copy.glob("*.sh"):
+        if gate.name not in ("secret_scan.sh", "check_suspension.sh"):
+            gate.unlink()
+    (repo / "lnk").symlink_to("nowhere")
+    (repo / "s.py").write_text(_SECRET_LINE)
+    _git(repo, "add", "-A")
+    env = {
+        "HOS_DETECT_SECRETS_BIN": str(_VENV_BIN / "detect-secrets"),
+        "HOME": str(tmp_path),
+    }
+
+    res = _run(copy.parent / "run_gates.sh", repo, "--staged", env_extra=env)
+
+    assert res.returncode == 1, _out(res)
+    assert "  s.py:1 " in res.stdout
+
+
+def test_run_gates_records_a_links_only_change_as_checked(repo, tmp_path):
+    copy = _gate_copy(tmp_path, "").parent
+    for gate in copy.glob("*.sh"):
+        if gate.name not in ("secret_scan.sh", "check_suspension.sh"):
+            gate.unlink()
+    (repo / "lnk").symlink_to("nowhere")
+    _git(repo, "add", "lnk")
+    env = _stub(tmp_path, "echo '{\"results\": {}}'\n")
+    env["HOME"] = str(tmp_path)
+
+    _run(copy.parent / "run_gates.sh", repo, "--staged", env_extra=env)
+
+    record = repo / ".claudetmp/oversight/validators/gate-results.json"
+    assert '"outcome":"checked"' in record.read_text().replace(" ", "")
+
+
+@not_root
+def test_all_does_not_enter_a_folder_it_leaves_out(repo):
+    # secret_scan lists the files under node_modules, so it has only .venv here.
+    cases = {
+        ".venv/locked": (_BASH_CHECK, _PORTABILITY, _SECRET),
+        "node_modules/locked": (_BASH_CHECK, _PORTABILITY),
+    }
+    for folder, gates in cases.items():
+        locked = repo / folder
+        locked.mkdir(parents=True)
+        locked.chmod(0)
+        try:
+            for gate in gates:
+                res = _run(gate, repo, "--all")
+
+                assert res.returncode == 0, (gate.name, folder, _out(res))
+        finally:
+            locked.chmod(0o755)
+        locked.rmdir()
+
+
+def test_a_folder_that_ls_cannot_list_is_not_taken_as_empty(repo, tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "ls").write_text("#!/usr/bin/env bash\nexit 2\n")
+    (stubs / "ls").chmod(0o755)
+    (repo / "pkg").mkdir()
+    path = str(stubs) + os.pathsep + os.environ["PATH"]
+
+    res = _run(_SECRET, repo, "ok.py", "pkg", env_extra={"PATH": path})
+
+    assert res.returncode == 1, _out(res)
+    assert "cannot read pkg" in res.stdout
+
+
+def test_bash_check_skips_a_quoted_heredoc_inside_a_substitution(repo):
+    res = _bash_check(repo, 'y="$(cat <<"EOF"', "mapfile -t a", "EOF", ')"')
+
+    assert res.returncode == 0, _out(res)

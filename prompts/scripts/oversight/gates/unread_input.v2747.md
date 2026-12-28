@@ -179,3 +179,20 @@ RUN: the same six files plus the run_gates tests, in parallel; black, isort, fla
 the round 3 lines only, at most 4 at once, a few minutes in total. Append to coder-report.md, then write
 .claudetmp/2747b/r3.done as the last step.
 ```
+
+## Prompt, round 4
+
+```
+Round 4, small. Your work is committed at 76e0e2829. Commit nothing; same rules as before.
+1. bash_check.sh, portability_check.sh, secret_scan.sh, the --all listing: find still enters folders that
+   -not -path leaves out, and its errors are now fatal, so an unreadable folder inside node_modules, .git or
+   .venv fails the gate. Use -prune for the same folders each gate leaves out today. The set of listed files
+   must not change: compare the lists before and after in this clone.
+2. secret_scan.sh: a failing ls is read as "empty directory" and the folder is left out with GATE PASS. Leave
+   a folder out only when ls succeeds and prints nothing.
+3. bash_check_scan.py: y="$(cat <<"EOF" is missed as a heredoc start, so its body is checked. Fix it only if
+   it is a one-line change to the pattern; else leave it.
+4. Apply .claudetmp/2747b/unit-test-kill-r2.patch if it exists.
+One test per item, each failing on revert. Run the test files you touch and the run_gates tests, black, isort,
+flake8, mypy. Append a few lines to coder-report.md, then write .claudetmp/2747b/r4.done as the last step.
+```

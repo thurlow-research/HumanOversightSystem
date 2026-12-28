@@ -85,16 +85,14 @@ case "$HOS_CHANGESET_STATUS" in
         # Through a file, so that a failure of find is seen.
         _list=$(mktemp "${TMPDIR:-/tmp}/secret_scan_XXXXXX")
         _TMP_CLEANUP+=("$_list")
-        find . -type f \
-            \( -name "*.py" -o -name "*.txt" -o -name "*.yaml" -o -name "*.yml" \
+        # -prune, so that find never enters a folder that is left out.
+        find . -type d \( -path ./.venv -o -path ./scripts/oversight/.venv -o -path ./.git \) -prune \
+            -o -type f \( -name "*.py" -o -name "*.txt" -o -name "*.yaml" -o -name "*.yml" \
                -o -name "*.json" -o -name "*.env" -o -name "*.cfg" -o -name "*.ini" \
-               -o -name "*.sh" \) \
-            -not -path "./.venv/*" -not -path "./scripts/oversight/.venv/*" \
-            -not -path "./.git/*" > "$_list" || _list_failed
+               -o -name "*.sh" \) -print > "$_list" || _list_failed
         while IFS= read -r line; do FILES+=("$line"); done < "$_list"
-        find . -type l \
-            -not -path "./.venv/*" -not -path "./scripts/oversight/.venv/*" \
-            -not -path "./.git/*" -not -path "./node_modules/*" -print0 > "$_list" || _list_failed
+        find . -type d \( -path ./.venv -o -path ./scripts/oversight/.venv -o -path ./.git \
+            -o -path ./node_modules \) -prune -o -type l -print0 > "$_list" || _list_failed
         while IFS= read -r -d '' line; do LINKS+=("$line"); done < "$_list"
         rm -f "$_list"
         ;;
@@ -161,13 +159,15 @@ if [[ ${#FILES[@]} -gt 0 ]]; then
         if [[ "$f" == scripts/framework/validation-stamps/*.stamp ]]; then
             continue
         fi
-        if [[ ( -f "$f" && ! -r "$f" ) || ( -d "$f" && ! ( -r "$f" && -x "$f" ) ) ]]; then
+        names=""
+        if [[ ( -f "$f" && ! -r "$f" ) || ( -d "$f" && ! ( -r "$f" && -x "$f" ) ) ]] \
+            || { [[ -d "$f" ]] && ! names=$(ls -qA -- "$f"); }; then
             echo "secret_scan: cannot read $(_show "$f"), so it was not scanned"
             UNREAD=1
             continue
         fi
         if [[ -d "$f" ]]; then
-            if [[ -z "$(ls -qA -- "$f")" ]]; then
+            if [[ -z "$names" ]]; then
                 DIR_COUNT=$((DIR_COUNT + 1))
                 continue
             fi

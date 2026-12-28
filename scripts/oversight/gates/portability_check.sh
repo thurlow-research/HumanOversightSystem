@@ -51,9 +51,10 @@ case "$HOS_CHANGESET_STATUS" in
         FILES=()
         # Through a file, so that a failure of find is seen.
         _list=$(mktemp "${TMPDIR:-/tmp}/portability_XXXXXX")
-        if ! find . -type f \
-            \( -name '*.py' -o -name '*.sh' -o -name '*.toml' -o -name '*.cfg' -o -name '*.ini' \) \
-            -not -path "*/.venv/*" -not -path "./.git/*" -not -path "./node_modules/*" > "$_list"; then
+        # -prune, so that find never enters a folder that is left out.
+        if ! find . -type d \( -path "*/.venv" -o -path ./.git -o -path ./node_modules \) -prune \
+            -o -type f \( -name '*.py' -o -name '*.sh' -o -name '*.toml' -o -name '*.cfg' -o -name '*.ini' \) \
+            -print > "$_list"; then
             rm -f "$_list"
             echo "GATE FAIL: could not list every file — see the error above"
             exit $FAIL

@@ -26,7 +26,11 @@ HEREDOC_START = re.compile(r"""(?<!<)<<(?!<)-?\s*\\?['"]?([A-Za-z_][A-Za-z0-9_.-
 COMMENT_START = re.compile(r"(^|\s)#")
 # A heredoc operator with a quoted marker (kept), a complete quoted string
 # (blanked), or an escaped character (kept).
-QUOTED = re.compile(r'''(?P<keep><<-?\s*(?:'[^']*'|"[^"]*")|\\.)|'[^']*'|"(?:\\.|[^"\\])*"''')
+QUOTED = re.compile(
+    r"""(?P<keep><<-?\s*(?:'[^']*'|"[^"]*")|\\.)|'[^']*'"""
+    # A quote right after << belongs to a marker, so it does not close a string.
+    r'''|"(?:\\.|[^"\\])*(?<!<<)(?<!<<-)(?<!<< )(?<!<<- )"'''
+)
 
 
 def blank_strings(line):
