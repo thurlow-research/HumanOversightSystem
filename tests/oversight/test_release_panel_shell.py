@@ -467,25 +467,16 @@ def _refused_run(root: Path, mode: str) -> subprocess.CompletedProcess:
 
 
 @pytest.mark.parametrize("mode", ["execute", "verify"])
-@pytest.mark.parametrize("name", [None, "not-an-id;$(false)"], ids=["object-id", "other-name"])
-def test_replace_ref_refusal_prints_a_remedy_that_clears_it(tmp_path, mode, name):
+def test_grafts_refusal_prints_its_remedy(tmp_path, mode):
     _init_tagged_repo(tmp_path)
     _make_release_tree(tmp_path, panel_stub_fails=True)
-    old = rpl.rev_parse("HEAD:app.py", cwd=str(tmp_path))
-    new = rpl.rev_parse("HEAD:README.md", cwd=str(tmp_path))
-    name = name or old
-    _git("update-ref", f"refs/replace/{name}", new, cwd=tmp_path)
+    (tmp_path / ".git" / "info").mkdir(exist_ok=True)
+    (tmp_path / ".git" / "info" / "grafts").write_text("")
 
     res = _refused_run(tmp_path, mode)
 
     assert res.returncode == 3, res.stdout + res.stderr
-    assert f"the clone has a replace ref for {name}" in res.stderr
-    remedy = res.stderr.split("remediation: ")[1].split(" (and likewise")[0]
-    assert remedy.startswith("git update-ref -d ")
-    subprocess.run(
-        ["bash", "-c", remedy], cwd=str(tmp_path), check=True, env=child_env({**os.environ})
-    )
-    assert _derive(tmp_path).state == "OK"
+    assert "remediation: remove the grafts file" in res.stderr
 
 
 @pytest.mark.parametrize("mode", ["execute", "verify"])
@@ -1146,3 +1137,38 @@ def test_pr_mode_loads_the_context_without_importing_a_planted_module(tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     assert "CTX=STEP NINE SIGNALS\n" in res.stdout
     assert not (tmp_path / "planted-ran").exists()
+
+
+@pytest.mark.parametrize("kind", ["blob", "head", "other-namespace", "after-pin"])
+def test_release_diff_shows_the_real_content_despite_replacements(tmp_path, monkeypatch, kind):
+    _release_repo(tmp_path)
+    monkeypatch.delenv("GIT_NO_REPLACE_OBJECTS", raising=False)
+    base = rpl.rev_parse("v1.0.0", cwd=str(tmp_path))
+    head = rpl.rev_parse("HEAD", cwd=str(tmp_path))
+    blob = rpl.rev_parse("HEAD:app.py", cwd=str(tmp_path))
+    other = rpl.rev_parse("HEAD:README.md", cwd=str(tmp_path))
+    after_pin = ""
+    if kind == "blob":
+        _git("replace", blob, other, cwd=tmp_path)
+    elif kind == "head":
+        _git("replace", head, base, cwd=tmp_path)
+    elif kind == "other-namespace":
+        monkeypatch.setenv("GIT_REPLACE_REF_BASE", "refs/elsewhere/")
+        _git("update-ref", f"refs/elsewhere/{head}", base, cwd=tmp_path)
+    else:
+        after_pin = f"git replace {blob} {other}"
+
+    res = _run_fetch_diff(tmp_path, after_pin=after_pin)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "+print('release candidate')\n" in (tmp_path / "pr.diff").read_text()
+
+
+def test_release_diff_refuses_to_run_from_a_subdirectory(tmp_path):
+    _release_repo(tmp_path)
+
+    res = _run_fetch_diff(tmp_path, after_pin="mkdir sub; cd sub")
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "run from the repository root" in res.stdout
+    assert not (tmp_path / "sub" / "pr.diff").exists()

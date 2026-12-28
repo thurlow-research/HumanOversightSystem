@@ -334,6 +334,15 @@ panel_fetch_diff() {
     excl="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oversight/release_panel_exclusions.txt"
     [[ -f "$excl" ]] || excl="scripts/oversight/release_panel_exclusions.txt"
 
+    # A replace ref would make git show substitute content under a real commit
+    # ID. Exported, so the validators and ip_check ignore replacements too (#2735).
+    export GIT_NO_REPLACE_OBJECTS=1
+    # Listed paths are relative to the root, but git reads a pathspec relative to
+    # the working directory (#2735).
+    local prefix
+    prefix="$(git rev-parse --show-prefix)" && [[ -z "$prefix" ]] \
+      || die "release mode: run from the repository root; release paths are relative to it (#2735)"
+
     # Defensive only: run_release_panel.sh already refused a bad range upstream
     # (AD-2). Release mode must never be reachable with a bad range even if
     # run_panel.sh is invoked directly.

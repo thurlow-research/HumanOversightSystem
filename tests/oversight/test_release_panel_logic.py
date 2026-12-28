@@ -82,8 +82,6 @@ def _fake_run_git(
         calls.append(list(args))
         if args == ["rev-parse", "--is-shallow-repository"]:
             return (0, "true", "") if shallow else (0, "false", "")
-        if args[0] == "for-each-ref":
-            return (0, "", "")
         if args == ["rev-parse", "--git-path", "info/grafts"]:
             return (0, "no-such-grafts-file", "")
         if args == ["describe", "--tags", "--abbrev=0"]:
@@ -1384,19 +1382,47 @@ def test_check_diff_refuses_more_file_sections_than_reviewed_paths(tmp_path):
     assert "2 file sections for 1 reviewed files" in problems[0]
 
 
-def test_derive_range_refuses_a_replace_ref(tmp_path):
+def _replace(root: Path, kind: str, monkeypatch) -> None:
+    """Make git show `v0.1.0`'s content in place of HEAD's (or one blob's)."""
+    base = rpl.rev_parse("v0.1.0", cwd=str(root))
+    head = rpl.rev_parse("HEAD", cwd=str(root))
+    if kind == "blob":
+        old = rpl.rev_parse("HEAD:b.py", cwd=str(root))
+        _git("replace", old, rpl.rev_parse("HEAD:a.py", cwd=str(root)), cwd=root)
+    elif kind == "head":
+        _git("replace", head, base, cwd=root)
+    else:
+        monkeypatch.setenv("GIT_REPLACE_REF_BASE", "refs/elsewhere/")
+        _git("update-ref", f"refs/elsewhere/{head}", base, cwd=root)
+
+
+@pytest.mark.parametrize("kind", ["blob", "head", "other-namespace"])
+def test_derive_range_ignores_replacement_objects(tmp_path, monkeypatch, kind):
     _make_tagged_repo(tmp_path)
-    old = rpl.rev_parse("HEAD:b.py", cwd=str(tmp_path))
-    new = rpl.rev_parse("HEAD:a.py", cwd=str(tmp_path))
-    _git("replace", old, new, cwd=tmp_path)
+    monkeypatch.delenv("GIT_NO_REPLACE_OBJECTS", raising=False)
+    _replace(tmp_path, kind, monkeypatch)
 
     rr = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
 
-    assert (rr.state, rr.reviewed) == ("NO_TAG", ())
-    assert rr.reason == f"range-derivation-failed: the clone has a replace ref for {old}"
-    # The printed remedy, run as written, clears it.
-    _git(*rr.remediation.split(" (")[0].split()[1:], cwd=tmp_path)
-    assert rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS).state == "OK"
+    assert (rr.state, rr.reviewed) == ("OK", ("b.py",)), rr.reason
+
+
+def test_changed_files_with_no_paths_lists_nothing(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    assert rpl.changed_files("v0.1.0", "HEAD", cwd=str(tmp_path), paths=[]) == []
+
+
+def test_derive_range_refuses_a_graft_file_named_by_the_environment(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _make_tagged_repo(root)
+    (tmp_path / "grafts").write_text("")
+    monkeypatch.setenv("GIT_GRAFT_FILE", str(tmp_path / "grafts"))
+
+    rr = rpl.derive_range(cwd=str(root), exclusions_path=_REAL_EXCLUSIONS)
+
+    assert rr.reason == "range-derivation-failed: the clone has a grafts file"
 
 
 def test_derive_range_refuses_a_grafts_file_from_a_subdirectory(tmp_path):
@@ -1411,13 +1437,12 @@ def test_derive_range_refuses_a_grafts_file_from_a_subdirectory(tmp_path):
     assert rr.reason == "range-derivation-failed: the clone has a grafts file"
 
 
-@pytest.mark.parametrize("command", ["for-each-ref", "--git-path"])
-def test_derive_range_refuses_when_it_cannot_look_for_substitutes(tmp_path, monkeypatch, command):
+def test_derive_range_refuses_when_it_cannot_look_for_grafts(tmp_path, monkeypatch):
     _make_tagged_repo(tmp_path)
     real = rpl.run_git
 
     def failing(args, *, cwd="."):
-        if command in args:
+        if "--git-path" in args:
             return (128, "", "fatal")
         return real(args, cwd=cwd)
 
@@ -1426,12 +1451,13 @@ def test_derive_range_refuses_when_it_cannot_look_for_substitutes(tmp_path, monk
     rr = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
 
     assert (rr.state, rr.reviewed) == ("NO_TAG", ())
-    assert command in rr.reason
+    assert "git rev-parse --git-path failed" in rr.reason
 
 
-def test_derive_range_keeps_the_shallow_reason_over_a_substitute(monkeypatch):
+def test_derive_range_keeps_the_shallow_reason_over_grafts(monkeypatch):
     def fake(args, *, cwd="."):
-        return (0, "true", "") if "--is-shallow-repository" in args else (0, "x", "")
+        # "." exists, so the grafts check would refuse if it ran first.
+        return (0, "true", "") if "--is-shallow-repository" in args else (0, ".", "")
 
     monkeypatch.setattr(rpl, "run_git", fake)
 

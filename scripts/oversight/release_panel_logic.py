@@ -33,7 +33,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import uuid
@@ -89,8 +88,12 @@ def run_git(args: list[str], *, cwd: str = ".") -> tuple[int, str, str]:
 
     Every git call in this module goes through this one function; tests
     monkeypatch it. No other function here may call subprocess directly.
+
+    Replacement objects are ignored, wherever their refs are kept: git would
+    otherwise show substitute content under a real commit ID.
     """
-    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
+    proc = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True)
     # Decoded by hand: text mode would turn "\r" inside a file name into "\n",
     # and raise on a name that is not UTF-8.
     out = proc.stdout.decode("utf-8", "surrogateescape")
@@ -105,23 +108,10 @@ def is_shallow(cwd: str = ".") -> bool:
     return code == 0 and out == "true"
 
 
-def _history_override(cwd: str) -> tuple[str, str] | None:
-    """(reason, remediation) when the clone makes git show substitute content
-    under a real commit ID (a replace ref or a grafts file), or git cannot say.
+def _grafts_refusal(cwd: str) -> tuple[str, str] | None:
+    """(reason, remediation) when the clone has a grafts file, which changes
+    which tag is reachable, or git cannot say where it would be.
     """
-    code, refs, _ = run_git(
-        ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/replace"], cwd=cwd
-    )
-    if code != 0:
-        return "git for-each-ref failed", ""
-    if refs:
-        name = refs.splitlines()[0]
-        return (
-            f"the clone has a replace ref for {name}",
-            # A ref name may hold ";" or "$(", and this line is there to be pasted.
-            f"git update-ref -d {shlex.quote('refs/replace/' + name)} "
-            "(and likewise for any other ref under refs/replace)",
-        )
     code, grafts, _ = run_git(["rev-parse", "--git-path", "info/grafts"], cwd=cwd)
     if code != 0:
         return "git rev-parse --git-path failed", ""
@@ -164,12 +154,15 @@ def changed_files(
     Names are NUL-separated, so each keeps its real spelling (without -z git
     quotes non-ASCII names, and the quoted text matches no file).
 
-    With `paths` (each read literally), only the changes those paths select.
-    A path that is now a directory also selects everything under it.
+    With `paths` (each read literally), only the changes those paths select,
+    so an empty `paths` selects none. A path that is now a directory also selects everything under it.
 
     Three-dot would silently change what "the release range" means between the
     runner and the verifier.
     """
+    # git reads an empty path list as "every change".
+    if paths == []:
+        return []
     args = ["diff", "-z", "--name-only", "--no-renames", "--ignore-submodules=none"]
     args += ["--no-relative", base, head, "--"]
     if paths is not None:
@@ -256,10 +249,10 @@ def derive_range(*, cwd: str = ".", exclusions_path: str = EXCLUSIONS_PATH_DEFAU
             remediation="git fetch --unshallow --tags",
         )
 
-    override = _history_override(cwd)
-    if override:
+    grafts = _grafts_refusal(cwd)
+    if grafts:
         # Also maps onto NO_TAG (TD §1.3).
-        reason, remediation = override
+        reason, remediation = grafts
         return _refused("NO_TAG", f"range-derivation-failed: {reason}", remediation=remediation)
 
     tag = latest_tag(cwd=cwd)

@@ -185,3 +185,46 @@ RUN and REPORT as before, appended to .claudetmp/2735/coder-report.md under "Rou
 ```
 
 The coder also quotes the ref name in the printed command (`shlex.quote`), because git accepts `;` and `$` in ref names.
+
+## Round 4
+
+The second review (Codex, high, CWE-15 and CWE-367) showed that the replace-ref refusal could be avoided, and four reviewers that its printed remedy could delete a branch. The worker replaced the refusal with git's own switch. The coder's brief:
+
+```
+Issue #2735, round 4: the second review's findings. Branch as before, at bb453c5a0. Same rules as
+.claudetmp/2735/coder-brief.md; files: scripts/run_release_panel.sh (only if needed), scripts/run_panel.sh,
+scripts/oversight/release_panel_logic.py, tests/oversight/test_release_panel_logic.py,
+tests/oversight/test_release_panel_shell.py. Commit nothing. Smallest change. Do not touch the frozen span.
+
+BACKGROUND (worker; checked in a scratch repo with git 2.53)
+- Codex, high (CWE-15, CWE-367): the replace-ref refusal looks only at refs/replace. GIT_REPLACE_REF_BASE moves
+  that namespace, and a ref created after the check is missed. In both cases git shows substitute content.
+- GIT_NO_REPLACE_OBJECTS=1 makes git show the real content in both cases, also for a replaced commit. This hides
+  nothing: the reviewers see what the commit really holds.
+- The refusal's printed remedy deletes a branch when the replace ref is a symbolic ref.
+
+CODE
+1. Drop the replace-ref half of _history_override, with its remedy, shlex.quote and import. Keep the grafts half
+   (grafts change which tag is reachable; `git rev-parse --git-path info/grafts` already follows GIT_GRAFT_FILE).
+   Rename or simplify the function to match what is left.
+2. Instead, every git call in release mode ignores replacement objects: set GIT_NO_REPLACE_OBJECTS=1 in the
+   environment that run_git gives its subprocess, and export it in run_panel.sh's release branch before the first
+   git call there, so that the validators and ip_check started later inherit it. Check whether
+   run_release_panel.sh itself calls git; if it does, cover that too. PR mode is unchanged.
+3. panel_fetch_diff, release branch: die unless the working directory is the repository root
+   (git rev-parse --show-prefix prints nothing there; a failing call dies too). All paths in release mode are
+   relative to the root, and git reads pathspecs relative to the working directory. Say so in the message.
+   This answers agy's two findings about subdirectories.
+4. changed_files: `paths=[]` returns [] instead of every change. Keep check_diff's own empty-list refusal.
+
+TESTS
+- Replace ref on a blob and on the head commit, a ref under another namespace with GIT_REPLACE_REF_BASE set, and a
+  ref created after the range was pinned: pr.diff holds the real content, and derive_range gives the real list and
+  is not refused. Remove the tests that pinned the refusal and its remedy. Keep the remediation tests for the
+  newline name and for grafts, including one run of the real run_release_panel.sh that prints a remedy in each mode.
+- GIT_GRAFT_FILE pointing at a file: refused.
+- From a subdirectory: refused with that message. `paths=[]` returns [].
+Each must fail when its line is reverted.
+
+RUN and REPORT as before, appended to .claudetmp/2735/coder-report.md under "Round 4".
+```
