@@ -388,7 +388,7 @@ panel_fetch_diff
 # team already found, violating decorrelation. Fail-closed if missing: the orchestrator
 # must produce panel-context.md before the panel runs.
 HANDOFF_CONTEXT=""
-HANDOFF_FILE="$(python3 - <<'PYEOF' 2>/dev/null
+HANDOFF_FILE="$(python3 -I - <<'PYEOF' 2>/dev/null
 import glob, re
 files = glob.glob('.claudetmp/oversight/step*-panel-context.md')
 if files:

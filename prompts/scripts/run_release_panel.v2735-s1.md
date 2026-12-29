@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `scripts/run_release_panel.sh`, `scripts/run_panel.sh`, `tests/oversight/test_release_panel_shell.py`, `bootstrap/get_app_token.sh`, `tests/automation/test_get_app_token_identity.py` |
-| **Description** | Slice S1 of `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md`: the release run folder moves to the git folder, release mode takes no sample, a failed `compose` is never read as a verdict, and the runner sets its own working directory |
+| **Generated file** | `scripts/run_release_panel.sh`, `scripts/run_panel.sh`, `tests/oversight/test_release_panel_shell.py`, `scripts/oversight/release_panel_logic.py`, `bootstrap/get_app_token.sh`, `tests/automation/test_get_app_token_identity.py` |
+| **Description** | Slice S1 of `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md`: the release run folder moves to the git folder, release mode takes no sample, a failed `compose` is never read as a verdict, and the runner sets its own working directory. After review: Python files planted in the checkout are not loaded in three places on the path of a release run |
 | **Date** | 2026-12-29 |
 | **Model** | claude-opus-5-6 |
 | **Risk level** | HIGH (release gate) |
@@ -100,3 +100,18 @@ the App token. Change ONLY that script and tests/automation/test_get_app_token_i
 ```
 
 The same ruling leaves the context-file search in `run_panel.sh` (sr-codex-76138da5) to slice S3 of #2760.
+4. The reviews of that fix found the same fault in two more places. Ruling `2763 A` (comment of 2026-12-29T23:09:16Z on #2735) asked for both fixes here. The worker dispatched `coder` with this brief (shortened):
+
+```
+Fix two places where a planted Python file is loaded (CWE-427). Change ONLY scripts/run_panel.sh,
+scripts/oversight/release_panel_logic.py and tests/oversight/test_release_panel_shell.py.
+1. run_panel.sh, about line 391: start the inline Python with python3 -I -. What it searches for
+   and accepts stays the same. Leave lines 814 and 853 alone (PR mode, owned by #2760).
+2. release_panel_logic.py, about line 47: sys.path.append instead of insert(0, ...). The import of
+   scripts.framework.require_human_approval must still find this repository's copy. If another
+   installed package named scripts would now win, stop with a clear error and a non-zero exit, and
+   do not use that package. Cover a package without scripts.framework too: no bare traceback.
+3. Tests: a planted glob.py and re.py in a release run; a planted shutil.py for derive-range and
+   verify, with real copies of the files; another scripts package, with and without the matcher.
+   Each must fail when its fix is reverted. Prove it in a scratch copy.
+```

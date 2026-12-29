@@ -1250,6 +1250,108 @@ def test_verify_works_from_a_subfolder(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# Planted Python files are not loaded (CWE-427)                               #
+# --------------------------------------------------------------------------- #
+def _marker_code(marker: Path) -> str:
+    return f"open({str(marker)!r}, 'w').close()\n"
+
+
+def test_a_release_run_does_not_load_python_planted_in_the_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_tagged_repo(repo)
+    _make_full_tree(repo)
+    marker = tmp_path / "loaded"
+    for name in ("glob.py", "re.py"):
+        (repo / name).write_text(_marker_code(marker))
+    context = repo / ".claudetmp" / "oversight" / "step3-panel-context.md"
+    context.parent.mkdir(parents=True)
+    context.write_text("signals\n")
+
+    res = _full_run(tmp_path, repo, repo)
+
+    assert not marker.exists()
+    (run_dir,) = _run_folders(repo)
+    _assert_full_pass(res, run_dir)
+    assert "Panel context: .claudetmp/oversight/step3-panel-context.md" in res.stdout
+
+
+def _copied_logic_repo(repo: Path) -> Path:
+    """A tagged repo with real copies of the logic and what it imports: the
+    logic finds its repo root by resolving its own path, so a link would point
+    back at this clone."""
+    repo.mkdir()
+    _init_tagged_repo(repo)
+    for rel in (
+        "scripts/__init__.py",
+        "scripts/framework/require_human_approval.py",
+        "scripts/oversight/release_panel_logic.py",
+        "scripts/oversight/release_panel_exclusions.txt",
+    ):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_REPO_ROOT / rel, repo / rel)
+    return repo / "scripts" / "oversight" / "release_panel_logic.py"
+
+
+def _run_logic(repo: Path, mode: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    logic = repo / "scripts" / "oversight" / "release_panel_logic.py"
+    args = ["--exclusions", str(logic.with_name("release_panel_exclusions.txt"))]
+    if mode == "verify":
+        comments = repo.parent / "comments.ndjson"
+        args += ["--comments-json", str(comments), "--author", _AUTHOR]
+    return subprocess.run(
+        ["python3", str(logic), mode, *args, "--cwd", str(repo)],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}),
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize("mode", ["derive-range", "verify"])
+def test_the_logic_does_not_load_a_stdlib_name_planted_at_the_root(tmp_path, mode):
+    repo = tmp_path / "repo"
+    _copied_logic_repo(repo)
+    _, _, body = _build_pass_body(repo)
+    (tmp_path / "comments.ndjson").write_text(
+        _ndjson([{"user": _AUTHOR, "created_at": "2026-01-01T00:00:01Z", "body": body}])
+    )
+    marker = tmp_path / "loaded"
+    (repo / "shutil.py").write_text(_marker_code(marker))
+
+    res = _run_logic(repo, mode)
+
+    assert not marker.exists()
+    assert res.returncode == 0, res.stdout + res.stderr
+    out = json.loads(res.stdout)
+    assert out["state" if mode == "derive-range" else "result"] in ("OK", "PASS")
+
+
+@pytest.mark.parametrize("has_matcher", [True, False], ids=["with-matcher", "without-matcher"])
+def test_the_logic_refuses_another_scripts_package(tmp_path, has_matcher):
+    repo = tmp_path / "repo"
+    _copied_logic_repo(repo)
+    marker = tmp_path / "loaded"
+    other = tmp_path / "other"
+    (other / "scripts").mkdir(parents=True)
+    (other / "scripts" / "__init__.py").write_text(_marker_code(marker))
+    if has_matcher:
+        (other / "scripts" / "framework").mkdir()
+        (other / "scripts" / "framework" / "require_human_approval.py").write_text(
+            _marker_code(marker) + "glob_to_regex = load_globs = None\n"
+        )
+
+    res = _run_logic(repo, "derive-range", env={"PYTHONPATH": str(other)})
+
+    assert not marker.exists()
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert res.stdout == ""
+    assert "refusing to run" in res.stderr
+    assert "Traceback" not in res.stderr
+
+
+# --------------------------------------------------------------------------- #
 # Refusals before the panel                                                   #
 # --------------------------------------------------------------------------- #
 _MODES = [[], ["--verify", "--author", _AUTHOR]]

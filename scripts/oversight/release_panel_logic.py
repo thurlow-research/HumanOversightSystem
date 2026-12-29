@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
@@ -40,11 +41,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # `scripts.framework.require_human_approval` is the shipped glob matcher
-# (AD-3 / TD §1.5 — "no second glob engine", D41). Import by putting the repo
-# root on sys.path, the record_agent_model.py idiom.
+# (AD-3 / TD §1.5 — "no second glob engine", D41). The repo root goes LAST on
+# sys.path, so a file planted there cannot replace a standard-library module
+# (CWE-427, #2735). Another `scripts` package can then come first: refuse it
+# before any of its code runs.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+    sys.path.append(str(_REPO_ROOT))
+
+_scripts_spec = importlib.util.find_spec("scripts")
+_scripts_origin = _scripts_spec.origin if _scripts_spec else None
+_own_scripts = (_REPO_ROOT / "scripts" / "__init__.py").resolve()
+if _scripts_origin is None or Path(_scripts_origin).resolve() != _own_scripts:
+    sys.exit(
+        f"release_panel_logic: the `scripts` package on sys.path is {_scripts_origin}, "
+        f"not {_own_scripts}; refusing to run"
+    )
 
 from scripts.framework.require_human_approval import glob_to_regex, load_globs  # noqa: E402
 
