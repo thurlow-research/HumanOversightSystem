@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md` (new), `docs/v0.7.0/ADR-1340-release-panel.md` (AD-1 carve-out (d), AD-3, AD-4, AD-6), `docs/v0.7.0/TECHNICAL-DESIGN-1340-release-panel.md` (pointers) |
-| **Description** | Design review after two overseer bounces (PRs #2753 and #2759). Answer: redesign, in six code slices |
+| **Description** | Design review after two overseer bounces (PRs #2753 and #2759). Answer: redesign. This PR holds Design 1, the release run, in two code slices (S1, S2). Design 2 is #2760 |
 | **Date** | 2026-12-29 |
 | **Model** | claude-opus-5-6 |
 | **Risk level** | HIGH (design for the input of a release gate; documents only in this PR) |
@@ -26,4 +26,7 @@ The 2026-12-26 ruling on #2209 sends a slice with two overseer bounces to the de
 9. **The three reviewers, round 3, with the architecture sign-off,** on revision 4. Result: two approved (`code-reviewer`, `reliability-reviewer`), two CONDITIONAL (`security-reviewer`, architecture).
 10. **`architect`, round 4.** Correct only the points raised in entry 9, after verifying each. Give one rule for all code the panel runs, with its cost in approvals, and don't claim more than it gives. Widen nothing else. Result: revision 5, approved by the architect.
 11. **The three reviewers, round 4, with the architecture sign-off,** on revision 5. Result: one approved (`code-reviewer`), three CONDITIONAL (`security-reviewer`, `reliability-reviewer`, architecture).
-12. **`architect`, round 5, the last round.** Make small, exact corrections only. Verify the missed places the panel loads code from. A hand-made list doesn't converge, so make the rule testable with a trace, and say what a trace can't show. Name an audit log call that works. Say which of ScottThurlow's waiting questions S0 takes up. Don't claim more than the slices give. Result: revision 6, approved by the architect; not reviewed yet.
+12. **`architect`, round 5, the last round.** Make small, exact corrections only. Verify the missed places the panel loads code from. A hand-made list doesn't converge, so make the rule testable with a trace, and say what a trace can't show. Name an audit log call that works. Say which of ScottThurlow's waiting questions S0 takes up. Don't claim more than the slices give. Result: revision 6, approved by the architect.
+13. **Outside review (`agy`, Codex)** of revision 6. Result: request_changes. All open points were in the part about PR mode and what the panel trusts. The review cap was reached, and the human-proxy decided `2735 A` (2026-12-29 12:04Z): split the design, with one more round for Design 1.
+14. **`technical-design`, the split.** Keep slices S1 and S2 and only the amendments they need. Design 1 must stand alone, say plainly what it doesn't fix, and keep the full list of what must land before the first real release panel. Move every other finding to #2760 with its severity unchanged, and lose none. Check each rule against the code. No new mechanism. Result: revision 7.
+15. **`architect`, approval of the split.** Can a coder build S1 and S2 from this alone? Is the list complete and the same in the ADR and the design? Was a finding or a binding rule lost? Would each (R) test fail without its fix? Correct directly, with the smallest exact change. Result: revision 7, approved with corrections.

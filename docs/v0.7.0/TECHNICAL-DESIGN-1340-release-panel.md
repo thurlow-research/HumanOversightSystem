@@ -171,6 +171,8 @@ DERIVATION              = "since-tag"
 
 ### 1.2 The git seam — the only subprocess in the module
 
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
+
 ```
 run_git(args: list[str], *, cwd: str = ".") -> tuple[int, str, str]
 ```
@@ -526,8 +528,6 @@ release-panel: <execute|verify> <PASS|FAIL|NO-CONTENT|REFUSED> reason=<slug> bas
 
 ### 3.0 Argument parsing and mutual exclusion
 
-> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
-
 Add to the `while` loop at `:92-111`:
 ```
 --release-range)  [[ $# -ge 2 ]] || die "--release-range needs <base_sha>..<head_sha>"
@@ -653,8 +653,6 @@ Counters increment in **both** modes; only release mode reads them. No control f
 increments plus `:448` are the *complete* set of permitted engine edits.
 
 ### 3.6 Edge 4 — `panel_emit()` (the `:652-759` span) and the ledger (TD-VF-4)
-
-> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
 
 Mode-dispatched, in `run_panel.sh` line order:
 
