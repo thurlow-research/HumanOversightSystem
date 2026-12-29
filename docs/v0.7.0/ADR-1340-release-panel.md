@@ -104,6 +104,17 @@ These are **additive instrumentation and one path parameterisation**. The engine
 
 **Still forbidden:** any change to fan-out, to the `die`-on-failed-chunk rule (#682), to the `ipcheck` degrade path, to the AD-11 counter increment rule or what the counters count (reviewer-chunk pairs), to arbiter, salvage-reconcile, ranking or render, and to `CAP`'s value. Packing several small files into one chunk is also forbidden in this change, so the chunk count changes only for oversize files. Adding the manifest to `panel-verdict.json` is out of scope too, because the AD-4 contract is not reopened here. The triage prompt's `head -c "$CAP"` (`:463`) stays as it is. It sits outside the frozen span, it is labelled `(truncated)`, and triage can only raise risk above the deterministic floor, so a prefix there cannot lower coverage. Any further edit inside the span still requires a new ruling.
 
+**AMENDED 2026-12-29 (#2735) — carve-out (d), APPROVED.** The panel took its inputs from places in the checkout that it doesn't control, and one program checked the release diff before another opened it again by path. Two bounces followed (PRs #2753 and #2759). The design is TECHNICAL-DESIGN-2735-panel-inputs.md. One more carve-out is authorised, and no others:
+- **(d1) Splitting depends on the mode.** This is the only edit inside the frozen span. The `chunk-diff` line in the chunking block becomes a call, at the same place, to `panel_chunk_diff`, which is defined outside the span. In PR mode its body is the existing command with the existing `die`. In release mode the parts and manifest already exist, written by the process that made and checked the patch (`release_panel_logic.py prepare`), and a missing manifest is a `die`. Both modes split with `panel_logic.chunk_diff`, so (c1)'s single algorithm stands. (c1)'s "one unconditional call" no longer applies to release mode.
+- **(d2) Everything after that line is unchanged:** building `CHUNKS` from the manifest, (c2) to (c5), fan-out, the #682 rule, the AD-11 counters, arbiter, salvage, ranking and render. The "Still forbidden" list above still applies.
+- **(d3) `--context <file>` is a second new flag, for PR mode only.** The panel no longer searches for a context file. For this input only, it replaces "gains one flag" and ruling C6's rule that PR mode stays identical. It takes effect when the owner approves the code PR.
+- **(d4) `PANEL_RUN_DIR` is required in release mode** and must be an existing folder. `run_release_panel.sh` creates it with `mktemp -d`.
+- **(d5) Restricted CLIs (#2752 item 6).** `call_model` and `_panel_vendor_invoke` are outside the frozen span. In both modes they may start `agy` with `--sandbox`, `codex` with `--sandbox read-only` and `claude` without tools, from an empty folder outside the repository. With `--no-diff-only` the folder stays the repository, but the restrictions apply. Prompts don't change.
+
+**Threat model.** The panel defends against a PR author, the content of the release range, other accounts on the machine, and leftovers of earlier runs. It doesn't defend its working files against the operator's own account, which can edit the panel itself. A reviewer CLI steered by the diff runs as that account, so (d5) is part of this defence and not optional.
+
+**Before the first real release panel (BINDING; adds to AD-9's gate before PR 2):** #2735 slices S1, S2 and S3, and #2752 items 1, 2 and 6.
+
 **`scripts/run_release_panel.sh` (new, thin)** is the only thing any caller — operator or R2 — invokes. It owns exactly four things and **no review logic**: range derivation (AD-2), the verdict contract (AD-4), the `--verify` mode (AD-7), and delegation to `run_panel.sh --release-range`.
 
 Grounds, in order of weight:
@@ -208,6 +219,8 @@ GitHub is the only transport that is simultaneously out-of-tree, cross-clone, cr
 ```
 
 `coverage` is REQ-A8 in machine form and **must also be rendered in the comment prose** — files reviewed/in range, chunks attempted/completed, and the exclusion globs applied — so a human reading the comment sees the coverage claim without parsing JSON. `run.*_sha256` does not let `--verify` check anything (the raw outputs are machine-local), but it makes a later audit on the executing machine decisive rather than speculative.
+
+**AMENDED 2026-12-29 (#2735).** `run.run_dir` names the archive under `.ai-local/panel/release/`, which is written when the run ends. If the archive step fails, the runner warns and that path doesn't exist. No field is added. In particular, there is no hash of the diff: its bytes vary with the git version and local diff settings, so `--verify` could not recompute it reliably.
 
 ### AD-5 — Emission: one issue comment, no threads, no LOW skip. (BINDING — REQ-A2.)
 

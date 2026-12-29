@@ -1,0 +1,19 @@
+# Prompt Artifact: #2735, redesign of where the release panel gets its inputs
+
+| Field | Value |
+|---|---|
+| **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md` (new), `docs/v0.7.0/ADR-1340-release-panel.md` (AD-1 carve-out (d), AD-4), `docs/v0.7.0/TECHNICAL-DESIGN-1340-release-panel.md` (pointers) |
+| **Description** | Design review after two overseer bounces (PRs #2753 and #2759). Answer: redesign, in three code slices |
+| **Date** | 2026-12-29 |
+| **Model** | claude-opus-5-6 |
+| **Risk level** | HIGH (design for the input of a release gate; documents only in this PR) |
+| **Human review status** | PR approval pending |
+
+## Provenance
+
+The 2026-12-26 ruling on #2209 sends a slice with two overseer bounces to the design crew before any more code. The human-proxy's decision on #2735 (2026-12-28 12:04Z) repeats this for the slice. The question is fixed by the ruling: "What in our design should we reconsider?"
+
+## Prompts
+
+1. **`technical-design`.** Answer the question from the two bounces, the rulings and the gap lists on #2735 and #2752. Redesign and keep are both allowed; decide on the evidence. Weigh the open Codex highs (the diff opened again by path, `GIT_INDEX_FILE`), the leftover submodule finding, the ADR-1340 AD-1 freeze, and whether PR mode and release mode belong in one slice. State an honest threat model. Prefer removing a mechanism to adding checks around it. Give the decisions, interfaces, a table of every finding with its severity unchanged, slices, tests that fail when the fix is reverted, the exact ADR amendment, and anything that needs a human. No code; prototypes in a scratch folder only.
+2. **`architect`.** Form your own view first and try to break the proposal. Decide: the threat model when a reviewer CLI steered by the diff runs as the operator; whether the context file is named or dropped; no diff hash in the verdict; whether carve-out (d) is narrow enough; whether S3 needs a human ruling now; slice order. Check the temp folder against the temp reaper, moves across filesystems, and killed runs. If approved, correct the document directly and write the ADR amendments. Result: revision 2, approved with changes.

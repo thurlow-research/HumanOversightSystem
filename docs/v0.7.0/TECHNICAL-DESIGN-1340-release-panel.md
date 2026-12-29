@@ -394,6 +394,8 @@ refusal into a gate FAIL before any comment is read.
 
 ### 1.8 CLI surface (argparse; called only by the two shell scripts)
 
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
+
 | Subcommand | Args | stdout | Exit |
 |---|---|---|---|
 | `derive-range` | `--exclusions <p>` `--cwd <p>` | `RangeResult` as JSON | 0 if `OK`, else 4 |
@@ -434,6 +436,8 @@ scripts/run_release_panel.sh --help
   Fail-closed: never fall back to "accept any author", which would discard AD-7's only identity bound.
 
 ### 2.2 Execute mode
+
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
 
 1. **Preflight.** `git`, `python3`, `jq` on PATH; `scripts/run_panel.sh`, `scripts/oversight/release_panel_logic.py`,
    `scripts/oversight/release_panel_exclusions.txt`, `bootstrap/post_comment.sh` all present. Any miss → exit 1.
@@ -485,6 +489,8 @@ The existing `--comments` text mode is **unchanged** — other callers must not 
 
 ### 2.5 Exit codes (the R2 contract — AC 6)
 
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
+
 R3 records `- scripts/run_release_panel.sh: PASS|FAIL (exit <code>) at <UTC timestamp>`, so these are a
 published interface. One table for both modes:
 
@@ -520,6 +526,8 @@ release-panel: <execute|verify> <PASS|FAIL|NO-CONTENT|REFUSED> reason=<slug> bas
 
 ### 3.0 Argument parsing and mutual exclusion
 
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
+
 Add to the `while` loop at `:92-111`:
 ```
 --release-range)  [[ $# -ge 2 ]] || die "--release-range needs <base_sha>..<head_sha>"
@@ -537,6 +545,8 @@ Initialise `RELEASE_RANGE=""` and `PANEL_MODE="pr"` beside `PR=""` at `:85`. Aft
   This is AD-1's mitigation (c) made mechanical: a hand-passed abbreviated or symbolic range is rejected.
 
 ### 3.1 Edge 1 — `panel_resolve_identity()` (replaces `:213-223` and `:249-250`)
+
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
 
 Sets: `PR`, `HEAD_SHA`, `BASE_SHA`, `PR_TITLE`, `PANEL_LEDGER`, `RUN_LABEL`, `RUN_DIR`.
 
@@ -557,6 +567,8 @@ In PR mode `RUN_LABEL` is `pr42`, so the filename is unchanged from today. No ot
 may be touched by this edge.
 
 ### 3.2 Edge 2 — `panel_fetch_diff()` (replaces `:251-253`)
+
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
 
 Sets `DIFF_FILE`, `CHANGED_FILES`.
 
@@ -621,6 +633,8 @@ edit at all. `coder` must leave `:365-372` untouched.
 
 ### 3.5 Engine carve-out 2 — chunk counters (`:481-493`, TD-VF-3)
 
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
+
 Initialise `CHUNKS_ATTEMPTED=0` and `CHUNKS_COMPLETED=0` beside `RESPONSES_JSON="[]"` at `:472`. Inside the
 per-chunk loop (`:481-493`):
 - increment `CHUNKS_ATTEMPTED` immediately after `ci=$((ci+1))` (`:482`);
@@ -671,6 +685,8 @@ enabled with an empty `$PR`, would resolve to a *shared* `.ai-local/panel/pr-led
 tier-1 findings from `NEW_BLOCKING_COUNT`, directly contradicting AD-7 check 10. Disabled, not adapted.
 
 ### 3.7 Edge 5 — `panel_write_verdict()` (replaces `:762-784`)
+
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
 
 - **PR branch** — `:762`, `:765-769`, `:771-784` verbatim (`panel-verdict.json`, `exit 3` on blocking).
 - **Release branch** — write `$RUN_DIR/panel-release.json`:
