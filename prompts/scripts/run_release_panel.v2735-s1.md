@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `scripts/run_release_panel.sh`, `scripts/run_panel.sh`, `tests/oversight/test_release_panel_shell.py` |
+| **Generated file** | `scripts/run_release_panel.sh`, `scripts/run_panel.sh`, `tests/oversight/test_release_panel_shell.py`, `bootstrap/get_app_token.sh`, `tests/automation/test_get_app_token_identity.py` |
 | **Description** | Slice S1 of `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md`: the release run folder moves to the git folder, release mode takes no sample, a failed `compose` is never read as a verdict, and the runner sets its own working directory |
 | **Date** | 2026-12-29 |
 | **Model** | claude-opus-5-6 |
@@ -85,3 +85,18 @@ in the design you could not follow, and anything you noticed and left alone.
 2. After the first review round, two agents each made one change:
    - `coder`: "Drop `2>&1` at line 112, so git's own message (for example dubious ownership) reaches stderr. Change nothing else."
    - `unit-test`: "Add your three proposed tests (a run-folder step that works but reports failure, a `jq` read that fails for each verdict field, PR mode still takes and logs its sample). In the old-git case, assert that `git 2.31` is in stderr. Keep the module docstring true." They kill the ten mutants that the first tests let through.
+3. After the overseer's review of PR #2763, ruling B (comment of 2026-12-29T22:16:56Z on that PR) asked for one more fix. The worker dispatched `coder` with this brief (shortened):
+
+```
+Fix finding sr-codex-638644f3 (CWE-427): python3 -c puts the working directory first on the import
+path, so a json.py at the repository root is loaded by bootstrap/get_app_token.sh while it handles
+the App token. Change ONLY that script and tests/automation/test_get_app_token_identity.py.
+- Run all five inline Python calls with python3 -I -c. One short comment. No new checks.
+- Plant a json.py and an os.py in the working directory that record being loaded. The run must
+  succeed with the right exports and no record. If os.py is never loaded by the first call even
+  without -I, add a case that tells the difference.
+- The tests must fail when -I is dropped from any single call. Prove it in a scratch copy.
+- The normal path with stubbed responses must assert GH_TOKEN and the expiry. No real key or token.
+```
+
+The same ruling leaves the context-file search in `run_panel.sh` (sr-codex-76138da5) to slice S3 of #2760.
