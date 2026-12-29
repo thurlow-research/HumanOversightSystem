@@ -33,8 +33,8 @@
 #   2  range-derivation-failed: shallow clone                      (both)
 #   3  range-derivation-failed: no tag reachable from HEAD         (both)
 #   4  NO-CONTENT: zero files after exclusions                     (both)
-#   5  operational failure (panel-artifact-missing / post-failed /
-#      comments-unreadable)                                        (both)
+#   5  operational failure (run-dir-failed / panel-artifact-missing /
+#      compose-failed / post-failed / comments-unreadable)         (both)
 #   6  verdict composed and posted, result = FAIL                  (execute)
 #   7  verdict-missing — no block matched author + head SHA        (verify)
 #   8  a verdict check failed — reason names which                 (verify)
@@ -90,6 +90,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Every relative path below, and in run_panel.sh, is relative to the root (#2735).
+cd "$REPO_ROOT"
+
 case "$ISSUE" in
   ''|*[!0-9]*) err "--issue is required and must be a positive integer"; exit 1 ;;
 esac
@@ -106,6 +109,25 @@ done
 for f in "$PANEL_SH" "$RELEASE_LOGIC" "$EXCLUSIONS" "$POST_COMMENT_SH"; do
   [[ -f "$f" ]] || { err "required file missing: $f"; exit 1; }
 done
+git rev-parse --git-dir >/dev/null 2>&1 || { err "not a git repository: $REPO_ROOT"; exit 1; }
+
+# The run folder lives under the git folder, where no branch can put anything
+# (#2735). Sets RUN_DIR. Called in an `if`, where set -e is off: every step has
+# its own `|| return 1`.
+make_run_dir() {
+  local dir level ts
+  dir="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
+  [[ "$dir" == /* ]] || { err "git gave no absolute git folder (git 2.31 or newer is needed)"; return 1; }
+  for level in hos panel release; do
+    dir="$dir/$level"
+    (umask 077 && mkdir -p "$dir") || return 1
+    [[ ! -L "$dir" && -d "$dir" && -O "$dir" ]] || { err "a link, or not a folder of your own: $dir"; return 1; }
+    chmod go-w "$dir" || return 1
+  done
+  ts="$(date -u +%Y%m%d-%H%M%S)" || return 1
+  RUN_DIR="$(mktemp -d "$dir/${HEAD_SHA}-${ts}.XXXXXX")" || return 1
+  printf '%s' "$RANGE_JSON" > "$RUN_DIR/range.json" || return 1
+}
 
 if [[ "$MODE" == "execute" ]]; then
   # ── Step 2: derive the range (AD-2) ─────────────────────────────────────
@@ -125,6 +147,7 @@ if [[ "$MODE" == "execute" ]]; then
       exit 2 ;;
     NO_TAG)
       err "$REASON"
+      [[ -n "$REMEDIATION" ]] && err "remediation: $REMEDIATION"
       emit_last_line execute REFUSED "$REASON" "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
       exit 3 ;;
     NO_CONTENT)
@@ -139,11 +162,12 @@ if [[ "$MODE" == "execute" ]]; then
 
   # ── Step 3: run id + run dir (env-var seam, release mode only — C6) ─────
   RUN_ID="$(python3 "$RELEASE_LOGIC" new-run-id)"
-  mkdir -p "$REPO_ROOT/.ai-local/panel/release"
-  RUN_DIR="$REPO_ROOT/.ai-local/panel/release/${HEAD_SHA}-$(date -u +%Y%m%d-%H%M%S)"
-  mkdir -p "$RUN_DIR"
+  if ! make_run_dir; then
+    err "run-dir-failed: could not prepare the run folder; the panel was not started"
+    emit_last_line execute FAIL run-dir-failed "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
+    exit 5
+  fi
   export PANEL_RUN_DIR="$RUN_DIR"
-  printf '%s' "$RANGE_JSON" > "$RUN_DIR/range.json"
 
   # ── Step 4: delegate to the engine ──────────────────────────────────────
   PANEL_ARGS=(--release-range "${BASE_SHA}..${HEAD_SHA}")
@@ -162,16 +186,23 @@ if [[ "$MODE" == "execute" ]]; then
   # ── Step 5: compose ──────────────────────────────────────────────────────
   VERDICT_FILE="$RUN_DIR/verdict.json"
   BODY_FILE="$RUN_DIR/comment-body.md"
+  COMPOSE_EXIT=0
   python3 "$RELEASE_LOGIC" compose \
     --range-json "$RUN_DIR/range.json" --panel-json "$RUN_DIR/panel-release.json" \
     --exclusions "$EXCLUSIONS" --run-id "$RUN_ID" --issue "$ISSUE" \
-    --panel-exit "$PANEL_EXIT" --out-verdict "$VERDICT_FILE" --out-body "$BODY_FILE" >/dev/null || true
+    --panel-exit "$PANEL_EXIT" --out-verdict "$VERDICT_FILE" --out-body "$BODY_FILE" >/dev/null || COMPOSE_EXIT=$?
 
-  [[ -f "$VERDICT_FILE" ]] || { err "panel-artifact-missing: compose did not write $VERDICT_FILE"; emit_last_line execute FAIL panel-artifact-missing "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0; exit 5; }
-
-  RESULT="$(jq -r '.result' "$VERDICT_FILE")"
-  VERDICT_REASON="$(jq -r '.verdict_reason // empty' "$VERDICT_FILE")"
-  FILES_REVIEWED="$(jq -r '.coverage.files_reviewed' "$VERDICT_FILE")"
+  # compose exits 0 for PASS and 6 for any other result. Anything else, or a
+  # file that disagrees or can't be read, is not this run's verdict (#2735).
+  RESULT="$(jq -r '.result // empty' "$VERDICT_FILE" 2>/dev/null)" || RESULT=""
+  VERDICT_REASON="$(jq -r '.verdict_reason // empty' "$VERDICT_FILE" 2>/dev/null)" || RESULT=""
+  FILES_REVIEWED="$(jq -r '.coverage.files_reviewed' "$VERDICT_FILE" 2>/dev/null)" || RESULT=""
+  if ! { [[ $COMPOSE_EXIT -eq 0 && "$RESULT" == "PASS" ]] ||
+         [[ $COMPOSE_EXIT -eq 6 && -n "$RESULT" && "$RESULT" != "PASS" ]]; }; then
+    err "compose-failed: compose exited $COMPOSE_EXIT without a matching verdict; nothing is posted"
+    emit_last_line execute FAIL compose-failed "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
+    exit 5
+  fi
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     warn "dry-run: nothing posted to issue #$ISSUE. Verdict + body in $RUN_DIR"
@@ -184,7 +215,7 @@ if [[ "$MODE" == "execute" ]]; then
 
   # ── Step 6: post (bootstrap/post_comment.sh only — never gh api -f body=@path, #1155) ─
   if ! bash "$POST_COMMENT_SH" --number "$ISSUE" --body-file "$BODY_FILE" --app worker >/dev/null; then
-    err "post-failed: could not post the verdict comment to issue #$ISSUE — the verdict lives only in the gitignored $RUN_DIR and has not crossed the clone boundary"
+    err "post-failed: could not post the verdict comment to issue #$ISSUE — the verdict lives only in the local $RUN_DIR and has not crossed the clone boundary"
     emit_last_line execute FAIL post-failed "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" "$FILES_REVIEWED"
     exit 5
   fi
@@ -222,6 +253,7 @@ case "$RANGE_STATE" in
     exit 2 ;;
   NO_TAG)
     err "$REASON"
+    [[ -n "$REMEDIATION" ]] && err "remediation: $REMEDIATION"
     emit_last_line verify REFUSED "$REASON" "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
     exit 3 ;;
   NO_CONTENT)

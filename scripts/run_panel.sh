@@ -23,7 +23,7 @@
 # IP/provenance (ipcheck) is a LOCAL built-in agent (not a vendor CLI) — a PLACEHOLDER today
 # (no analysis yet), grown over time (D19); a clean verdict from it is NOT yet an IP clearance.
 #
-# Random red-team audit (SQC, D17): a salted-deterministic % of LOWER-tier PRs get an
+# Random red-team audit (SQC, D17; PR mode only): a salted-deterministic % of LOWER-tier PRs get an
 # extra adversary pass — LOW/MEDIUM sampled at OVERSIGHT_SAMPLE_LOW/MED (pilot: 25/50,
 # production: 5/15). Sampling is reproducible (head SHA + secret salt) and logged to
 # .ai-local/panel/sample-log.jsonl for the escaped-defect-rate metric. --no-sample disables.
@@ -310,12 +310,13 @@ if [[ "$_PANEL_SUBCMD" == "reset" ]]; then
     exit 0
 fi
 
-# ADR-1340 AD-1 / TD §3.1 — shared tail: RUN_DIR. The PANEL_RUN_DIR env-var
-# override (set by run_release_panel.sh) is honoured in RELEASE mode ONLY
-# (architect ruling C6) — PR mode is byte-identical to pre-refactor behavior,
-# with no override path, so RUN_DIR/advisory-filename identity (carve-out a)
-# is never disturbed on the PR path.
-if [[ "$PANEL_MODE" == "release" && -n "${PANEL_RUN_DIR:-}" ]]; then
+# ADR-1340 AD-1 / TD §3.1 — shared tail: RUN_DIR. RELEASE mode requires
+# PANEL_RUN_DIR, the folder run_release_panel.sh made (#2735); PR mode never
+# reads it (architect ruling C6), so RUN_DIR/advisory-filename identity
+# (carve-out a) is never disturbed on the PR path.
+if [[ "$PANEL_MODE" == "release" ]]; then
+  [[ -d "${PANEL_RUN_DIR:-}" ]] \
+    || die "release mode: PANEL_RUN_DIR must name an existing folder — run run_release_panel.sh"
   RUN_DIR="$PANEL_RUN_DIR"
 else
   RUN_DIR=".ai-local/panel/${RUN_LABEL}-$(date +%Y%m%d-%H%M%S)"
@@ -510,8 +511,9 @@ fi
 # selected ⇔ SHA256(head_sha + secret_salt) mod 100 < tier_rate. Reproducible (an
 # auditor with the salt can prove a PR was/wasn't sampled) and non-gameable (the salt
 # is secret, so an author can't grind commit hashes to dodge the sample).
+# Release mode takes no sample, so it needs no salt and no log (#2735).
 SAMPLED=0; ROLL=-1; RATE=0
-if (( DO_SAMPLE )); then
+if (( DO_SAMPLE )) && [[ "$PANEL_MODE" != "release" ]]; then
   # Acquire (or mint) the secret salt — kept in gitignored .ai-local so it persists.
   if [[ -n "${OVERSIGHT_SAMPLE_SALT:-}" ]]; then SALT="$OVERSIGHT_SAMPLE_SALT"
   elif [[ -f "$SALT_FILE" ]]; then SALT="$(cat "$SALT_FILE")"
@@ -532,11 +534,9 @@ if (( DO_SAMPLE )); then
   SAMPLED=$(printf '%s' "$SQC_JSON" | jq -r 'if .sampled then 1 else 0 end')
   if (( RATE > 0 )); then
     mkdir -p "$(dirname "$SALT_FILE")"
-    # "pr" is quoted as a JSON string (not a bare numeric %s): release mode's
-    # $PR is empty, and an unquoted empty value here would write invalid JSON
-    # ("pr":,) to this log. A release run logs its RUN_LABEL instead of a PR#.
+    # "pr" is quoted as a JSON string (not a bare numeric %s).
     printf '{"ts":"%s","pr":"%s","head":"%s","tier":"%s","rate":%s,"roll":%s,"selected":%s}\n' \
-      "$(date -u +%FT%TZ)" "${PR:-$RUN_LABEL}" "$HEAD_SHA" "$RISK" "$RATE" "$ROLL" \
+      "$(date -u +%FT%TZ)" "$PR" "$HEAD_SHA" "$RISK" "$RATE" "$ROLL" \
       "$([[ $SAMPLED -eq 1 ]] && echo true || echo false)" >> ".ai-local/panel/sample-log.jsonl"
     if (( SAMPLED )); then info "🎲 red-team audit: $RISK roll=$ROLL < $RATE% → ${BOLD}SELECTED${RESET} (adds adversary pass)"
     else                   info "🎲 red-team audit: $RISK roll=$ROLL ≥ $RATE% → not selected"; fi
@@ -557,8 +557,8 @@ fi
 # ADR-1340 AD-6 / TD §3.4 — release mode: codex:adversary is UNCONDITIONAL
 # (never gated on SAMPLED, contrast the PR-mode MEDIUM row below), and the LOW
 # branch is unreachable here (panel_risk_floor's MEDIUM clamp makes RISK >=
-# MEDIUM by construction in release mode) — sampling can only ever be a no-op
-# on this roster, the literal reading of "must not REDUCE roster" (REQ-A3).
+# MEDIUM by construction in release mode). Release mode takes no sample, so
+# nothing can reduce this roster (REQ-A3).
 if [[ "$PANEL_MODE" == "release" ]]; then
   ROSTER=("agy:correctness" "codex:adversary")
   [[ "$(rank "$RISK")" -ge 2 ]] && ROSTER+=("codex:security")                     # HIGH+
@@ -972,13 +972,10 @@ fi
 if [[ -n "$TIER2_FINDINGS" ]]; then
   SUMMARY_BODY+=$'\n\n## Additional Findings (Single Reviewer)\n> Raised by one reviewer. Review and address where warranted.\n\n'"$TIER2_FINDINGS"
 fi
-# ADR-1340 / TD §3.6 — SQC prose: advisory-only note in release mode (AD-6 —
-# the SQC result must never touch the release roster), the existing
-# SAMPLED-gated red-team note in PR mode. Same RATE > 0 trigger as before.
+# ADR-1340 / TD §3.6 — SQC prose: the red-team note, in PR mode only (release
+# mode takes no sample, so RATE stays 0).
 if (( RATE > 0 )); then
-  if [[ "$PANEL_MODE" == "release" ]]; then
-    SUMMARY_BODY+=$'\n\n> SQC sample: advisory only in release mode (roster unaffected).'
-  elif (( SAMPLED )); then
+  if (( SAMPLED )); then
     SUMMARY_BODY+=$'\n\n> 🎲 **Selected for random red-team audit** — this `'"$RISK"$'` PR was sampled for an adversarial pass (SQC; rate '"$RATE"$'%, roll '"$ROLL"$'). Lower-tier PRs are spot-checked at random to estimate the escaped-defect rate and to deter risk under-declaration. Selection is reproducible from the head SHA + the secret audit salt.'
   fi
 fi
