@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md` (new), `docs/v0.7.0/ADR-1340-release-panel.md` (AD-1 carve-out (d), AD-4, AD-6), `docs/v0.7.0/TECHNICAL-DESIGN-1340-release-panel.md` (pointers) |
-| **Description** | Design review after two overseer bounces (PRs #2753 and #2759). Answer: redesign, in four code slices |
+| **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md` (new), `docs/v0.7.0/ADR-1340-release-panel.md` (AD-1 carve-out (d), AD-3, AD-4, AD-6), `docs/v0.7.0/TECHNICAL-DESIGN-1340-release-panel.md` (pointers) |
+| **Description** | Design review after two overseer bounces (PRs #2753 and #2759). Answer: redesign, in five code slices |
 | **Date** | 2026-12-29 |
 | **Model** | claude-opus-5-6 |
 | **Risk level** | HIGH (design for the input of a release gate; documents only in this PR) |
@@ -20,4 +20,6 @@ The 2026-12-26 ruling on #2209 sends a slice with two overseer bounces to the de
 3. **`code-reviewer`, `security-reviewer`, `reliability-reviewer`, round 1.** Review the design as the contract a coder builds from. Can a panel built from it still count an unseen change as reviewed, or pass a PR author's text off as guidance? Can a failure read as a PASS? Result: three CONDITIONAL verdicts.
 4. **`architect`, round 2.** Rule on every point in one pass, by class: files kept in the checkout in both modes, who runs the panel and from which checkout, links to the context file, required limits for the CLIs, what blocks a first real release panel, the archive step, missing tests. Verify each point first. Prefer removing a mechanism over adding checks. Result: revision 3, approved. Panel files move to git's own folder and the archive step is gone.
 5. **Worker.** Record the human-proxy's decision of 11:04Z in section 10.
-6. **The three reviewers, round 2,** on revision 3.
+6. **The three reviewers, round 2,** on revision 3. Result: approved.
+7. **Outside review (`agy`, Codex)** of revision 3. Result: request_changes, three highs from Codex.
+8. **`architect`, round 3.** Verify each point and rule on all of them in one pass. Decide who approves the exclusion list, whether a new worktree removes leftover submodules, and what proof is needed that reviewers can't read local files. Keep both ratings where the architect disagrees with a vendor. No wider scope. Result: revision 4, approved.
