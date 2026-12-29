@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 from pathlib import Path
 
 _MOD_PATH = Path(__file__).resolve().parents[2] / "scripts" / "oversight" / "panel_logic.py"
@@ -725,6 +726,8 @@ import sys  # noqa: E402
 
 import pytest  # noqa: E402
 
+from tests.tmp_hygiene import child_env  # noqa: E402
+
 chunk_diff = panel_logic.chunk_diff
 _RUN_PANEL = _MOD_PATH.parents[1] / "run_panel.sh"
 
@@ -1063,3 +1066,284 @@ def test_c5_fuzz_lossless_capped_and_ratio_le_3():
         assert all(len(b) <= cap and b.startswith(header) for b, _ in chunks)
         assert header + b"".join(_strip_header(b, header) for b, _ in chunks) == diff
         assert sum(len(b) for b, _ in chunks) / len(diff) <= 3
+
+
+# --------------------------------------------------------------------------- #
+# read-context follows no link and reads the file it checked (#2735)          #
+# --------------------------------------------------------------------------- #
+_LINKED_TEXT = "TEXT BEHIND THE LINK\n"
+
+
+def _init_repo(root: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, capture_output=True)
+
+
+def _context_dir(root: Path) -> Path:
+    _init_repo(root)
+    folder = root / ".claudetmp" / "oversight"
+    folder.mkdir(parents=True)
+    return folder
+
+
+def _swap_for_link(path: Path, root: Path) -> None:
+    (root / "secret").write_text(_LINKED_TEXT)
+    path.unlink()
+    path.symlink_to(root / "secret")
+
+
+def _read_context_process(
+    root: Path, env: dict | None = None, repo: bool = True
+) -> subprocess.CompletedProcess:
+    if repo:
+        _init_repo(root)
+    # The timeout turns a blocking open into a failure.
+    return subprocess.run(
+        [sys.executable, "-I", str(_MOD_PATH), "read-context"],
+        cwd=str(root),
+        capture_output=True,
+        timeout=30,
+        env=child_env({**os.environ, **(env or {})}),
+    )
+
+
+def test_read_context_picks_the_highest_step_and_keeps_its_bytes(tmp_path):
+    folder = _context_dir(tmp_path)
+    (folder / "step9-panel-context.md").write_bytes(b"NINE\n")
+    (folder / "step10-panel-context.md").write_bytes(b"TEN\r\n\xff\n")
+
+    res = _read_context_process(tmp_path)
+
+    assert (res.returncode, res.stdout) == (0, b"TEN\r\n\xff\n")
+    assert b"step10-panel-context.md' (7 bytes)" in res.stderr
+
+
+@pytest.mark.parametrize("present", [[], [".claudetmp"], [".claudetmp/oversight"]])
+def test_read_context_exits_3_without_a_context_file(tmp_path, present):
+    for folder in present:
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "step9-handoff.md").write_text("internal\n")
+
+    res = _read_context_process(tmp_path)
+
+    assert (res.returncode, res.stdout, res.stderr) == (3, b"", b"")
+
+
+@pytest.mark.parametrize("linked", [".claudetmp", ".claudetmp/oversight"])
+@pytest.mark.parametrize("target", ["empty", "dangling"])
+def test_read_context_refuses_a_linked_folder_with_no_context(tmp_path, linked, target):
+    if target == "empty":
+        (tmp_path / "elsewhere" / "oversight").mkdir(parents=True)
+    (tmp_path / linked).parent.mkdir(exist_ok=True)
+    (tmp_path / linked).symlink_to(tmp_path / "elsewhere")
+
+    res = _read_context_process(tmp_path)
+
+    assert res.returncode == 2, res.stderr
+
+
+@pytest.mark.parametrize("kind", ["fifo", "folder", "fifo-as-claudetmp"])
+def test_read_context_refuses_what_is_not_a_regular_file(tmp_path, kind):
+    if kind == "fifo-as-claudetmp":
+        os.mkfifo(tmp_path / ".claudetmp")
+    else:
+        path = _context_dir(tmp_path) / "step9-panel-context.md"
+        os.mkfifo(path) if kind == "fifo" else path.mkdir()
+
+    res = _read_context_process(tmp_path)
+
+    assert (res.returncode, res.stdout) == (2, b""), res.stderr
+
+
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_read_context_prints_no_raw_escape_from_a_name(tmp_path, kind):
+    path = _context_dir(tmp_path) / "step9\x1b[2J\\n-panel-context.md"
+    path.write_text("x\n") if kind == "file" else path.mkdir()
+
+    res = _read_context_process(tmp_path)
+
+    assert res.returncode == (0 if kind == "file" else 2)
+    assert b"\x1b" not in res.stderr
+    assert b"\\x1b[2J" in res.stderr
+
+
+def _after(monkeypatch, name: str, action) -> None:
+    """Run `action` once, right after the first call to os.<name> returns."""
+    real = getattr(os, name)
+    done: list[bool] = []
+
+    def wrapper(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if not done:
+            done.append(True)
+            action()
+        return result
+
+    monkeypatch.setattr(panel_logic.os, name, wrapper)
+
+
+def test_read_context_returns_the_file_it_checked_when_the_path_changes(
+    tmp_path, monkeypatch, capsysbinary
+):
+    path = _context_dir(tmp_path) / "step9-panel-context.md"
+    path.write_text("ORIGINAL\n")
+    monkeypatch.chdir(tmp_path)
+    _after(monkeypatch, "fstat", lambda: _swap_for_link(path, tmp_path))
+
+    code = panel_logic.main(["read-context"])
+    monkeypatch.undo()
+
+    assert path.is_symlink()
+    assert (code, capsysbinary.readouterr().out) == (0, b"ORIGINAL\n")
+
+
+@pytest.mark.parametrize("change", ["linked", "removed"])
+def test_read_context_refuses_a_file_changed_after_the_listing(
+    tmp_path, monkeypatch, capsysbinary, change
+):
+    path = _context_dir(tmp_path) / "step9-panel-context.md"
+    path.write_text("ORIGINAL\n")
+    monkeypatch.chdir(tmp_path)
+    action = (lambda: _swap_for_link(path, tmp_path)) if change == "linked" else path.unlink
+    _after(monkeypatch, "listdir", action)
+
+    code = panel_logic.main(["read-context"])
+    monkeypatch.undo()
+
+    out = capsysbinary.readouterr()
+    assert (code, out.out) == (2, b"")
+    assert _LINKED_TEXT.encode() not in out.err
+
+
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_read_context_closes_every_descriptor(tmp_path, monkeypatch, capsysbinary, kind):
+    path = _context_dir(tmp_path) / "step9-panel-context.md"
+    path.write_text("x\n") if kind == "file" else path.mkdir()
+    monkeypatch.chdir(tmp_path)
+    opened = []
+    real_open = os.open
+
+    def tracking(*args, **kwargs):
+        opened.append(real_open(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(panel_logic.os, "open", tracking)
+    panel_logic.main(["read-context"])
+    monkeypatch.undo()
+
+    assert len(opened) == 3
+    for fd in opened:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
+# --------------------------------------------------------------------------- #
+# read-context refuses a context folder that git tracks (#2735)               #
+# --------------------------------------------------------------------------- #
+_COMMITTED_TEXT = "TEXT A PR COMMITTED\n"
+
+
+def _force_add(root: Path, path: str) -> None:
+    (root / ".gitignore").write_text(".claudetmp/\n")
+    subprocess.run(["git", "add", "-f", path], cwd=str(root), check=True, capture_output=True)
+
+
+def _assert_refused(res: subprocess.CompletedProcess, reason: bytes) -> None:
+    assert (res.returncode, res.stdout) == (2, b""), res.stderr
+    assert reason in res.stderr
+
+
+@pytest.mark.parametrize("env", [{}, {"GIT_LITERAL_PATHSPECS": "1"}], ids=["plain", "literal"])
+@pytest.mark.parametrize("folder", [".claudetmp", ".ClaudeTmp"])
+def test_read_context_refuses_a_committed_context_file(tmp_path, folder, env):
+    _init_repo(tmp_path)
+    path = tmp_path / folder / "oversight" / "step9-panel-context.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(_COMMITTED_TEXT)
+    _force_add(tmp_path, f"{folder}/oversight/step9-panel-context.md")
+
+    res = _read_context_process(tmp_path, env=env)
+
+    _assert_refused(res, f"git tracks '{folder}/oversight/step9-panel-context.md'".encode())
+
+
+def test_read_context_refuses_a_context_folder_committed_as_a_repository(tmp_path):
+    (_context_dir(tmp_path) / "step9-panel-context.md").write_text(_COMMITTED_TEXT)
+    nested = tmp_path / ".claudetmp"
+    _init_repo(nested)
+    identity = ["-c", "user.name=T", "-c", "user.email=t@example.com"]
+    for args in (["add", "-A"], [*identity, "commit", "-q", "-m", "nested"]):
+        subprocess.run(["git", *args], cwd=str(nested), check=True, capture_output=True)
+    _force_add(tmp_path, ".claudetmp")
+
+    res = _read_context_process(tmp_path)
+
+    _assert_refused(res, b"git tracks '.claudetmp'")
+
+
+def test_read_context_refuses_a_tracked_folder_with_no_context_file(tmp_path):
+    _init_repo(tmp_path)
+    (tmp_path / ".claudetmp").mkdir()
+    (tmp_path / ".claudetmp" / "a\x1b[2J").write_text("x\n")
+    _force_add(tmp_path, ".claudetmp")
+
+    res = _read_context_process(tmp_path)
+
+    _assert_refused(res, b"\\x1b[2J")
+    assert b"\x1b" not in res.stderr
+
+
+@pytest.mark.parametrize("env", [{}, {"GIT_LITERAL_PATHSPECS": "1"}], ids=["plain", "literal"])
+def test_read_context_loads_an_untracked_ignored_file(tmp_path, env):
+    (_context_dir(tmp_path) / "step9-panel-context.md").write_text("SIGNALS\n")
+    (tmp_path / "tracked.txt").write_text("x\n")
+    _force_add(tmp_path, "tracked.txt")
+
+    res = _read_context_process(tmp_path, env=env)
+
+    assert (res.returncode, res.stdout) == (0, b"SIGNALS\n"), res.stderr
+
+
+@pytest.mark.parametrize(
+    "case, reason",
+    [
+        ("no-repository", b"git ls-files failed (exit 128)"),
+        ("no-git", b"git could not be run"),
+        ("git-not-executable", b"git could not be run"),
+        ("git-killed", b"git ls-files failed (exit -9)"),
+    ],
+)
+def test_read_context_refuses_when_git_cannot_answer(tmp_path, case, reason):
+    root = tmp_path / "work"
+    (root / ".claudetmp" / "oversight").mkdir(parents=True)
+    (root / ".claudetmp" / "oversight" / "step9-panel-context.md").write_text("SIGNALS\n")
+    env = {"GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    if case != "no-repository":
+        env["PATH"] = str(tmp_path / "bin")
+    if case in ("git-not-executable", "git-killed"):
+        stub = tmp_path / "bin" / "git"
+        stub.parent.mkdir()
+        # A signal gives a negative code and no output, like a clean answer.
+        stub.write_text("#!/bin/sh\nkill -9 $$\n")
+        stub.chmod(0o755 if case == "git-killed" else 0o644)
+
+    res = _read_context_process(root, env=env, repo=False)
+
+    _assert_refused(res, reason)
+
+
+def test_read_context_refuses_when_git_does_not_answer_in_time(tmp_path, monkeypatch, capsysbinary):
+    (_context_dir(tmp_path) / "step9-panel-context.md").write_text("SIGNALS\n")
+    monkeypatch.chdir(tmp_path)
+    waited = []
+
+    def hang(cmd, **kwargs):
+        waited.append(kwargs.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+    monkeypatch.setattr(panel_logic.subprocess, "run", hang)
+    code = panel_logic.main(["read-context"])
+    monkeypatch.undo()
+
+    out = capsysbinary.readouterr()
+    assert (code, out.out, waited) == (2, b"", [30])
+    assert b"git did not answer in 30 seconds" in out.err

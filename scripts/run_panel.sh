@@ -151,7 +151,7 @@ max_risk() { [[ "$(rank "$1")" -ge "$(rank "$2")" ]] && echo "$1" || echo "$2"; 
 # ── JSON extraction (best-effort) now lives in panel_logic.py (SPEC-333; #314) ──
 # The former `extract_json` bash function is removed: the shell calls the
 # `extract-json` subcommand (raw response on stdin, extracted JSON on stdout).
-# `$PANEL_LOGIC` is resolved in the TRIAGE section before any extract-json call.
+# `$PANEL_LOGIC` is resolved before the panel context is read.
 
 # ── agy/codex dispatch via the shared stdin primitive (ADR-1683/#1364) ────────
 # Preserves call_model's stdout-only-carries-model-output contract and its
@@ -320,7 +320,10 @@ if [[ "$PANEL_MODE" == "release" && -n "${PANEL_RUN_DIR:-}" ]]; then
 else
   RUN_DIR=".ai-local/panel/${RUN_LABEL}-$(date +%Y%m%d-%H%M%S)"
 fi
-mkdir -p "$RUN_DIR"
+# The run folder is created here only, in one step: the plain mkdir fails when
+# anything already has that name, a link included (#2735).
+mkdir -p "$(dirname "$RUN_DIR")"
+mkdir -m 700 "$RUN_DIR" || die "could not create a new run folder at $RUN_DIR"
 
 # ADR-1340 AD-1 / TD §3.2 — Edge 2: diff + changed-file list.
 # Callers: PR mode (run_panel.sh <PR#>) and RELEASE mode (run_release_panel.sh -> --release-range).
@@ -333,6 +336,18 @@ panel_fetch_diff() {
     [[ -f "$release_logic" ]] || release_logic="scripts/oversight/release_panel_logic.py"
     excl="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oversight/release_panel_exclusions.txt"
     [[ -f "$excl" ]] || excl="scripts/oversight/release_panel_exclusions.txt"
+
+    # git must read the real commits, whatever the clone's local state says:
+    # replacement objects, grafts and the commit-graph file (off in run_git)
+    # can each make it show another tree or history under a real commit ID.
+    # Exported, so the validators and ip_check get the first two too (#2735).
+    export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
+    # Listed paths are relative to the root, but git reads a pathspec relative to
+    # the working directory. Inside .git there is no prefix either (#2735).
+    local prefix in_tree
+    prefix="$(git rev-parse --show-prefix)" && [[ -z "$prefix" ]] \
+      && in_tree="$(git rev-parse --is-inside-work-tree)" && [[ "$in_tree" == true ]] \
+      || die "release mode: run from the repository root; release paths are relative to it (#2735)"
 
     # Defensive only: run_release_panel.sh already refused a bad range upstream
     # (AD-2). Release mode must never be reachable with a bad range even if
@@ -354,25 +369,28 @@ panel_fetch_diff() {
     done < <(printf '%s' "$range_json" | jq -r '.reviewed[]')
     [[ ${#REVIEWED[@]} -gt 0 ]] || die "release mode: zero reviewable files after exclusions"
 
+    CHANGED_FILES="$(printf '%s\n' "${REVIEWED[@]}")"
+    printf '%s\n' "${REVIEWED[@]}" > "$RUN_DIR/reviewed-files.txt"
+
     # #1340 C5 (architect ruling): the release diff must fail as loudly as the
     # PR-mode `gh pr diff ... || die` it replaces — a silently-failed or
     # truncated diff would review nothing while the verdict attests full
     # coverage, and AD-7's recomputation checks the FILE LIST, never the diff
     # bytes, so this is the one failure the verifier cannot catch downstream.
-    # --no-renames, as in changed_files: the patch and the listed paths agree.
-    # --literal-pathspecs: a file named ":(exclude)x" or "*" is a name, not a
-    # pattern that could drop another file from the reviewed diff (#2730).
-    # --text: .gitattributes comes with the tree under review, and "*.py -diff"
-    # would leave the reviewers only "Binary files differ". --no-ext-diff and
-    # --no-textconv: a configured diff driver would replace or rewrite the
-    # changed lines (#2730).
-    git --literal-pathspecs diff --no-renames --text --no-ext-diff --no-textconv "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
+    # release_panel_logic.py makes the patch and holds the git options (#2735).
+    python3 "$release_logic" patch --base "$BASE_SHA" --head "$HEAD_SHA" \
+      --reviewed "$RUN_DIR/reviewed-files.txt" > "$DIFF_FILE" \
       || die "release mode: git diff failed for ${BASE_SHA}..${HEAD_SHA} (#1340 C5)"
     [[ -s "$DIFF_FILE" ]] \
       || die "release mode: git diff produced an empty file for a non-empty reviewed file set (#1340 C5) — refusing to review nothing while attesting full coverage"
 
-    CHANGED_FILES="$(printf '%s\n' "${REVIEWED[@]}")"
-    printf '%s\n' "${REVIEWED[@]}" > "$RUN_DIR/reviewed-files.txt"
+    # Before any reviewer: git names exactly the listed paths for this range,
+    # the patch is byte for byte the one git makes, it has one distinct
+    # "diff --git" line per listed path, and it holds no NUL or non-UTF-8 bytes,
+    # which would not survive into a prompt (#2735).
+    python3 "$release_logic" check-diff --base "$BASE_SHA" --head "$HEAD_SHA" \
+      --reviewed "$RUN_DIR/reviewed-files.txt" --diff "$DIFF_FILE" \
+      || die "release mode: the release diff was refused (reasons above) (#2735)"
   else
     gh pr diff "$PR" > "$DIFF_FILE" 2>/dev/null || die "could not fetch diff for PR #$PR"
     CHANGED_FILES="$(gh pr diff "$PR" --name-only 2>/dev/null || true)"
@@ -386,22 +404,30 @@ panel_fetch_diff
 # internal reviewer findings and would anchor cross-vendor reviewers to what the internal
 # team already found, violating decorrelation. Fail-closed if missing: the orchestrator
 # must produce panel-context.md before the panel runs.
+PANEL_LOGIC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oversight/panel_logic.py"
+[[ -f "$PANEL_LOGIC" ]] || PANEL_LOGIC="scripts/oversight/panel_logic.py"
 HANDOFF_CONTEXT=""
-HANDOFF_FILE="$(python3 - <<'PYEOF' 2>/dev/null
-import glob, re
-files = glob.glob('.claudetmp/oversight/step*-panel-context.md')
-if files:
-    files.sort(key=lambda f: int(m.group(1)) if (m := re.search(r'step(\d+)', f)) else 0)
-    print(files[-1])
-PYEOF
-)"
-if [[ -n "$HANDOFF_FILE" && -f "$HANDOFF_FILE" ]]; then
-    HANDOFF_CONTEXT="$(cat "$HANDOFF_FILE")"
-    info "Panel context: $HANDOFF_FILE ($(wc -c < "$HANDOFF_FILE") bytes)"
-elif [[ $DRY_RUN -eq 0 ]]; then
-    warn "No panel-context.md found in .claudetmp/oversight/ — proceeding without context"
-    warn "Run oversight-orchestrator to generate step{N}-panel-context.md before the panel"
-    warn "(Refusing to use handoff.md — it contains internal findings that violate independence)"
+# PR mode loads it. Release mode never does: the file describes one PR step, so
+# over a release range it is stale guidance, and a PR could add one (#2735).
+if [[ "$PANEL_MODE" == "release" ]]; then
+  info "release mode: step panel context is not loaded (it describes one PR step)"
+else
+  # A PR can commit a link, and the panel would send the linked file to the
+  # outside vendors. It can also commit a file that reviewers would take as
+  # guidance. read-context refuses when git tracks anything under .claudetmp,
+  # follows no link and reads the file it checked.
+  # -I: a module in the repo root or on PYTHONPATH must not be imported.
+  _rc=0
+  HANDOFF_CONTEXT="$(python3 -I "$PANEL_LOGIC" read-context)" || _rc=$?
+  if [[ $_rc -eq 3 ]]; then
+    if [[ $DRY_RUN -eq 0 ]]; then
+      warn "No panel-context.md found in .claudetmp/oversight/ — proceeding without context"
+      warn "Run oversight-orchestrator to generate step{N}-panel-context.md before the panel"
+      warn "(Refusing to use handoff.md — it contains internal findings that violate independence)"
+    fi
+  elif [[ $_rc -ne 0 ]]; then
+    die "panel context was refused (reason above); .claudetmp must not be tracked by git, and it, oversight and the file must be real, not links"
+  fi
 fi
 ADDED=$(grep -cE '^\+([^+]|$)' "$DIFF_FILE" 2>/dev/null || true); ADDED=${ADDED:-0}  # counts blank added lines; excludes +++ header
 
@@ -414,10 +440,8 @@ info "head $HEAD_SHA · $(echo "$CHANGED_FILES" | grep -c . ) file(s) · +${ADDE
 
 # ── TRIAGE — deterministic floor ∪ author trailer, confirmed/raised by Haiku ────
 # The deterministic floor rules + SQC sample hash now live in panel_logic.py
-# (SPEC-332 / #314 — Python owns the logic, shell launches it). Resolve the module
-# path the same way the SPEC-376 ranking call below does.
-PANEL_LOGIC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oversight/panel_logic.py"
-[[ -f "$PANEL_LOGIC" ]] || PANEL_LOGIC="scripts/oversight/panel_logic.py"
+# (SPEC-332 / #314 — Python owns the logic, shell launches it). $PANEL_LOGIC is
+# resolved above, before the panel context is read.
 
 # ADR-1340 AD-1 / AD-6 / TD §3.3 — Edge 3: risk floor (adds the AD-6 clamp).
 # Callers: PR mode (run_panel.sh <PR#>) and RELEASE mode (run_release_panel.sh -> --release-range).
@@ -1057,8 +1081,8 @@ if [[ "$PANEL_MODE" == "release" ]]; then
     ROSTER_JSON="$(jq -cn --argjson a "$ROSTER_JSON" --arg r "$rtool" --arg l "$rlens" --arg s "$rstatus" \
       '$a + [{reviewer:$r, lens:$l, status:$s}]')"
   done
-  FILES_REVIEWED_JSON="$(printf '%s\n' "${REVIEWED[@]}" | jq -R . | jq -cs '.')"
 
+  # The file list goes to jq as a file: Linux caps one argument at 128 KiB (#2735).
   jq -n \
     --arg mode "release" \
     --arg base_sha "$BASE_SHA" --arg head_sha "$HEAD_SHA" \
@@ -1067,7 +1091,7 @@ if [[ "$PANEL_MODE" == "release" ]]; then
     --argjson total "$FCOUNT" --argjson tier1 "$TIER1_COUNT" --argjson tier2 "$TIER2_COUNT" \
     --argjson arbiter_salvaged "$([[ "${ARBITER_SALVAGED:-0}" -eq 1 ]] && echo true || echo false)" \
     --argjson chunks_attempted "${CHUNKS_ATTEMPTED:-0}" --argjson chunks_completed "${CHUNKS_COMPLETED:-0}" \
-    --argjson files_reviewed "$FILES_REVIEWED_JSON" \
+    --rawfile files_reviewed "$RUN_DIR/reviewed-files.txt" \
     --arg run_dir "$RUN_DIR" --arg summary_body_path "$RUN_DIR/summary-body.md" \
     --arg arbiter_sha256 "$(sha256_file "$RUN_DIR/arbiter.json")" \
     --arg findings_raw_sha256 "$(sha256_file "$RUN_DIR/findings.raw.json")" \
@@ -1078,7 +1102,7 @@ if [[ "$PANEL_MODE" == "release" ]]; then
       findings: {total: $total, tier1: $tier1, tier2: $tier2, tier1_undispositioned: $tier1},
       arbiter_salvaged: $arbiter_salvaged,
       chunks_attempted: $chunks_attempted, chunks_completed: $chunks_completed,
-      files_reviewed: $files_reviewed,
+      files_reviewed: ($files_reviewed | split("\n") | map(select(length > 0))),
       run_dir: $run_dir, summary_body_path: $summary_body_path,
       arbiter_sha256: $arbiter_sha256, findings_raw_sha256: $findings_raw_sha256,
       sqc: {sampled: $sampled, rate: $rate, advisory: true}}' \

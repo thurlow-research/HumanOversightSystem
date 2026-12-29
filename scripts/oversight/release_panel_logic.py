@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -82,18 +83,25 @@ _CHECK_FAILURE_SLUGS = {
 # --------------------------------------------------------------------------- #
 
 
-def run_git(args: list[str], *, cwd: str = ".") -> tuple[int, str, str]:
+def run_git(args: list[str], *, cwd: str = ".", strip: bool = True) -> tuple[int, str, str]:
     """Run `git <args>` in `cwd`. Never raises on a non-zero exit.
 
     Every git call in this module goes through this one function; tests
     monkeypatch it. No other function here may call subprocess directly.
+    With `strip` false, stdout is returned exactly as git wrote it.
+
     """
-    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    # git must read the real commits, whatever the clone's local state says:
+    # replacement objects, grafts and the commit-graph file can each make it
+    # show another tree or history under a real commit ID.
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+    command = ["git", "-c", "core.commitGraph=false", *args]
+    proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True)
     # Decoded by hand: text mode would turn "\r" inside a file name into "\n",
     # and raise on a name that is not UTF-8.
     out = proc.stdout.decode("utf-8", "surrogateescape")
     # "-z" output is a list of names, which stripping would alter.
-    if "-z" not in args:
+    if strip and "-z" not in args:
         out = out.strip()
     return proc.returncode, out, proc.stderr.decode("utf-8", "replace").strip()
 
@@ -117,22 +125,37 @@ def rev_parse(rev: str, cwd: str = ".") -> str | None:
     return out
 
 
-def changed_files(base: str, head: str, cwd: str = ".") -> list[str] | None:
-    """`git diff -z --name-only --no-renames <base> <head> --` — TWO-dot, never
-    three-dot (AD-7). None when git fails, which is not the same as no changes.
+def changed_files(
+    base: str, head: str, cwd: str = ".", paths: list[str] | None = None
+) -> list[str] | None:
+    """`git diff -z --name-only --no-renames --ignore-submodules=none
+    --no-relative <base> <head> --` — TWO-dot, never three-dot (AD-7). None when
+    git fails, which is not the same as no changes.
 
     --no-renames lists a moved file's old path too, so a move into an excluded
-    directory is still reviewed. The trailing "--" keeps a file named like a
-    SHA from making the arguments ambiguous.
+    directory is still reviewed. --ignore-submodules=none: "ignore = all" in a
+    committed .gitmodules, or diff.ignoreSubmodules, would otherwise leave a
+    moved submodule pointer out of the list. --no-relative: diff.relative would
+    leave out everything outside `cwd`. The trailing "--" keeps a file named
+    like a SHA from making the arguments ambiguous.
 
     Names are NUL-separated, so each keeps its real spelling (without -z git
     quotes non-ASCII names, and the quoted text matches no file).
 
-    Byte-identical semantics to `run_review_chain.sh:135` and to AD-7's
-    `base..head`. Three-dot would silently change what "the release range"
-    means between the runner and the verifier.
+    With `paths` (each read literally), only the changes those paths select,
+    so an empty `paths` selects none. A path that is now a directory also
+    selects everything under it.
+
+    Three-dot would silently change what "the release range" means between the
+    runner and the verifier.
     """
-    args = ["diff", "-z", "--name-only", "--no-renames", base, head, "--"]
+    # git reads an empty path list as "every change".
+    if paths == []:
+        return []
+    args = ["diff", "-z", "--name-only", "--no-renames", "--ignore-submodules=none"]
+    args += ["--no-relative", base, head, "--"]
+    if paths is not None:
+        args = ["--literal-pathspecs", *args, *paths]
     code, out, _ = run_git(args, cwd=cwd)
     if code != 0:
         return None
@@ -346,6 +369,121 @@ def files_digest(reviewed: list[str]) -> str:
     """
     payload = "".join(p + "\n" for p in sorted(reviewed))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------------- #
+# The release patch: what the reviewers see must be what the verdict counts    #
+# --------------------------------------------------------------------------- #
+
+
+def _unshowable_sections(patch: bytes) -> list[str]:
+    """The "diff --git" header of each file section holding a NUL byte or bytes
+    that are not UTF-8. Every content line of a patch starts with "+", "-", " "
+    or "\\", so a line starting with "diff --git " is always a header.
+    """
+    header = b"(before the first file header)"
+    bad: dict[bytes, None] = {}
+    for line in patch.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            header = line
+        try:
+            line.decode("utf-8")
+        except UnicodeDecodeError:
+            bad[header] = None
+        if b"\0" in line:
+            bad[header] = None
+    return [h.decode("utf-8", "surrogateescape") for h in bad]
+
+
+def release_patch(
+    base: str, head: str, *, reviewed: list[str], cwd: str = "."
+) -> tuple[bytes | None, str]:
+    """The patch the reviewers get for `reviewed` in `base`..`head`, and git's
+    stderr text. The patch is None when it could not be made. This holds the only
+    copy of the options; run_git adds core.commitGraph=false.
+
+    --no-renames, as in changed_files: the patch and the listed paths agree.
+    --literal-pathspecs: a file named ":(exclude)x" or "*" is a name, not a
+    pattern that could drop another file from the reviewed diff (#2730).
+    --text: .gitattributes comes with the tree under review, and "*.py -diff"
+    would leave the reviewers only "Binary files differ". --no-ext-diff and
+    --no-textconv: a configured diff driver would replace or rewrite the
+    changed lines (#2730).
+    The rest overrides local config and .gitmodules (#2735):
+    --ignore-submodules=none and --submodule=short keep a moved pointer in the
+    patch as "Subproject commit" lines; --no-color keeps escape codes out; the
+    prefixes keep the "diff --git a/x b/x" headers; --unified=3 keeps the
+    context. The advice setting silences the hint git prints for GIT_GRAFT_FILE.
+    """
+    # No paths would select every change.
+    if not reviewed:
+        return None, "the reviewed file list is empty"
+    args = ["-c", "advice.graftFileDeprecated=false", "--literal-pathspecs", "diff"]
+    args += ["--no-renames", "--text", "--no-ext-diff", "--no-textconv"]
+    args += ["--ignore-submodules=none", "--submodule=short", "--no-color"]
+    args += ["--src-prefix=a/", "--dst-prefix=b/", "--unified=3", base, head, "--", *reviewed]
+    code, out, err = run_git(args, cwd=cwd, strip=False)
+    if code != 0:
+        return None, err
+    return out.encode("utf-8", "surrogateescape"), err
+
+
+def check_diff(
+    base: str, head: str, *, reviewed: list[str], patch: bytes, cwd: str = "."
+) -> list[str]:
+    """Why `patch` must not go to the reviewers as a review of `reviewed`; empty
+    when it may. `patch` is what release_patch returns for `base`..`head` and
+    `reviewed`. Checked: git names exactly the `reviewed` paths for that range;
+    the patch has as many distinct "diff --git" lines as there are paths (each
+    path has one, printed twice when its type changes); no section holds a NUL
+    byte or bytes that are not UTF-8; and making the patch again gives the same
+    bytes. Names come from git, not from parsing the patch.
+    """
+    # No paths would select every change.
+    if not reviewed:
+        return ["the reviewed file list is empty"]
+    in_patch = changed_files(base, head, cwd=cwd, paths=reviewed)
+    if in_patch is None:
+        return ["git diff failed while listing the paths in the patch"]
+
+    unlisted = sorted(set(in_patch) - set(reviewed))
+    problems = [f"in the patch but not in the reviewed list: {ascii(name)}" for name in unlisted]
+    problems += [
+        f"in the reviewed list but not in the patch: {ascii(name)}"
+        for name in sorted(set(reviewed) - set(in_patch))
+    ]
+    headers = {line for line in patch.split(b"\n") if line.startswith(b"diff --git ")}
+    # A name mismatch already says why the counts differ.
+    if not problems and len(headers) != len(set(reviewed)):
+        problems.append(
+            f"the patch has {len(headers)} file sections for {len(set(reviewed))} reviewed "
+            "files, so some change is not shown as git names it"
+        )
+    if unlisted:
+        problems.append(
+            "such a path is under a listed path that was a file and is now a directory, or "
+            "the reverse. Rename whichever of the two is there now, or cut the range at a "
+            "newer tag. Excluding that file's own path also clears this, but then nobody "
+            "reviews the change to that file, including its deletion."
+        )
+    unshowable = _unshowable_sections(patch)
+    if unshowable:
+        problems += [f"NUL byte or not UTF-8: {ascii(header)}" for header in unshowable]
+        problems.append(
+            "such a file cannot be shown to the text reviewers. Converting it to UTF-8 "
+            "text helps only if it was already UTF-8 text at the last tag. Otherwise cut the "
+            f"range at a newer tag, or add its path to {EXCLUSIONS_PATH_DEFAULT} in a "
+            "reviewed change: that removes every later change to the path from review until "
+            "the entry is deleted. The exclusion list is meant for generated, appended or "
+            "archival files, so any other file needs a maintainer's decision first."
+        )
+    # Names and headers can all be right while changed lines are missing.
+    made, _ = release_patch(base, head, reviewed=reviewed, cwd=cwd)
+    if made is None:
+        problems.append("git diff failed while making the patch again")
+    elif made != patch:
+        problems.append("the patch is not byte for byte what git makes for this range and list")
+    return problems
 
 
 # --------------------------------------------------------------------------- #
@@ -804,6 +942,37 @@ def _cmd_exclusions_sha256(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_listed(path: str) -> list[str]:
+    # An unreadable file raises, and the non-zero exit is the refusal.
+    listed = Path(path).read_bytes().decode("utf-8", "surrogateescape")
+    return [name for name in listed.split("\n") if name]
+
+
+def _cmd_patch(args: argparse.Namespace) -> int:
+    patch, error = release_patch(
+        args.base, args.head, reviewed=_read_listed(args.reviewed), cwd=args.cwd
+    )
+    if error:
+        sys.stderr.write(error + "\n")
+    if patch is None:
+        return 1
+    sys.stdout.buffer.write(patch)
+    return 0
+
+
+def _cmd_check_diff(args: argparse.Namespace) -> int:
+    problems = check_diff(
+        args.base,
+        args.head,
+        reviewed=_read_listed(args.reviewed),
+        patch=Path(args.diff).read_bytes(),
+        cwd=args.cwd,
+    )
+    for problem in problems:
+        sys.stderr.write(f"release-panel: check-diff: {problem}\n")
+    return 1 if problems else 0
+
+
 def _cmd_compose(args: argparse.Namespace) -> int:
     range_result = _range_result_from_dict(json.loads(Path(args.range_json).read_text()))
     panel = json.loads(Path(args.panel_json).read_text())
@@ -878,6 +1047,19 @@ def main(argv: list[str] | None = None) -> int:
     p_esha = sub.add_parser("exclusions-sha256", help="sha256 of the exclusions file")
     p_esha.add_argument("--exclusions", required=True)
 
+    p_patch = sub.add_parser("patch", help="write the release patch to stdout")
+    p_patch.add_argument("--base", required=True)
+    p_patch.add_argument("--head", required=True)
+    p_patch.add_argument("--reviewed", required=True, help="file list, one path per line")
+    p_patch.add_argument("--cwd", default=".")
+
+    p_check = sub.add_parser("check-diff", help="refuse a release patch before any review")
+    p_check.add_argument("--base", required=True)
+    p_check.add_argument("--head", required=True)
+    p_check.add_argument("--reviewed", required=True, help="file list, one path per line")
+    p_check.add_argument("--diff", required=True)
+    p_check.add_argument("--cwd", default=".")
+
     p_compose = sub.add_parser("compose", help="compose the AD-4 verdict + comment body")
     p_compose.add_argument("--range-json", required=True)
     p_compose.add_argument("--panel-json", required=True)
@@ -901,6 +1083,8 @@ def main(argv: list[str] | None = None) -> int:
         "new-run-id": _cmd_new_run_id,
         "files-digest": _cmd_files_digest,
         "exclusions-sha256": _cmd_exclusions_sha256,
+        "patch": _cmd_patch,
+        "check-diff": _cmd_check_diff,
         "compose": _cmd_compose,
         "verify": _cmd_verify,
     }

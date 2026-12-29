@@ -54,10 +54,13 @@ corroborated_by=1, corroboration_tier=2. Nothing is ever suppressed (binding 9).
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
 import re
+import stat
+import subprocess
 import sys
 
 # Severity rank: lower = more severe = ordered earlier. Unknown sorts last.
@@ -665,6 +668,90 @@ def _run_reconcile_arbiter(args) -> int:
     return 0
 
 
+_CONTEXT_DIRS = (".claudetmp", "oversight")
+_CONTEXT_PATTERN = "step*-panel-context.md"
+
+
+def _context_step(name: str) -> int:
+    match = re.search(r"step(\d+)", name)
+    return int(match.group(1)) if match else 0
+
+
+def _tracked_context_refusal() -> str | None:
+    """Why the context folder cannot be trusted, or None when git tracks none of it.
+
+    A PR can commit an ordinary file there, and the reviewers would read it as
+    guidance from the oversight system. The folder is never meant to be committed.
+    """
+    # With this set, git reads ':(icase)' as part of a name and matches nothing.
+    env = {k: v for k, v in os.environ.items() if k != "GIT_LITERAL_PATHSPECS"}
+    try:
+        res = subprocess.run(
+            ["git", "ls-files", "-z", "--", f":(icase){_CONTEXT_DIRS[0]}"],
+            env=env,
+            capture_output=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return "git did not answer in 30 seconds"
+    except OSError as exc:
+        return f"git could not be run ({exc.strerror})"
+    if res.returncode != 0:
+        return f"git ls-files failed (exit {res.returncode})"
+    if res.stdout:
+        first = os.fsdecode(res.stdout.split(b"\0")[0])
+        return f"git tracks {ascii(first)}; nothing under .claudetmp may be committed"
+    return None
+
+
+def _run_read_context(_args) -> int:
+    """read-context: the panel context file of the highest step, on stdout (#2735).
+
+    The panel sends this text to outside vendors. It is refused when git tracks
+    anything at or under .claudetmp, and a link is never followed. Each part of
+    the path is opened from the folder already open, and the file is read from
+    the descriptor that was checked.
+
+    Exit 0 read; 3 there is no context file; 2 refused.
+    """
+    refusal = _tracked_context_refusal()
+    if refusal:
+        sys.stderr.write(f"panel context: {refusal}\n")
+        return 2
+    fds: list[int] = []
+    shown = ""
+    try:
+        folder = None
+        for part in _CONTEXT_DIRS:
+            shown = os.path.join(shown, part)
+            try:
+                folder = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+            except FileNotFoundError:
+                return 3
+            fds.append(folder)
+        names = [n for n in os.listdir(folder) if fnmatch.fnmatchcase(n, _CONTEXT_PATTERN)]
+        if not names:
+            return 3
+        name = sorted(names, key=_context_step)[-1]
+        shown = os.path.join(shown, name)
+        # O_NONBLOCK: opening a named pipe must not wait for a writer.
+        fds.append(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder))
+        if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+            sys.stderr.write(f"panel context: {ascii(shown)} is not a regular file\n")
+            return 2
+        with open(fds[-1], "rb", closefd=False) as fh:
+            data = fh.read()
+    except OSError as exc:
+        sys.stderr.write(f"panel context: cannot open {ascii(shown)} ({exc.strerror})\n")
+        return 2
+    finally:
+        for fd in fds:
+            os.close(fd)
+    sys.stdout.buffer.write(data)
+    sys.stderr.write(f"Panel context: {ascii(shown)} ({len(data)} bytes)\n")
+    return 0
+
+
 # ─────────────────────────────────────────────────────────────────────────────── #
 # #2016 / ADR-1340 carve-out (c) — chunk-diff. A diff larger than the reviewer   #
 # prompt cap is split on file boundaries, and a single file larger than the cap  #
@@ -935,6 +1022,8 @@ def main(argv: list[str] | None = None) -> int:
         help="path to findings.raw.json (the reviewer fan-out's archived findings)",
     )
 
+    sub.add_parser("read-context", help="print the panel context file, following no link (#2735)")
+
     p_chunk = sub.add_parser(
         "chunk-diff", help="split a diff into <=cap-byte chunk files + manifest (#2016)"
     )
@@ -958,6 +1047,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_render_tier(args)
     if args.cmd == "reconcile-arbiter":
         return _run_reconcile_arbiter(args)
+    if args.cmd == "read-context":
+        return _run_read_context(args)
     if args.cmd == "chunk-diff":
         return _run_chunk_diff(args)
 

@@ -33,8 +33,8 @@
 #   2  range-derivation-failed: shallow clone                      (both)
 #   3  range-derivation-failed: no tag reachable from HEAD         (both)
 #   4  NO-CONTENT: zero files after exclusions                     (both)
-#   5  operational failure (panel-artifact-missing / post-failed /
-#      comments-unreadable)                                        (both)
+#   5  operational failure (panel-artifact-missing / post-failed /  (both)
+#      comments-unreadable / run-dir-exists / compose-failed)
 #   6  verdict composed and posted, result = FAIL                  (execute)
 #   7  verdict-missing — no block matched author + head SHA        (verify)
 #   8  a verdict check failed — reason names which                 (verify)
@@ -125,6 +125,7 @@ if [[ "$MODE" == "execute" ]]; then
       exit 2 ;;
     NO_TAG)
       err "$REASON"
+      [[ -n "$REMEDIATION" ]] && err "remediation: $REMEDIATION"
       emit_last_line execute REFUSED "$REASON" "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
       exit 3 ;;
     NO_CONTENT)
@@ -139,11 +140,14 @@ if [[ "$MODE" == "execute" ]]; then
 
   # ── Step 3: run id + run dir (env-var seam, release mode only — C6) ─────
   RUN_ID="$(python3 "$RELEASE_LOGIC" new-run-id)"
-  mkdir -p "$REPO_ROOT/.ai-local/panel/release"
   RUN_DIR="$REPO_ROOT/.ai-local/panel/release/${HEAD_SHA}-$(date -u +%Y%m%d-%H%M%S)"
-  mkdir -p "$RUN_DIR"
+  # run_panel.sh creates this folder. A name that is already taken is refused.
+  if [[ -e "$RUN_DIR" || -L "$RUN_DIR" ]]; then
+    err "run-dir-exists: $RUN_DIR is already there; remove it or run again"
+    emit_last_line execute FAIL run-dir-exists "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
+    exit 5
+  fi
   export PANEL_RUN_DIR="$RUN_DIR"
-  printf '%s' "$RANGE_JSON" > "$RUN_DIR/range.json"
 
   # ── Step 4: delegate to the engine ──────────────────────────────────────
   PANEL_ARGS=(--release-range "${BASE_SHA}..${HEAD_SHA}")
@@ -160,16 +164,24 @@ if [[ "$MODE" == "execute" ]]; then
   fi
 
   # ── Step 5: compose ──────────────────────────────────────────────────────
+  printf '%s' "$RANGE_JSON" > "$RUN_DIR/range.json"
   VERDICT_FILE="$RUN_DIR/verdict.json"
   BODY_FILE="$RUN_DIR/comment-body.md"
+  COMPOSE_EXIT=0
   python3 "$RELEASE_LOGIC" compose \
     --range-json "$RUN_DIR/range.json" --panel-json "$RUN_DIR/panel-release.json" \
     --exclusions "$EXCLUSIONS" --run-id "$RUN_ID" --issue "$ISSUE" \
-    --panel-exit "$PANEL_EXIT" --out-verdict "$VERDICT_FILE" --out-body "$BODY_FILE" >/dev/null || true
+    --panel-exit "$PANEL_EXIT" --out-verdict "$VERDICT_FILE" --out-body "$BODY_FILE" >/dev/null || COMPOSE_EXIT=$?
 
-  [[ -f "$VERDICT_FILE" ]] || { err "panel-artifact-missing: compose did not write $VERDICT_FILE"; emit_last_line execute FAIL panel-artifact-missing "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0; exit 5; }
-
-  RESULT="$(jq -r '.result' "$VERDICT_FILE")"
+  # compose exits 0 for PASS and 6 for any other result. Anything else, or a
+  # file that disagrees, is not this run's verdict (it can be planted).
+  RESULT="$(jq -r '.result // empty' "$VERDICT_FILE" 2>/dev/null)" || RESULT=""
+  if ! { [[ $COMPOSE_EXIT -eq 0 && "$RESULT" == "PASS" ]] ||
+         [[ $COMPOSE_EXIT -eq 6 && -n "$RESULT" && "$RESULT" != "PASS" ]]; }; then
+    err "compose-failed: compose exited $COMPOSE_EXIT without a matching verdict; nothing is posted"
+    emit_last_line execute FAIL compose-failed "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
+    exit 5
+  fi
   VERDICT_REASON="$(jq -r '.verdict_reason // empty' "$VERDICT_FILE")"
   FILES_REVIEWED="$(jq -r '.coverage.files_reviewed' "$VERDICT_FILE")"
 
@@ -222,6 +234,7 @@ case "$RANGE_STATE" in
     exit 2 ;;
   NO_TAG)
     err "$REASON"
+    [[ -n "$REMEDIATION" ]] && err "remediation: $REMEDIATION"
     emit_last_line verify REFUSED "$REASON" "$(sha12 "$BASE_SHA")" "$(sha12 "$HEAD_SHA")" 0
     exit 3 ;;
   NO_CONTENT)
