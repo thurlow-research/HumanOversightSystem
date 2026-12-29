@@ -97,13 +97,14 @@ This was a targeted search on 2026-12-29 (the project's review library, alphaXiv
 
 **Closest to a stop based on severity:**
 
+- Moreira 2026 ([arXiv 2604.16399](https://arxiv.org/abs/2604.16399)) gives the closest rule. Its design-critique loop stops when a version changes by less than 15%, no critical finding is left, and every important finding is resolved or explicitly deferred with a reason. The bar is fixed, not rising, and it covers designs, not PRs. The author calls the thresholds personal calibrations (N=1) that still need testing.
 - Zhang et al. 2026 ([arXiv 2609.03943](https://arxiv.org/abs/2609.03943)) stop when no high-consequence concern is unresolved. Revising the existing concerns gave less overcritique (8.1%) than generating the review again (17.3%). This was review of papers, not code.
 
 **Evidence against stopping too early:**
 
 - SWE-Review 2026 ([arXiv 2607.06065](https://arxiv.org/abs/2607.06065)) found that review-and-revise rounds did raise the share of issues resolved, mostly by round 3. This fits a rule that keeps early rounds strict, and it argues against one that skips them.
 
-Compared with this work, the rule here adds two things: the bar rises in steps instead of the loop ending at a fixed count, and findings below the bar are filed instead of dropped. Neither addition has outside evidence yet.
+Compared with this work, the rule here adds a bar that rises in steps, instead of a fixed bar or a fixed number of rounds. We found no outside evidence for that step. Filing what falls below the bar resembles Moreira's explicit deferral, which is also untested.
 
 ## What this does not show
 
