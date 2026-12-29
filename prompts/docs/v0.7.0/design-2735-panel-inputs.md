@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md` (new), `docs/v0.7.0/ADR-1340-release-panel.md` (AD-1 carve-out (d), AD-4), `docs/v0.7.0/TECHNICAL-DESIGN-1340-release-panel.md` (pointers) |
-| **Description** | Design review after two overseer bounces (PRs #2753 and #2759). Answer: redesign, in three code slices |
+| **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md` (new), `docs/v0.7.0/ADR-1340-release-panel.md` (AD-1 carve-out (d), AD-4, AD-6), `docs/v0.7.0/TECHNICAL-DESIGN-1340-release-panel.md` (pointers) |
+| **Description** | Design review after two overseer bounces (PRs #2753 and #2759). Answer: redesign, in four code slices |
 | **Date** | 2026-12-29 |
 | **Model** | claude-opus-5-6 |
 | **Risk level** | HIGH (design for the input of a release gate; documents only in this PR) |
@@ -11,9 +11,13 @@
 
 ## Provenance
 
-The 2026-12-26 ruling on #2209 sends a slice with two overseer bounces to the design crew before any more code. The human-proxy's decision on #2735 (2026-12-28 12:04Z) repeats this for the slice. The question is fixed by the ruling: "What in our design should we reconsider?"
+The 2026-12-26 ruling on #2209 sends a slice with two overseer bounces to the design crew before any more code. The human-proxy's decision on #2735 (2026-12-28 12:04Z) repeats this for the slice, and the human-proxy confirmed it on PR #2759 (2026-12-29 11:04Z). The question is fixed by the ruling: "What in our design should we reconsider?"
 
 ## Prompts
 
 1. **`technical-design`.** Answer the question from the two bounces, the rulings and the gap lists on #2735 and #2752. Redesign and keep are both allowed; decide on the evidence. Weigh the open Codex highs (the diff opened again by path, `GIT_INDEX_FILE`), the leftover submodule finding, the ADR-1340 AD-1 freeze, and whether PR mode and release mode belong in one slice. State an honest threat model. Prefer removing a mechanism to adding checks around it. Give the decisions, interfaces, a table of every finding with its severity unchanged, slices, tests that fail when the fix is reverted, the exact ADR amendment, and anything that needs a human. No code; prototypes in a scratch folder only.
 2. **`architect`.** Form your own view first and try to break the proposal. Decide: the threat model when a reviewer CLI steered by the diff runs as the operator; whether the context file is named or dropped; no diff hash in the verdict; whether carve-out (d) is narrow enough; whether S3 needs a human ruling now; slice order. Check the temp folder against the temp reaper, moves across filesystems, and killed runs. If approved, correct the document directly and write the ADR amendments. Result: revision 2, approved with changes.
+3. **`code-reviewer`, `security-reviewer`, `reliability-reviewer`, round 1.** Review the design as the contract a coder builds from. Can a panel built from it still count an unseen change as reviewed, or pass a PR author's text off as guidance? Can a failure read as a PASS? Result: three CONDITIONAL verdicts.
+4. **`architect`, round 2.** Rule on every point in one pass, by class: files kept in the checkout in both modes, who runs the panel and from which checkout, links to the context file, required limits for the CLIs, what blocks a first real release panel, the archive step, missing tests. Verify each point first. Prefer removing a mechanism over adding checks. Result: revision 3, approved. Panel files move to git's own folder and the archive step is gone.
+5. **Worker.** Record the human-proxy's decision of 11:04Z in section 10.
+6. **The three reviewers, round 2,** on revision 3.

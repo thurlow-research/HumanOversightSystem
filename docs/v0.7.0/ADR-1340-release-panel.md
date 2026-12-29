@@ -107,13 +107,20 @@ These are **additive instrumentation and one path parameterisation**. The engine
 **AMENDED 2026-12-29 (#2735) — carve-out (d), APPROVED.** The panel took its inputs from places in the checkout that it doesn't control, and one program checked the release diff before another opened it again by path. Two bounces followed (PRs #2753 and #2759). The design is TECHNICAL-DESIGN-2735-panel-inputs.md. One more carve-out is authorised, and no others:
 - **(d1) Splitting depends on the mode.** This is the only edit inside the frozen span. The `chunk-diff` line in the chunking block becomes a call, at the same place, to `panel_chunk_diff`, which is defined outside the span. In PR mode its body is the existing command with the existing `die`. In release mode the parts and manifest already exist, written by the process that made and checked the patch (`release_panel_logic.py prepare`), and a missing manifest is a `die`. Both modes split with `panel_logic.chunk_diff`, so (c1)'s single algorithm stands. (c1)'s "one unconditional call" no longer applies to release mode.
 - **(d2) Everything after that line is unchanged:** building `CHUNKS` from the manifest, (c2) to (c5), fan-out, the #682 rule, the AD-11 counters, arbiter, salvage, ranking and render. The "Still forbidden" list above still applies.
-- **(d3) `--context <file>` is a second new flag, for PR mode only.** The panel no longer searches for a context file. For this input only, it replaces "gains one flag" and ruling C6's rule that PR mode stays identical. It takes effect when the owner approves the code PR.
-- **(d4) `PANEL_RUN_DIR` is required in release mode** and must be an existing folder. `run_release_panel.sh` creates it with `mktemp -d`.
-- **(d5) Restricted CLIs (#2752 item 6).** `call_model` and `_panel_vendor_invoke` are outside the frozen span. In both modes they may start `agy` with `--sandbox`, `codex` with `--sandbox read-only` and `claude` without tools, from an empty folder outside the repository. With `--no-diff-only` the folder stays the repository, but the restrictions apply. Prompts don't change.
+- **(d3) `--context <file>` is a second new flag, for PR mode only.** The panel no longer searches for a context file. It refuses a link at the file, at `oversight` and at `.claudetmp`. The PR number becomes required. For these inputs only, this replaces "gains one flag" and ruling C6's rule that PR mode stays identical. It takes effect when the owner approves the code PR.
+- **(d4) Panel files live in `<git-common-dir>/hos/panel/`, in both modes,** because no branch can put anything there. `PANEL_RUN_DIR` is required in release mode and must be an existing folder; `run_release_panel.sh` creates it there with `mktemp -d`. PR mode's run folder, ledger, salt and sample log follow in a later slice, which takes effect when the owner approves its code PR. For the folder only, this replaces carve-out (a)'s "byte-identical `RUN_DIR`" and ruling C6. `RUN_LABEL` and the advisory file name don't change.
+- **(d5) Restricted CLIs (#2752 item 6): REQUIRED in both modes.** `call_model` and `_panel_vendor_invoke` are outside the frozen span. Each of these must hold, and the slice must show the effect, not only the flag:
+  - `agy` runs with `--sandbox`, `codex` with `--sandbox read-only`.
+  - `claude` runs with no tools, no MCP servers, no hooks and no settings or instruction files from the project or the user (today: `--tools ""`, `--strict-mcp-config`, `--safe-mode`).
+  - `agy` and `codex` run without MCP servers too, because a sandbox for shell commands doesn't cover them. If a CLI has no way to do that, the slice records it as an open finding.
+  - The credentials that `vendor_invoke` removes for `agy` and `codex` are removed for `claude` as well.
+  - Every `claude` call has `PANEL_VENDOR_TIMEOUT` as its time limit and gets its prompt through stdin. A failed or timed-out call stops the run without a verdict.
+  - All three start in a new empty folder outside the repository. Only PR mode with `--no-diff-only` keeps the repository as its folder; the other limits still apply. The prompt text doesn't change.
+- **(d6) Trusted checkout.** PR mode runs from an up-to-date default branch, never with the PR's branch checked out. Release mode runs from a fresh clone whose `HEAD` is the candidate. This is an operating rule: a check inside a script can't hold against the script's author.
 
-**Threat model.** The panel defends against a PR author, the content of the release range, other accounts on the machine, and leftovers of earlier runs. It doesn't defend its working files against the operator's own account, which can edit the panel itself. A reviewer CLI steered by the diff runs as that account, so (d5) is part of this defence and not optional.
+**Threat model.** The panel defends against a PR author, the content of the release range, other accounts on the machine, and leftovers of earlier runs, as long as (d6) is followed. It doesn't defend its working files against the operator's own account, which can edit the panel itself. A reviewer CLI steered by the diff runs as that account, so (d5) is part of this defence and not optional.
 
-**Before the first real release panel (BINDING; adds to AD-9's gate before PR 2):** #2735 slices S1, S2 and S3, and #2752 items 1, 2 and 6.
+**Before the first real release panel (BINDING; adds to AD-9's gate before PR 2):** #2735 slices S1, S2 and S3, #2752 items 1, 2, 5 and 6, and a ruling by ScottThurlow on #2752 item 4. Items 1, 2 and 5 are inside the frozen span and still need their own amendment.
 
 **`scripts/run_release_panel.sh` (new, thin)** is the only thing any caller — operator or R2 — invokes. It owns exactly four things and **no review logic**: range derivation (AD-2), the verdict contract (AD-4), the `--verify` mode (AD-7), and delegation to `run_panel.sh --release-range`.
 
@@ -220,7 +227,7 @@ GitHub is the only transport that is simultaneously out-of-tree, cross-clone, cr
 
 `coverage` is REQ-A8 in machine form and **must also be rendered in the comment prose** — files reviewed/in range, chunks attempted/completed, and the exclusion globs applied — so a human reading the comment sees the coverage claim without parsing JSON. `run.*_sha256` does not let `--verify` check anything (the raw outputs are machine-local), but it makes a later audit on the executing machine decisive rather than speculative.
 
-**AMENDED 2026-12-29 (#2735).** `run.run_dir` names the archive under `.ai-local/panel/release/`, which is written when the run ends. If the archive step fails, the runner warns and that path doesn't exist. No field is added. In particular, there is no hash of the diff: its bytes vary with the git version and local diff settings, so `--verify` could not recompute it reliably.
+**AMENDED 2026-12-29 (#2735).** `run.run_dir` names the run folder, now `<git-common-dir>/hos/panel/release/<head_sha>-<ts>.XXXXXX`. No field is added. In particular, there is no hash of the diff: its bytes vary with the git version and local diff settings, so `--verify` could not recompute it reliably.
 
 ### AD-5 — Emission: one issue comment, no threads, no LOW skip. (BINDING — REQ-A2.)
 
@@ -231,6 +238,8 @@ Release mode never calls `post_thread` (`:655-659`) — there is no PR diff to a
 Effective tier = `max(deterministic floor over range, validator composite over the same range, MEDIUM)`. The MEDIUM floor is applied **before** the `rank < 1` check at `:365-372`, so release mode cannot reach the LOW skip path by any route — not by a low floor, not by an unsampled roll. `technical-design` must implement this as an unconditional clamp at floor-computation time, **not** as a second guard inside the skip branch: a guard inside the branch is one refactor away from being lifted out with it.
 
 SQC (`:335-362`) **may still run and may still log**, because the escaped-defect metric is worth keeping, but in release mode its result is **advisory only** and is forbidden from touching the roster. At MEDIUM the PR path adds an adversary pass *only when sampled* (`:381`); release mode adds `codex:adversary` **unconditionally** per REQ-A3's minimum roster. So the release roster is: `agy:correctness`, `codex:adversary`, `ipcheck:ip` at MEDIUM; `+ codex:security` at HIGH and above. Sampling can only ever be a no-op on this set, which is the literal reading of "must not REDUCE roster".
+
+**AMENDED 2026-12-29 (#2735).** Release mode doesn't sample. It could change nothing, and it needed a salt and a log in the checkout. `risk.sqc` stays in the verdict as `{"sampled": false, "rate": 0, "advisory": true}`.
 
 ### AD-7 — `--verify` recomputes everything it can and trusts only what it cannot. (BINDING — REQ-A7, A11; this is the load-bearing decision.)
 

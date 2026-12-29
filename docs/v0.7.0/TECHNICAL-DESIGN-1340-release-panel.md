@@ -618,6 +618,8 @@ edit at all. `coder` must leave `:365-372` untouched.
 
 ### 3.4 Edge 3b — roster (`:374-385`) and SQC (`:330-362`)
 
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
+
 - **SQC (`:335-362`)** — runs unchanged in both modes (it keys on `HEAD_SHA`, which release mode sets). Its
   output is **advisory only** in release mode (AD-6): the `SAMPLED` variable must not reach the roster.
 - **Roster (`:374-385`)** — add a release branch *before* the existing `if [[ "$RISK" == "LOW" ]]`:
@@ -651,6 +653,8 @@ Counters increment in **both** modes; only release mode reads them. No control f
 increments plus `:448` are the *complete* set of permitted engine edits.
 
 ### 3.6 Edge 4 — `panel_emit()` (the `:652-759` span) and the ledger (TD-VF-4)
+
+> Superseded in part by `TECHNICAL-DESIGN-2735-panel-inputs.md` (2026-12-29).
 
 Mode-dispatched, in `run_panel.sh` line order:
 

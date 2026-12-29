@@ -1,11 +1,11 @@
 # Technical design: the panel makes its own inputs (#2735)
 
-**Status:** approved by the architect, 2026-12-29, revision 2 (revision 1 was the proposal).
+**Status:** revision 3, approved by the architect, 2026-12-29. It answers the design reviews of revision 2 by `code-reviewer`, `security-reviewer` and `reliability-reviewer`; they have not reviewed revision 3 yet.
 **Trigger:** design review after two overseer bounces (#2209 ruling, 2026-12-26): PR #2753 at `d69d61dc6` and PR #2759 at `3afc8df88`.
 **Question:** "What in our design should we reconsider?"
 **Redesign count for this slice:** 1 of 2.
-**Changes:** behaviour, two command interfaces and slice scope. Section 5 names the bounce findings it answers.
-**Amends:** ADR-1340 AD-1 and AD-4, and TECHNICAL-DESIGN-1340 (section 8).
+**Changes:** behaviour, three command interfaces, where files are kept, and slice scope. Section 5 names the bounce findings it answers.
+**Amends:** ADR-1340 AD-1, AD-4 and AD-6, and TECHNICAL-DESIGN-1340 (section 8).
 **Out of scope:** how reviewer replies are parsed, merged and arbitrated (#2752 items 1 to 6).
 
 ## 1. Answer: redesign
@@ -32,62 +32,75 @@ Two things made it worse. PR mode and release mode are separate problems that sh
 
 1. **Make an input instead of finding it.** One process makes, checks and splits the release diff in memory.
 2. **Ask for what can't be made.** The context file is named by the caller. The panel never searches for one.
-3. **Work in a folder nobody else could have prepared.** Release runs use a new `mktemp -d` folder. The checkout only receives a copy at the end, and nothing reads that copy back.
+3. **Keep the panel's own files where no branch can put anything.** That is `.git/hos/panel/`: git refuses any path under `.git` in a commit. It holds for run files and for state kept between runs, in both modes.
+4. **Run the panel from code the PR author doesn't control.** No check inside a script helps if the script is theirs.
 
 ## 2. Threat model
 
 | Who | What they can do | Position |
 |---|---|---|
-| **PR author** | Put any file, link or submodule in a branch. The operator may have that branch checked out, or have left files behind from it. | **In scope.** |
+| **PR author** | Put any file, link or submodule in a branch. The operator may have left files behind from it. | **In scope**, if the panel runs from a trusted checkout (D8). If the PR's branch is checked out, its author controls `run_panel.sh` itself, and nothing in this design helps. |
 | **Author of merged code in the release range** | Choose file names, attributes, `.gitmodules` and content in the diff. | **In scope** for hiding changes from the reviewers. Their code can also change the panel scripts, but reviewers see that. |
-| **Another account on the machine** | Create files in shared folders such as `/tmp`. | **In scope.** |
+| **Another account on the machine** | Create files in shared folders such as `/tmp`. | **In scope.** The panel keeps none of its run files there. |
 | **Leftovers of an earlier run** | Leave a stale verdict. | **In scope** (a fault, not an attacker). |
 | **The operator's own account, or anyone who can write to the clone** | Edit `scripts/run_panel.sh`, git's object store, `PATH` or the vendor CLIs. | **Out of scope.** No check inside the script can hold against someone who can edit the script. |
-| **A reviewer CLI steered by text in the diff** | Runs as the operator's account, so it has the powers in the row above. All three CLIs are exposed; see below. | **In scope, but solved by #2752 item 6, not by these slices.** Item 6 must land before the first real release panel. |
+| **A reviewer CLI steered by text in the diff** | Runs as the operator's account, so it has the powers in the row above. All three CLIs are exposed. | **In scope, but solved by #2752 item 6, not by these slices.** |
 
-**Why item 6 can't wait.** The argument for the operator's account covers a person. It doesn't cover a CLI that reads hostile text. Today, in `run_panel.sh`:
+**Item 6 is required in both modes, and high in both.** PR mode is more exposed than release mode, because any PR author can write the text. ADR-1340 (d5) lists what must hold. Today, in `run_panel.sh`:
 
-| CLI | Start options today | Needed |
+| CLI | Start options today | Required |
 |---|---|---|
 | `agy` | No `--sandbox`. `run_second_review.sh` uses it because `agy` once changed files during a review (HOS#113). | `--sandbox` |
 | `codex` | No `--sandbox`, so the operator's own configuration decides | `--sandbox read-only` |
-| `claude` (triage reads the diff, the arbiter reads findings) | Starts in the repository, whose `.claude/settings.json` allows `git *` and `gh pr`. It also keeps the GitHub token, which `vendor_invoke` removes for the other two. | No tools (`--tools ""`) |
+| `claude` (triage reads the diff, the arbiter reads findings) | Starts in the repository, whose `.claude/settings.json` allows `git *` and `gh pr`. It keeps the GitHub token, loads the operator's MCP servers, and has no time limit. | No tools, no MCP servers, no settings or instruction files; the same token removal and time limit as the other two |
 
-All three also start in an empty folder outside the repository, so its instruction files don't load (`codex` then needs `--skip-git-repo-check`). For release runs item 6 is rated high, not medium.
+**What stays after item 6:** a read-only sandbox can still read the disk. A steered reviewer could quote a local file in a finding, and the panel posts findings. **Medium**, open, to be recorded on #2752. It doesn't block a release panel, because a release range holds merged code. Until it is closed, don't run the PR panel on a PR from someone you don't trust.
 
-The "can edit the script" argument is used in two places only, and never to skip something cheap:
-
-- **Files inside the private run folder** (split parts, verdict, comment body) are opened by path after they are written. Only the operator's account can reach them.
-- **`GIT_INDEX_FILE`, `TMPDIR` and similar variables** come from the operator's own shell.
-
-**The parent of the private folder** must be sticky, like `/tmp`, or writable by the operator only, like the HOS temp folder. Otherwise another account could rename the folder. Both defaults meet this.
-
-On this machine the clone, the script and `.ai-local/panel/release` have the same owner, group and write permission, so writing to one means writing to all.
+The "can edit the script" argument is used in two places only, and never to skip something cheap: files inside the run folder are opened by path after they are written, and `GIT_INDEX_FILE`, `GIT_DIR` and `TMPDIR` come from the operator's own shell.
 
 ## 3. Decisions
 
 **D1. One process prepares the release input.** A new subcommand derives the range, makes the patch, checks it and splits it. The bytes it checks are the bytes it splits: they are one value in memory. It replaces the `patch` and `check-diff` subcommands and the separate `chunk-diff` run in release mode. The byte comparison is dropped, because it only existed to check a file passed between two programs.
 
-**D2. Release runs use a private folder from `mktemp -d`.** `run_release_panel.sh` creates it under `${TMPDIR:-/tmp}`. The name can't be predicted, the mode is 700 whatever the umask, and no path from the repository is part of it. The "already exists" test, the parent link tests and the mode setting are not needed. The path is made absolute, because `TMPDIR` can be relative. On exit the folder moves to `.ai-local/panel/release/<head_sha>-<ts>`, because the raw output must outlive the temp cleaner. Nothing reads the copy back.
+**D2. All panel files live in `<git-common-dir>/hos/panel/`.** This is the "state folder". `git rev-parse --git-common-dir` names it, also from a linked worktree. HOS already keeps branch ownership records in `<git-common-dir>/hos/` for the same reason.
 
-- **Temp cleaner:** safe for a run of more than 24 hours. `tmp_reaper.py` judges the whole folder by its newest entry, and each reviewer call writes a file there. Only a run that is silent for 24 hours could lose it, and `agy` and `codex` calls stop after 15 minutes.
-- **Move:** from `/tmp` it is a copy, then a delete. From `../.tmp/<RoleDir>` it is a rename. Both keep mode 700.
-- **Killed run:** after TERM the folder is still archived, and the panel stops at its next write. After KILL it stays in the temp folder until the cleaner removes it. Neither posts a verdict.
+| What | Where | Slice |
+|---|---|---|
+| Release run folder | `mktemp -d` in `release/`, named `<head_sha>-<ts>.XXXXXX` | S1 |
+| PR run folder | `mktemp -d` in the state folder, named `pr<N>-<ts>.XXXXXX` | S4 |
+| PR ledger, sample log, sampling salt | the state folder | S4 |
+
+- **No archive step.** Revision 2 worked in `/tmp` and moved the folder at the end. That needed answers for a partial copy, a second signal, the temp cleaner and who can write to `/tmp`. The run folder now stays where it was made, so all four questions are gone. Mode 700 comes from `mktemp`, whatever the umask.
+- **Release mode keeps no state.** It turns sampling off, so it needs neither the salt nor the log. The adversary pass always runs in release mode, so sampling had no effect there. ADR-1340 AD-6 allowed it but didn't require it.
+- **Old files are not taken over** from `.ai-local`, because a PR may have put them there. An old ledger's findings are posted again until someone records them again: noise, not a gap. The panel makes a new salt. `OVERSIGHT_SAMPLE_SALT` still wins.
+- **Cost:** folders grow until someone deletes them, as today. `git clean` no longer removes them.
+- **Killed run:** TERM to the runner alone leaves the panel running to its end, as on `main`. It pays for the calls but posts nothing and writes only in its own folder. Ctrl-C stops both. NIT, open, to be recorded on #2752.
+
+**Still in the checkout, and still open:** the validators' `summary.json` (#2735 item 3), the exclusion list and the files that the validators and `ip_check.py` read (#2752 items 9 and 14), and the advisory notes in `.claudetmp/panel/`. The notes are only written, never read back by the panel. A link left there could send them to another file (low, to be recorded on #2752).
 
 **D3. No context file unless the caller names one.** The search through `.claudetmp/oversight` is removed. PR mode takes `--context <file>`. `oversight-orchestrator`, which has just written the file, prints the command with that flag.
 
 - **The search is also wrong today.** It picks the highest step number among all files present. In this clone that is a file for step 2747, out of 129, whichever PR is under review.
-- **D22 still holds.** The panel accepts only a name matching `step*-panel-context.md`, so a handoff file with internal findings is refused.
-- **No tracked-file or link test.** They guarded against a file the panel found by itself. **Residual:** if a caller names a file that the PR committed and nobody regenerated, the reviewers see that text. The orchestrator writes the file before it prints the command. The panel prints the path it was given with `printf %q`, so the operator can see it. Accepted: a person has to choose the file.
-- **Considered: removing the context.** It would remove the residual too, but drops a documented input (D22, the contract, METHODOLOGY). Not needed to answer the findings.
+- **Links are refused,** as ruling `2735 A` requires. The path must end in `.claudetmp/oversight/step*-panel-context.md`. The reader opens the folder above it, then those three parts one after another without following a link, and reads a regular file from the handle it opened. This is the reader from `3afc8df88` without its search. The name pattern also refuses a handoff file, so D22 still holds.
+- **No tracked-file test.** It guarded against a file the panel found by itself. **Residual:** a caller can name an ordinary file that a PR committed. That needs a person to choose it and a checkout that breaks D8. The panel prints the path with `printf %q`.
+- **Considered: removing the context.** It would drop a documented input (D22, the contract, METHODOLOGY). Not needed to answer the findings.
 
 **D4. Release mode and PR mode ship as separate slices**, each with its own reviews.
 
-**D5. No diff hash in the verdict.** #2752 item 12 suggests one. The verdict already records what decides the content: the two commits, the exclusion list and the code at `head_sha`. The exact bytes also depend on the git version and on local settings: `diff.algorithm` alone changes the hash. A hash compared by `--verify` would therefore fail in another clone without any fault. The hash of the split input stays in `chunk-manifest.json`, which is archived.
+**D5. No diff hash in the verdict.** #2752 item 12 suggests one. The verdict already records what decides the content: the two commits, the exclusion list and the code at `head_sha`. The exact bytes also depend on the git version and on local settings: `diff.algorithm` alone changes the hash. A hash compared by `--verify` would therefore fail in another clone without any fault. The hash of the split input stays in `chunk-manifest.json` in the run folder.
 
 **D6. A failed `compose` is never read as a result.** Keep the check from `3afc8df88`: the exit code and the `result` field must agree. This covers a crash after a partial write.
 
 **D7. The runner sets the working directory.** `run_release_panel.sh` changes to the repository root before it starts the panel. The "run from the root" refusal is then not needed.
+
+**D8. The panel runs from a trusted checkout.** `hos-review-pr.md` already forbids running HOS tools from a PR worktree (#2287). The runbook and `run_review_chain.sh --pr` do the opposite: they work with the PR's branch checked out.
+
+- **PR mode:** run it from an up-to-date default branch. S3 removes the two things that lead people to the PR's branch. The PR number becomes required, because guessing it only works on that branch. `run_review_chain.sh --pr` prints the panel command instead of starting the panel.
+- **Release mode:** run it from a fresh clone whose `HEAD` is the candidate.
+- **This is a rule for the operator, not a check.** A check inside `run_panel.sh` could be edited by the same author. It would only catch mistakes, so none is added.
+- **What the rule settles:** files that a PR has committed, such as a context file, ledger, salt, link, instruction file or the scripts themselves.
+- **What it doesn't settle:** ignored files and submodule folders that git leaves behind after switching back. D2 and D3 settle those for the panel's own files. **New, reproduced:** a leftover submodule at `scripts/oversight/json` is run as code by every HOS script there that imports `json`. Rated medium, because someone must first fill in a PR's submodules. It affects all HOS tools, so it is a separate problem, to be recorded on #2752. A fresh clone isn't affected, so it doesn't block a release panel.
+- **Cost in PR mode, reproduced:** `ip_check.py` reads files from disk. From the default branch it returns a clean result for a file that the PR adds. S3 therefore prints in the panel summary that `ipcheck` did not read the PR's version. The same check still runs as a validator before the PR opens. **Medium**, open under #2752 item 14.
 
 ## 4. Interfaces
 
@@ -102,47 +115,42 @@ On this machine the clone, the script and `.ai-local/panel/release` have the sam
    Also refuse if any of the output files below already exists, so parts from an earlier run are never reused.
 5. Only then write `reviewed-files.txt`, `pr.diff`, `chunks/chunk-NNN.diff` and `chunks/chunk-manifest.json`, in today's formats, with the manifest last.
 
-| Exit | Meaning |
-|---|---|
-| 0 | Everything written |
-| 1 | Refused; reasons on stderr, nothing written |
-| 3 | The diff can't be split under the cap |
-| other | Fault; the caller stops |
+Exit 0 means that everything is written. Any other exit stops the caller, with the reason on stderr. Files may be left behind after a crash, but without a manifest nothing uses them.
 
 ### `run_panel.sh`
 
-| Mode | Change |
-|---|---|
-| Release | `PANEL_RUN_DIR` is required and must be an existing folder; without it the panel stops. The panel creates no release folder of its own. |
-| Release | `panel_fetch_diff` calls `prepare`, and fills `REVIEWED` and `CHANGED_FILES` from `reviewed-files.txt`. The second `derive-range` call and its comparison in shell go away. |
-| Both | The `chunk-diff` line becomes a call to `panel_chunk_diff`. PR mode runs the same command as today. Release mode requires `chunks/chunk-manifest.json` and stops without it. |
-| PR | New `--context <file>`. The file is read once. A wrong name pattern, a missing file or a failed read stops the panel. With no flag, the panel says that no context was given and goes on. |
-| Release | `--context` with `--release-range` is a usage error. |
+| Mode | Slice | Change |
+|---|---|---|
+| Release | S1 | `PANEL_RUN_DIR` is required and must be an existing folder; without it the panel stops. Sampling is off. |
+| Release | S2 | `panel_fetch_diff` calls `prepare`, and fills `REVIEWED` and `CHANGED_FILES` from `reviewed-files.txt`. The second `derive-range` call and its comparison in shell go away. |
+| Both | S2 | The `chunk-diff` line becomes a call to `panel_chunk_diff`. PR mode runs the same command as today. Release mode requires `chunks/chunk-manifest.json` and stops without it. |
+| Both | S2 | Exports `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, from `3afc8df88`, for the validators and `ip_check.py`. |
+| PR | S3 | New `--context <file>` (D3). Any refusal or failed read stops the panel. With no flag, the panel says that no context was given and goes on. With `--release-range` it is a usage error. |
+| PR | S3 | The PR number is required, also with `--record` and `--reset`. |
+| PR | S4 | Run folder, ledger, salt and sample log move to the state folder. `--record` and `--reset` keep their form. |
 
-In PR mode the run folder stays as it is on `main`. The exports `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null` stay, for the validators and `ip_check.py`.
-
-No new argument-length risk: the file list reaches `jq` with `--rawfile`, and `agy` and `codex` prompts go through stdin. The triage and arbiter prompts still go to `claude` as one argument, which Linux limits to 128 KiB. The arbiter prompt holds every finding, so a large release can pass the limit. The run then stops without a verdict after all the reviewers have been paid for. `prepare` doesn't change this; it belongs with #2752 item 2.
+No new argument-length risk: the file list reaches `jq` with `--rawfile`, and `agy` and `codex` prompts go through stdin. The triage and arbiter prompts still go to `claude` as one argument, which Linux limits to 128 KiB. A large release can pass that limit after all the reviewers have been paid for; the run then stops without a verdict. Item 6 moves those prompts to stdin.
 
 ### `run_release_panel.sh`
 
-- Creates the private folder after the range is derived, exports it as `PANEL_RUN_DIR`, and passes `compose` the archive path as the `run.run_dir` to record.
-- An `EXIT` trap moves the folder to the archive, including after a failure, so `errors.log` survives. If the move fails, or the target exists, it warns on stderr with the folder's path and keeps the exit code.
+- Creates the run folder after the range is derived and exports it as `PANEL_RUN_DIR`. It prints the path, as today.
+- `compose` needs no new argument: `run.run_dir` is the run folder itself.
 - Exit codes keep their numbers. Exit 5 gains two reasons: `run-dir-failed` and `compose-failed`. `run-dir-exists` is not added.
-- The archive step prints the final path on stderr, because messages during the run name the temporary path. The last line of stdout stays as it is. It tests for an existing target first: plain `mv` would put the folder inside it.
 - A refusal by `prepare` still ends as `panel-artifact-missing`, with the real reason above it (#2752 item 16 stays open).
 
 ## 5. What happens to each finding
 
-Severity is as reported. "Moot" means that the mechanism with the problem is gone. "Fixed" means at the end of the named slice.
+Severity is as reported; a changed rating is marked. "Moot" means that the mechanism with the problem is gone. "Fixed" means at the end of the named slice.
 
 ### Bounces and open highs
 
 | Finding | Severity | Result |
 |---|---|---|
-| #2753 F1: context file checked, then reopened (CWE-367) | High | **Moot**, S3 |
+| #2753 F1: context file checked, then reopened (CWE-367) | High | **Fixed**, S3: opened once, read from that handle |
 | #2753 F2, cause: a patch that keeps its headers but loses lines passes (CWE-345) | High | **Moot**, S2 |
 | #2759 F1: diff checked at line 391, reopened at line 606 (CWE-367) | High | **Moot**, S2 |
-| #2759 F1: the run folder's parent can be a link or be replaced | High | **Fixed** for other accounts and committed links, S1. The operator's own account is out of scope. |
+| #2759 F1: the run folder's parent can be a link or be replaced | High | **Fixed** for other accounts and for anything a branch can hold, S1 (release) and S4 (PR). The operator's own account is out of scope. |
+| #2735, first ruling `2735 A`: the context file is a link to a local file, which then goes to the vendors (CWE-59) | High | **Fixed**, S3: links are refused (D3) |
 | #2759 F1: the runner reopens the verdict and body by path | High | **Fixed** for other accounts, S1. Out of scope for the operator's own account. |
 | Both F2: a PR opened with its own review unresolved | n/a | Process, see section 6 |
 | `GIT_INDEX_FILE` hides a tracked context file (CWE-345), item 28 | High (Codex) | **Moot**, S3 |
@@ -152,31 +160,46 @@ Severity is as reported. "Moot" means that the mechanism with the problem is gon
 
 | Items | Result |
 |---|---|
-| 7, 9, 10, 11, 12, 13 | **Fixed**, S2, reusing the code and tests from `3afc8df88` |
+| 7, 9, 11, 12, 13 | **Fixed**, S2, reusing the code and tests from `3afc8df88` |
+| 10: binary files | **Half fixed**, S2. Changes are no longer lost without a word: `main` drops NUL bytes and counts the file as reviewed. But any binary or non-UTF-8 file still stops the release, now before the reviews and by name. The file with NUL bytes that `main` lets through is refused too. The way out is an exclusion that a maintainer approves. Naming binaries to the reviewers instead is **still open** (low; no such file is tracked today). |
 | 2, 3, 4, 5, 6, the open part of 8, and `.gitattributes` hiding lines from the size count | **Still open**, unchanged |
 
 ### #2752 items
 
 | Item | Severity | Result |
 |---|---|---|
-| 1, 2 / 5 | High | **Still open.** Items 1 and 2 must land before the first real release panel. Item 2 also has to cover the arbiter prompt (section 4). |
-| 3, 4, 7, 8, 9, 13 | Medium | **Still open** |
-| 6 (reviewer CLIs start in the repository) | Medium, now high for release runs | **Still open.** Must land before the first real release panel (section 2). |
+| 1, 2, 5 | High | **Still open. All three must land before the first real release panel,** because each can turn a must-fix into a PASS. Revision 2 left item 5 out without a reason. |
+| 4 (a must-fix from one reviewer still gives PASS) | Medium | **Still open, and needs a ruling by ScottThurlow** before the first real release panel (section 10) |
+| 3, 7, 8, 13 | Medium | **Still open** |
+| 9, 14 (exclusion list, scripts and files read from the working tree) | Medium / Low | **Still open.** A fresh clone (D8) avoids both in release runs. In PR mode, 14 is now medium for `ipcheck` (D8). |
+| 6 (reviewer CLIs start in the repository) | Medium, now high in both modes | **Still open.** Must land before the first real release panel (section 2). |
 | 11 (diff not marked as untrusted) | Medium | **Still open** |
-| 10, 14, 15, 16, 20, 21, 22 | Low | **Still open** |
+| 10, 15, 16, 20, 22 | Low | **Still open** |
+| 21 (shallow file added late; committed salt) | Low | Salt: **fixed**, S4. Shallow file: **still open**. |
 | 12 (diff swapped; verdict not tied to the bytes) | High (Codex) | **Moot** for the swap (S2). No hash (D5). |
-| 17 (context race) | High (Codex) | **Moot**, S3 |
+| 17 (context race) | High (Codex) | **Fixed**, S3 |
 | 18 (PR commits an ordinary context file) | Medium, later high | **Fixed**, S3: never loaded by itself. Residual in D3. |
 | 19 (control codes in printed names) | Medium | **Moot** for the found file name, S3. The PR title line is **still open**. |
-| 23, 27 (test gaps in the context reader) | Test gap | **Moot**, S3: that code is not merged |
+| 23, 27 (test gaps in the context reader) | Test gap | **Fixed**, S3: the reader comes back, so both tests are needed |
 | 24 (crashed verdict step accepted) | High (Codex) | **Fixed**, S1 |
-| 25 (`.ai-local` link moves the run folder) | Low | **Fixed** for live files, S1. The final archive still follows the link and is never read back. |
+| 25 (`.ai-local` link moves the run folder) | Low | **Moot**, S1 (release) and S4 (PR) |
 | 26 (old text in TECHNICAL-DESIGN-1340) | Low | **Fixed** by this document and the pointer in section 8 |
 | 30 (`compose` copies the file named in `summary_body_path`) | Not rated | **Fixed**, S1: planting that file needs the operator's account |
-| 31 (gap between the folder check and its creation) | Medium (agy) | **Moot**, S1 |
+| 31 (gap between the folder check and its creation) | Medium (agy) | **Moot**, S1 and S4 |
 | 32 (planted pipe hangs the runner) | NIT | **Moot**, S1 |
 | 33, 35, 36 (context folder check, order and messages) | NIT / Low / NIT | **Moot**, S3 |
-| 34 (PR ledger can be committed) | NIT | **Still open.** Same class in PR mode: state read from the checkout. Move it out of the checkout; don't add a check. |
+| 34 (PR ledger can be committed) | NIT, now **high** (CWE-345): it silences must-fix threads and the exit code | **Fixed**, S4 |
+
+### Design review of revision 2
+
+| Finding | Severity | Result |
+|---|---|---|
+| Links in the predictable PR run folder make one part of the diff overwrite another (CWE-59), reproduced | High | **Fixed**, S4 |
+| A fresh clone stops at the sample log; salt and log follow an `.ai-local` link | MUST_FIX / Medium | **Moot** in release mode, S1. **Fixed** in PR mode, S4. |
+| `--context` follows a link | Medium | **Fixed**, S3 (D3) |
+| (d5) is optional; MCP servers, token and PR mode missing; `claude` without a time limit | Medium / SHOULD_FIX | **Fixed** in the ADR text; built by #2752 item 6 |
+| Partial archive; second signal; parent of the temp folder | SHOULD_FIX / Low | **Moot**: no archive, no shared parent (D2) |
+| Panel runs on after TERM to the runner; `prepare` exit 1 has two meanings | NIT | First **still open** (D2). Second **fixed**: one meaning per exit. |
 
 ## 6. Slices
 
@@ -184,15 +207,16 @@ Each slice starts from fresh `main`. Nothing at `3afc8df88` is merged as it stan
 
 | Order | Slice | Reuse from `3afc8df88` | Leave behind |
 |---|---|---|---|
-| **S1** | Private run folder, archive, `compose` exit check, working directory. `run_release_panel.sh`, the run-folder lines of `run_panel.sh`, `release_panel_logic.py` (`compose`), tests. About 6 files. | The `compose` check and its tests; the printed remedy for `NO_TAG` | `run-dir-exists`; `mkdir -m 700` in both scripts |
-| **S2** | `prepare`. `release_panel_logic.py`, `run_panel.sh`, tests. About 7 files. | `run_git`, `changed_files`, `release_patch`, the content checks, the `--rawfile` change, and the submodule, graft, commit-graph and encoding tests | `patch` and `check-diff`; the second patch and byte comparison; the run-from-root refusal |
-| **S3** | `--context`. `run_panel.sh`, `run_review_chain.sh` (passes the flag on), `oversight-orchestrator.md` and `hos-review-pr.md` (written by the worker session), runbook, METHODOLOGY, `DECISIONS.md`, tests. About 11 files. | The rule that release mode loads no context | `read-context` and its tests |
+| **S1** | Release run folder, no sampling, `compose` exit check, working directory. `run_release_panel.sh`, a few lines of `run_panel.sh`, tests. About 5 files. | The `compose` check (exit code against `result`) and its tests; the printed remedy for `NO_TAG` | `run-dir-exists`; `mkdir -m 700` in both scripts |
+| **S2** | `prepare`. `release_panel_logic.py`, `run_panel.sh`, tests. About 7 files. | `run_git`, `changed_files`, `release_patch` with all its options (also `--no-color`), the path and section checks, the text checks, the two exports, `--rawfile`, and their tests, also for a swapped file name (#2735 item 13), a long file list and a file that becomes a folder | `patch` and `check-diff`; the second patch and byte comparison; the run-from-root refusal |
+| **S3** | `--context`, required PR number, trusted checkout. `run_panel.sh`, `panel_logic.py`, `run_review_chain.sh`, `oversight-orchestrator.md` and `hos-review-pr.md` (written by the worker session), runbook, METHODOLOGY, `DECISIONS.md`, tests. About 11 files. | `read-context` from the point where it opens the folders, with its tests for links, pipes and swaps; the rule that release mode loads no context | Its search and its tracked-file test |
+| **S4** | PR mode's files move to the state folder. Path lines of `run_panel.sh`, runbook, pointers in SPEC-78, tests. About 5 files. | Nothing | n/a |
 
-S1 comes first so that S2's files are already in a private folder. S3 depends on neither.
+S2 needs S1, and S4 needs S1's folder. S3 stands alone. **#2752 item 6 is its own slice and should go first:** of the gaps a PR author can reach today it goes furthest, because it leads to the operator's account. It touches none of the same lines.
 
-**Between slices** nothing on `main` gets worse. After S1 the diff is still opened twice, but in a private folder. Until S3, a release run can still pick up an unrelated step's context file, as it does today.
+**Between slices** nothing on `main` gets worse. After S1 the diff is still opened twice, but in a folder no branch can reach. Until S3, a release run can still pick up an unrelated step's context file. Until S4, the two highs in PR mode stay open. Both are so today. The installer still makes `.ai-local/panel` and a salt that nothing reads after S4; harmless, to be removed with #2635.
 
-**First real release panel:** only after S1, S2, S3 and #2752 items 1, 2 and 6.
+**First real release panel:** only after S1, S2, S3 and #2752 items 1, 2, 5 and 6, and the ruling on item 4. It runs from a fresh clone. S4 is not needed for it.
 
 **What differs next time:**
 
@@ -202,38 +226,48 @@ S1 comes first so that S2's files are already in a private folder. S3 depends on
 
 ## 7. Tests
 
-The test marked **(R)** in each slice must fail when the fix is reverted. No test may start a real vendor CLI. `TMPDIR` points inside the test folder.
+Every test marked **(R)** must fail when the fix is reverted. No test may start a real vendor CLI. `TMPDIR` points inside the test folder.
 
 **S1**
 - **(R)** `compose` writes a PASS and then crashes: exit 5, `compose-failed`, nothing printed from the file, nothing posted.
-- **(R)** `.ai-local` is a link to another folder: while the panel runs, its folder has mode 700, lies under `TMPDIR`, and nothing exists behind the link.
+- **(R)** Exit code and `result` disagree, in both directions: the same.
+- **(R)** On a fresh clone, and with `.ai-local` as a link to another folder, a MEDIUM release run finishes and creates nothing in `.ai-local` or behind the link.
+- The run folder lies under `.git/hos/panel/release`, has mode 700 with umask 0, and is still there after PASS, FAIL and a crash.
 - `mktemp` fails: `run-dir-failed`, and the panel never starts.
-- The folder is archived after PASS, FAIL and a crash. A failed archive changes neither the exit code nor the last line.
-- `TMPDIR` is relative, and the archive target already exists: both handled as in D2 and section 4.
-- Called from a subfolder, the panel starts in the repository root. Release mode without `PANEL_RUN_DIR` stops. PR mode keeps its folder name.
+- Called from a subfolder, and from a linked worktree: right working directory and state folder. Release mode without `PANEL_RUN_DIR` stops. PR mode keeps its folder name.
 
 **S2**
 - **(R)** `pr.diff` is changed after `panel_fetch_diff` returns: the parts sent to the reviewers still hold the original line. This fails if release mode goes back to splitting the file.
-- **(R)** One test each for a hidden submodule change, a replaced object, a graft, a forged commit-graph, NUL bytes and text that isn't UTF-8.
-- Release mode without a manifest stops before any reviewer.
-- Any refusal writes nothing. A `chunk-manifest.json` that is already there is refused.
+- **(R)** One test each for a hidden submodule change, a replaced object, a graft, a forged commit-graph, `color.diff=always`, NUL bytes and text that isn't UTF-8.
+- **(R)** A file that became a folder with an excluded file in it, and a section count that doesn't match, are refused.
+- **(R)** A reviewed list longer than 128 KiB reaches `panel-release.json` complete.
+- `compose` fails a list with the right count but one wrong name.
+- Release mode without a manifest stops before any reviewer. Any refusal writes nothing. An existing manifest is refused.
 - On one fixture, `prepare` writes the same parts as `chunk-diff`. PR mode's command line is unchanged.
 - HEAD or the tag moved after the pin: refused.
 
 **S3**
 - **(R)** A context file is committed on the PR branch and no flag is given: its text is in no prompt. Repeat with a leftover submodule folder.
+- **(R)** `--context` with a link to a file outside the clone, a link to a file inside it, and a linked `.claudetmp` or `oversight` folder: each refused, and no reviewer starts. A pipe is refused without waiting. The link cases also run with `--dry-run`, and an unexpected exit from the reader stops the panel (#2752 items 23 and 27).
 - With the flag, exactly that file is used, even when a higher step exists.
 - A handoff file name, a missing file and `--context` in release mode are each refused.
-- `run_review_chain.sh` passes `--context` on, and never searches for a file itself.
-- The command in `oversight-orchestrator.md` names the file it has just written.
+- Without a PR number the panel stops, also when the current branch has a PR. `run_review_chain.sh --pr` prints the command and doesn't start the panel.
+- The command in `oversight-orchestrator.md` names the file it has just written. The PR summary says what `ipcheck` did not read.
+
+**S4**
+- **(R)** A committed ledger in `.ai-local/panel` silences nothing: the thread is posted and the exit code is 3. Repeat with a leftover submodule folder there.
+- **(R)** `.ai-local` is a link, and `.ai-local/panel` is full of planted run folders with links for the parts: every part reaches the reviewer unchanged, and nothing is written behind the links.
+- `--record`, then a second run, still silences that finding. `--reset` removes it. This also works from a linked worktree.
+- A fresh clone makes its own salt and log. A salt in `.ai-local` is ignored.
 
 ## 8. Amendments
 
 Written with this approval, so that no code slice carries a design change:
 
-- **ADR-1340 AD-1, carve-out (d):** the splitting step depends on the mode (S2), `--context` (S3), `PANEL_RUN_DIR` required in release mode (S1), restricted CLIs (#2752 item 6), the threat model, and what must land before the first real release panel.
-- **ADR-1340 AD-4:** `run.run_dir` names the archive. No field is added.
-- **TECHNICAL-DESIGN-1340:** "superseded in part" pointers in sections 1.8, 2.2, 2.5, 3.0, 3.1, 3.2, 3.5 and 3.7.
+- **ADR-1340 AD-1, carve-out (d):** splitting by mode (S2), `--context` and the PR number (S3), the state folder (S1, S4), required limits for the CLIs (#2752 item 6), trusted checkout, the threat model, and what must land before the first real release panel.
+- **ADR-1340 AD-4:** `run.run_dir` names the run folder in the state folder. No field is added.
+- **ADR-1340 AD-6:** no sampling in release mode.
+- **TECHNICAL-DESIGN-1340:** "superseded in part" pointers in sections 1.8, 2.2, 2.5, 3.0, 3.1, 3.2, 3.4, 3.5, 3.6 and 3.7.
 
 **Sign-offs.** The #1340 sign-offs stand for the engine, the verdict contract and `--verify`. Sign-offs written for `3afc8df88` do not carry over; every slice needs its own.
 
@@ -249,23 +283,33 @@ Run on 2026-12-29 with git 2.53.0 and bash 5.3.9 in a scratch folder, using the 
 | Does it with `prepare`? | No. The parts keep the line. |
 | Does `prepare` give the same output on a real range? | Yes. `v0.6.0` to the current `main`: 793 files, 22 MB, 957 parts, byte-identical to the three-step route. 0.7 s against 1.0 s. |
 | Do the context findings reproduce? | Yes. A committed file loads with `GIT_INDEX_FILE` set to a missing file, and a leftover submodule folder loads. |
-| Does the runner's exit code survive the archive step? | Yes: with exit 6, with a failed move, and after a TERM signal. |
 
-The architect repeated the split (793 files, 957 parts), the TERM case and the move, and ran `tmp_reaper.py` with a shifted clock: a folder written to within 24 hours is kept, and an idle one is removed.
+The architect repeated the split. For revision 3 the architect also ran these in scratch repositories:
 
-**Only read, not run:** the vendor calls and their restriction flags, the threat from another account, macOS and bash 3.2. The 957 parts would mean 2,871 reviewer calls at HIGH; that cost is not part of this design.
+| Question | Result |
+|---|---|
+| Can a branch put anything under `.git/hos`? | No. git refuses `.git` and `.GIT` paths in the index and at checkout, and a submodule name with `..`. |
+| Does the state folder survive `git clean -xdff`, and is it the same from a linked worktree? | Yes, both. Its `mktemp` folder has mode 700 with umask 0. |
+| Do links in PR mode's `chunks` folder lose text on `main`? | Yes. With two links to one file, the first part's text is gone and the exit code is 0. |
+| Does a leftover submodule named `json` run as code? | Yes, after switching back to `main`. |
+| Does the reader in D3 refuse links? | Yes: file outside, file inside, both folders, a pipe. It accepts an ordinary file, also when the clone itself is reached through a link. |
+| TERM to the runner alone? | The panel runs on. Nothing is posted. |
+| `ip_check.py` for a file that isn't on disk? | Score 0, no findings, exit 0. |
+
+**Only read, not run:** the vendor calls, the threat from another account, macOS and bash 3.2. The restriction flags were checked in each CLI's `--help` only; their effect is for item 6 to prove. The 957 parts would mean 2,871 reviewer calls at HIGH; that cost is not part of this design.
 
 ## 10. Rulings
 
 - **No conflict with a ruling by ScottThurlow was found** in the issue text supplied for this review.
-- **Four decisions by the human-proxy are replaced.** They were made under #2654 ruling 3: the hardened context reader, the byte comparison, the "git tracks it" refusal, and leaving the second read of the diff to #2752. The findings behind them are answered in section 5.
-- **No human ruling is needed now.** S3 changes a command that users type, so it takes effect only when the owner approves its code PR, which protected files require anyway. The PR body must state the change: without `--context`, the panel runs with no context. `pm-agent` confirms it before S3 is coded. S1 and S2 don't wait for that.
+- **Two decisions by the human-proxy are replaced.** They were made under #2654 ruling 3: the byte comparison and the "git tracks it" refusal. A third, leaving the second read of the diff to #2752, was withdrawn by the human-proxy on PR #2759 (2026-12-29 11:04Z). That comment also asks to fix the second read, `GIT_INDEX_FILE` and the leftover submodule, unless a redesign makes them moot; this one does. The findings are answered in section 5. The ruling to refuse links and the hardened reader both stay.
+- **One ruling is needed from ScottThurlow. It blocks no slice, only the first real release panel (#2752 item 4).** If one reviewer reports a must-fix (`tier1`) and no other reviewer reports it, does the release fail? Today it passes: ADR-1340 counts only findings that two reviewers share. **Recommendation: fail.** The cost is that one false alarm stops a release until someone deals with it, and release mode has no way to do that yet.
 
 ## Human Review Required
 
 RISK: HIGH. This is the input to a release gate.
-CONFIDENCE: HIGH for S1 and S2, MEDIUM for S3.
-CHANGE CLASS: S1 and S2 additive; S3 structural, because it changes a public command.
+CONFIDENCE: HIGH for S1 and S2, MEDIUM for S3 and S4.
+CHANGE CLASS: S1 and S2 additive; S3 and S4 structural, because they change a public command and where files are kept.
 
-- **S3, at its code PR:** the panel no longer finds a context file by itself. Approve or refuse that change of command.
-- **Before the first real release panel:** its length and cost. 957 parts mean 2,871 calls, one after another. ADR-1340 ESC-2 covers this question.
+- **S3, at its code PR:** the panel no longer finds a context file by itself, the PR number is required, and `run_review_chain.sh --pr` no longer starts the panel. Approve or refuse these changes. The PR body must state them. `pm-agent` confirms them before S3 is coded.
+- **S4, at its code PR:** PR mode's output and ledger move from `.ai-local/panel` to `.git/hos/panel`, and old ledgers are not taken over. Same procedure. Not every file in S4 is protected, so the PR must ask for the owner's approval itself.
+- **Before the first real release panel:** the ruling in section 10, and the panel's length and cost. 957 parts mean 2,871 calls, one after another. ADR-1340 ESC-2 covers the second question.
