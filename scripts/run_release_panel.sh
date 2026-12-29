@@ -109,7 +109,7 @@ done
 for f in "$PANEL_SH" "$RELEASE_LOGIC" "$EXCLUSIONS" "$POST_COMMENT_SH"; do
   [[ -f "$f" ]] || { err "required file missing: $f"; exit 1; }
 done
-git rev-parse --git-dir >/dev/null 2>&1 || { err "not a git repository: $REPO_ROOT"; exit 1; }
+git rev-parse --git-dir >/dev/null || { err "not a git repository: $REPO_ROOT"; exit 1; }
 
 # The run folder lives under the git folder, where no branch can put anything
 # (#2735). Sets RUN_DIR. Called in an `if`, where set -e is off: every step has

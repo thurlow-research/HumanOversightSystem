@@ -50,8 +50,9 @@ exit check, working directory, no sampling) are at the end of the file.
 
 Not covered here (TD §5.5): a PR-mode regression test for run_panel.sh is
 deliberately NOT written — run_panel.sh's PR mode has never executed in this
-repository, so there is no baseline to assert against. The one exception is
-its run folder name, which #2735 requires to stay as it is.
+repository, so there is no baseline to assert against. The two exceptions are
+what #2735 requires to stay as it is in PR mode: its run folder name, and its
+sample with the log entry and summary note.
 """
 
 from __future__ import annotations
@@ -988,6 +989,23 @@ def test_a_verdict_that_does_not_match_compose_is_refused(tmp_path, code, text, 
     _assert_compose_failed(res, tmp_path)
 
 
+@pytest.mark.parametrize("field", [".result", ".verdict_reason", ".coverage.files_reviewed"])
+def test_a_verdict_field_that_jq_fails_to_read_is_refused(tmp_path, field):
+    repo = _runner_repo(tmp_path, staged=(0, _verdict_text("PASS")))
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    # jq prints the real value and then fails, for this one field.
+    _write_exec(
+        stubs / "jq",
+        f'#!/usr/bin/env bash\n{shutil.which("jq")} "$@"; rc=$?\n'
+        f'case "$*" in *"{field}"*verdict.json*) exit 1;; esac\nexit $rc\n',
+    )
+
+    res = _run(repo, "--issue", "5", extra_path=stubs)
+
+    _assert_compose_failed(res, tmp_path)
+
+
 def test_a_panel_that_exits_non_zero_still_gives_a_posted_fail(tmp_path):
     repo = _runner_repo(tmp_path, panel_exit=1)
 
@@ -1077,6 +1095,40 @@ def test_a_run_folder_step_that_fails_stops_the_run(tmp_path, broken):
         "write": (
             "mktemp",
             f'd="$({real["mktemp"]} "$@")"\n{real["mkdir"]} "$d/range.json"\necho "$d"\n',
+        ),
+    }[broken]
+    _write_exec(stubs / name, "#!/usr/bin/env bash\n" + body)
+
+    res = _run(repo, "--issue", "5", extra_path=stubs)
+
+    _assert_refused(res, "run-dir-failed")
+    assert not (tmp_path / "panel-started").exists()
+    if broken == "old-git":
+        assert "git 2.31" in res.stderr
+
+
+# Each stub does the real work and then reports failure, so only the
+# `|| return 1` after that call can notice it.
+@pytest.mark.parametrize("broken", ["rev-parse", "mkdir", "date", "mktemp", "relative-git"])
+def test_a_run_folder_step_that_only_reports_failure_stops_the_run(tmp_path, broken):
+    repo = _runner_repo(tmp_path)
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    real = {name: shutil.which(name) for name in ("git", "mktemp", "mkdir", "date")}
+    name, body = {
+        "rev-parse": (
+            "git",
+            f'{real["git"]} "$@"; rc=$?\n'
+            'case "$*" in *--git-common-dir*) exit 1;; esac\nexit $rc\n',
+        ),
+        "mkdir": ("mkdir", f'{real["mkdir"]} "$@"\nexit 1\n'),
+        "date": ("date", f'{real["date"]} "$@"\nexit 1\n'),
+        "mktemp": ("mktemp", f'{real["mktemp"]} "$@"\nexit 1\n'),
+        # A relative answer that would otherwise work from the root.
+        "relative-git": (
+            "git",
+            'case "$*" in *--git-common-dir*) echo .git; exit 0;; esac\n'
+            f'exec {real["git"]} "$@"\n',
         ),
     }[broken]
     _write_exec(stubs / name, "#!/usr/bin/env bash\n" + body)
@@ -1242,7 +1294,7 @@ def test_no_tag_refusal_prints_its_remedy(tmp_path, mode):
 
 
 # --------------------------------------------------------------------------- #
-# run_panel.sh's own run folder                                               #
+# run_panel.sh's own run folder, and PR mode's sample                         #
 # --------------------------------------------------------------------------- #
 def _run_panel(root: Path, *args: str, run_dir: str | None) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k != "PANEL_RUN_DIR"}
@@ -1287,3 +1339,41 @@ def test_pr_mode_keeps_its_run_folder_name(tmp_path, monkeypatch):
     (made,) = (tmp_path / ".ai-local" / "panel").iterdir()
     assert re.fullmatch(r"pr7-\d{8}-\d{6}", made.name)
     assert not list(given.iterdir())
+
+
+def test_pr_mode_still_takes_and_logs_its_sample(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_tagged_repo(repo)
+    _make_full_tree(repo)
+    stubs = _cli_stubs(tmp_path)
+    # The AI-Risk trailer is needed: without one, PR mode exits after the header.
+    _write_exec(
+        stubs / "gh",
+        "#!/usr/bin/env bash\n"
+        'case "$*" in\n'
+        '  *"pr diff"*--name-only*) echo app.py ;;\n'
+        '  *"pr diff"*) printf \'diff --git a/app.py b/app.py\\n--- a/app.py\\n'
+        "+++ b/app.py\\n@@ -1 +1 @@\\n-a\\n+b\\n' ;;\n"
+        "  *headRefOid*) echo abc123 ;;\n"
+        '  *"json commits"*) echo "AI-Risk: MEDIUM" ;;\n'
+        "esac\n",
+    )
+    monkeypatch.setenv("PATH", f"{stubs}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("OVERSIGHT_SAMPLE_LOW", "100")
+    monkeypatch.setenv("OVERSIGHT_SAMPLE_MED", "100")
+    monkeypatch.setenv("OVERSIGHT_SAMPLE_SALT", "salt")
+
+    res = subprocess.run(
+        ["bash", str(repo / "scripts" / "run_panel.sh"), "--dry-run", "7"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=child_env({**os.environ}),
+        timeout=60,
+    )
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    entry = json.loads((repo / ".ai-local" / "panel" / "sample-log.jsonl").read_text())
+    assert entry["pr"] == "7" and entry["selected"] is True
+    assert "Selected for random red-team audit" in res.stdout

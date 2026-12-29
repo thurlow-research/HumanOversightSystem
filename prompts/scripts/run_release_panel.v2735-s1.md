@@ -81,4 +81,7 @@ in the design you could not follow, and anything you noticed and left alone.
 
 ## Changes after the first draft
 
-None: the first build was committed as it came back from the coder.
+1. The first build was committed as it came back from the coder.
+2. After the first review round, two agents each made one change:
+   - `coder`: "Drop `2>&1` at line 112, so git's own message (for example dubious ownership) reaches stderr. Change nothing else."
+   - `unit-test`: "Add your three proposed tests (a run-folder step that works but reports failure, a `jq` read that fails for each verdict field, PR mode still takes and logs its sample). In the old-git case, assert that `git 2.31` is in stderr. Keep the module docstring true." They kill the ten mutants that the first tests let through.
