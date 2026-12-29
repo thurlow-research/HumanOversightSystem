@@ -1,6 +1,6 @@
 # Technical design: the release panel makes its own inputs (#2735)
 
-**Status:** revision 8: revision 7 (split from revision 6 by ruling `2735 A`), corrected after its four reviews. Approved by the architect, 2026-12-29.
+**Status:** revision 9: revision 8 with one text correction, under the human-proxy's decision of 2026-12-29 14:05Z on PR #2761. It corrects the run folder's parents, git's graft hint and two contracts that were only named (#2752 items 46 to 48), and names items 49 and 50. Approved by the architect, 2026-12-29.
 **Scope:** Design 1, the release run: slices S1 and S2. Design 2 is #2760: PR mode and what the panel trusts (slices S0, S0b, S3 and S4, and the required limits for #2752 item 6).
 **Trigger:** design review after two overseer bounces (#2209 ruling, 2026-12-26): PR #2753 at `d69d61dc6` and PR #2759 at `3afc8df88`.
 **Question:** "What in our design should we reconsider?"
@@ -63,7 +63,12 @@ The "can edit the script" argument is used in two places only, and never to skip
 
 **D2. The release run folder lives in `<git-common-dir>/hos/panel/release/`.** `git rev-parse --path-format=absolute --git-common-dir` names the first part, also from a linked worktree. Without `--path-format=absolute` git may answer `.git` or `../.git`, which breaks after a change of folder. HOS already keeps branch ownership records in `<git-common-dir>/hos/` for the same reason. PR mode's files stay in `.ai-local/panel` until S4 (#2760).
 
-- **Name:** `mkdir -p` for that folder, then `mktemp -d` in it, `<head_sha>-<ts>.XXXXXX`. Mode 700 comes from `mktemp`, whatever the umask. If `git rev-parse`, `mkdir`, `mktemp` or the write of `range.json` into the new folder fails, the runner stops with `run-dir-failed`, before the panel starts.
+- **Parents:** `hos`, `hos/panel` and `hos/panel/release` under the git folder, in that order. Other HOS tools also create `hos`, so it may already exist with any mode. The runner finishes each level before it starts the next, because someone who can write to a folder can replace what is in it:
+  1. Create it if it is missing, with `mkdir -p` for that one level, under `umask 077`. The umask applies to this command only.
+  2. Stop if it is a link, isn't a folder, or doesn't belong to the operator (`-L`, `-d` and `-O` in bash).
+  3. Take write permission away from everyone else with `chmod go-w`, and go on. Stop if that fails.
+- **Name:** then `mktemp -d` in the last one, `<head_sha>-<ts>.XXXXXX`. Mode 700 comes from `mktemp`, whatever the umask.
+- **Failure:** if `git rev-parse`, a step above, `mktemp` or the write of `range.json` into the new folder fails, the runner stops with `run-dir-failed`, before the panel starts.
 - **No archive step.** The run folder stays where it was made.
 - **Release mode keeps no state.** It turns sampling off, so it needs neither the salt nor the log. The adversary pass always runs in release mode, so sampling had no effect there. ADR-1340 AD-6 allowed it but didn't require it. The `sqc` field keeps its shape, with `sampled` false and `rate` 0.
 - **Cost:** the folders hold the full diff and the raw reviewer output. They pile up until someone deletes them, as today. `git clean` no longer removes them.
@@ -88,8 +93,8 @@ The "can edit the script" argument is used in two places only, and never to skip
 `prepare --base <sha> --head <sha> --exclusions <file> --cap <bytes> --out-dir <dir> [--cwd <dir>]`
 
 1. Derive the range with `derive_range`. Refuse if it is not `OK`, or if it differs from `--base` and `--head`.
-2. Make the patch with `release_patch` (options as at `3afc8df88`). They include `--text`, so git never writes "Binary files differ" in place of a change; step 3 then refuses real binary content.
-3. Refuse an empty patch, paths that don't match the reviewed list, a section count that doesn't match, NUL bytes and text that isn't UTF-8.
+2. Make the patch with `release_patch` (options below). They include `--text`, so git never writes "Binary files differ" in place of a change; step 3 then refuses real binary content.
+3. Refuse an empty patch, paths that don't match the reviewed list, a number of distinct `diff --git` lines that differs from the number of reviewed paths, NUL bytes and text that isn't UTF-8. "Distinct" matters: git prints two sections with the same such line for a file that changes type.
 4. Split the same bytes with `panel_logic.chunk_diff`, imported and not copied. Also refuse if `reviewed-files.txt`, `pr.diff` or anything named `chunks` already exists in `--out-dir`, so parts from an earlier run are never reused.
 5. Only then create the folder `chunks` and write `reviewed-files.txt`, `pr.diff`, `chunks/chunk-NNN.diff` and `chunks/chunk-manifest.json`, in today's formats, with the manifest last. The code that writes `chunks` is the write loop of `_run_chunk_diff` in `panel_logic.py`, moved into a function that both commands call. `chunk-diff` itself behaves as before. `prepare` must create `chunks` itself, because the `mkdir -p` in the frozen span runs later. That line stays and then does nothing.
 
@@ -97,7 +102,29 @@ Exit 0 means that everything is written. Every other exit means "refused" and st
 
 **Who still reads `pr.diff`:** only the added-line count, the triage prompt and the size message. The reviewers get the parts. The validators get the names from `reviewed-files.txt` as arguments, as today.
 
-**Which git calls read the real objects:** all of them in `release_panel_logic.py`, because `run_git` sets the two variables below and `core.commitGraph=false`. That covers `derive-range`, `prepare` and `--verify`. `compose` calls no git. The runner's own `git rev-parse` only names a folder. The validators and `ip_check.py` get the two variables but still use the commit-graph file (#2752 item 15, low).
+**Which git calls read the real objects:** all of them in `release_panel_logic.py`, because of what `run_git` adds (next part). That covers `derive-range`, `prepare` and `--verify`. `compose` calls no git. The runner's own `git rev-parse` only names a folder. The validators and `ip_check.py` get the two variables but still use the commit-graph file (#2752 item 15, low).
+
+### Two contracts that S2 must keep
+
+**The git options.** `run_git` runs `git -c core.commitGraph=false <arguments>` with `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null` in the environment. It captures stderr, and returns the patch exactly as git wrote it.
+
+| Function | Arguments |
+|---|---|
+| `changed_files`, whole range | `diff -z --name-only --no-renames --ignore-submodules=none --no-relative <base> <head> --` |
+| `changed_files`, for given paths | `--literal-pathspecs`, then the same, then the paths. An empty list of paths gives an empty result without calling git. |
+| `release_patch` | `-c advice.graftFileDeprecated=false --literal-pathspecs diff --no-renames --text --no-ext-diff --no-textconv --ignore-submodules=none --submodule=short --no-color --src-prefix=a/ --dst-prefix=b/ --unified=3 <base> <head> -- <reviewed paths>`. An empty list is refused. |
+
+Base and head are two arguments, never `base...head`. A git exit code other than 0 is a refusal, never "no changes".
+
+**The file-name check in `compose`.** `files_reviewed` in `panel-release.json` must equal the `reviewed` list in `range.json`: the same names in the same order, not only the same count. A missing list doesn't match either. Otherwise the result is `FAIL` with `verdict_reason` `coverage-mismatch`, and exit code 6. The first match decides:
+
+1. the range has no content: `NO-CONTENT`, without a reason;
+2. the panel's exit code isn't 0: `FAIL`, `panel-exit-nonzero`;
+3. the names differ, or their number isn't files in range minus files excluded: `FAIL`, `coverage-mismatch`;
+4. `FAIL` with `chunk-shortfall`, then `tier1-undispositioned`, then `arbiter-salvaged`;
+5. otherwise `PASS`.
+
+Only `PASS` exits 0; every other result exits 6. `main` already does all this; S2 must not weaken it.
 
 ### `run_panel.sh`
 
@@ -106,7 +133,7 @@ Exit 0 means that everything is written. Every other exit means "refused" and st
 | Release | S1 | `PANEL_RUN_DIR` is required and must be an existing folder; without it the panel stops. Sampling is off. |
 | Release | S2 | `panel_fetch_diff` calls `prepare`, and fills `REVIEWED` and `CHANGED_FILES` from `reviewed-files.txt`. The second `derive-range` call and its comparison in shell go away. The file list reaches `jq` with `--rawfile`. |
 | Both | S2 | The `chunk-diff` line becomes a call to `panel_chunk_diff`. PR mode runs the same command as today. Release mode requires `chunks/chunk-manifest.json` and stops without it. |
-| Both | S2 | Exports `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, from `3afc8df88`, before the first `git` call. They reach the validators (release mode only) and `ip_check.py` (both modes); the reviewer CLIs inherit them too. ADR-1340 (d7) allows this change to PR mode. With `GIT_GRAFT_FILE` set, git prints a deprecation hint on stderr when it reads history. `release_patch` switches the hint off, as at `3afc8df88`. `run_git` captures stderr, and the calls to the validators and `ip_check.py` discard it, so nothing else is needed. |
+| Both | S2 | Exports `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null/none` before the first `git` call. They reach the validators (release mode only) and `ip_check.py` (both modes); the reviewer CLIs inherit them too. ADR-1340 (d7) allows this change to PR mode. The path must be one that can't exist, not `/dev/null` as at `3afc8df88`: git prints a deprecation hint whenever it can open the graft file. When it can't, it uses no grafts and prints nothing, so no process that inherits the variable shows the hint because of it. |
 
 **PR mode changes in no other way.** It keeps its folder, ledger, salt, sampling, context search and command line.
 
@@ -137,7 +164,7 @@ Severity is as reported; where the architect disagrees, both ratings stand. "Moo
 | #2753 F1: context file checked, then reopened (CWE-367) | High | **Goes to #2760** |
 | #2753 F2, cause: a patch that keeps its headers but loses lines passes (CWE-345) | High | **Moot** for check and split, S2; see the limit above |
 | #2759 F1: diff checked at line 391, reopened at line 606 (CWE-367) | High | **Moot** for check and split, S2; see the limit above |
-| #2759 F1: the run folder's parent can be a link or be replaced | High | Release run: **fixed**, S1, for other accounts and for anything a branch can hold. The same holds for the runner opening the verdict and body again by path. The operator's own account is out of scope; see also the limit above. PR mode: goes to #2760. |
+| #2759 F1: the run folder's parent can be a link or be replaced | High | Release run: **fixed**, S1, for anything a branch can hold, and for other accounts that can't write to the git folder itself (`.git`): D2 makes every folder between it and the run folder safe, also one that already exists (#2752 item 46). An account that can write to `.git` can write to the clone, which section 2 puts out of scope. The same holds for the runner opening the verdict and body again by path. The operator's own account is out of scope; see also the limit above. PR mode: goes to #2760. |
 | Both F2: a PR opened with its own review unresolved | n/a | Process, see section 6 |
 
 ### #2735 gap list
@@ -210,8 +237,8 @@ Each slice starts from fresh `main`. Nothing at `3afc8df88` is merged as it stan
 
 | Order | Slice | Reuse from `3afc8df88` | Leave behind |
 |---|---|---|---|
-| **S1** | Release run folder, no sampling, `compose` exit check, working directory. `run_release_panel.sh`, a few lines of `run_panel.sh`, tests. About 5 files. | The `compose` check (exit code against `result`) and its tests; the printed remedy for `NO_TAG` | `run-dir-exists`; `mkdir -m 700` in both scripts |
-| **S2** | `prepare`. `release_panel_logic.py`, `panel_logic.py` (the shared write function only), `run_panel.sh`, tests. About 8 files. | `run_git`, `changed_files`, `release_patch` with all its options (also `--no-color`), the path and section checks, the text checks, the two exports, `--rawfile`, and their tests, also for a swapped file name (#2735 item 13), a long file list and a file that becomes a folder | `patch` and `check-diff`; the second patch and byte comparison; the run-from-root refusal |
+| **S1** | Release run folder, no sampling, `compose` exit check, working directory. `run_release_panel.sh`, a few lines of `run_panel.sh`, tests. About 5 files. | The `compose` check (exit code against `result`) and its tests; the printed remedy for `NO_TAG`. New, #2752 item 50: exit 1 with a message when `git` is missing or the runner's clone isn't a git repository, in both modes, before the range is derived | `run-dir-exists`; `mkdir -m 700` in both scripts |
+| **S2** | `prepare`. `release_panel_logic.py`, `panel_logic.py` (the shared write function only), `run_panel.sh`, tests. About 8 files. | `run_git`, `changed_files`, `release_patch` with all its options (also `--no-color`), the path and section checks, the text checks, the two exports (with the new graft path, section 4), `--rawfile`, and their tests, also for a swapped file name (#2735 item 13), a long file list, a file that becomes a folder and a file that changes type. New, #2752 item 49: the "already exists" check in step 4 of `prepare` also sees a broken link (`os.path.lexists`), with a test | `patch` and `check-diff`; the second patch and byte comparison; the run-from-root refusal |
 
 Leave everything about the context file at `3afc8df88` to #2760. S2 needs S1.
 
@@ -249,14 +276,20 @@ Every test marked **(R)** must fail when the fix is reverted. No test may start 
 - **(R)** Exit code and `result` disagree, in both directions: the same.
 - **(R)** `compose` exits 6 and the verdict file is missing, empty, not JSON or has no `result`: the same.
 - **(R)** On a fresh clone, and with `.ai-local` as a link to another folder, a MEDIUM release run finishes and creates nothing in `.ai-local` or behind the link.
-- The run folder lies under `.git/hos/panel/release`, has mode 700 with umask 0, and is still there after PASS, FAIL and a crash. `mkdir`, `mktemp` or the write of `range.json` fails: `run-dir-failed`, and the panel never starts. **(R)** Called from a subfolder, a release run finishes. Called from a linked worktree: right working directory, and `PANEL_RUN_DIR` and `run.run_dir` are the same absolute path. `--verify` works from a subfolder too. Release mode without `PANEL_RUN_DIR` stops. PR mode keeps its folder name.
+- **(R)** With umask 0, the parents that the runner creates have mode 700.
+- **(R)** Each of the three parents in turn already exists with mode 777: the run finishes, and no one else can write to any of them.
+- **(R)** Each of the three in turn is a link to another folder: `run-dir-failed`, the panel never starts, and nothing is created behind the link.
+- `git` is missing, or the clone isn't a git repository: exit 1 with a message, in both modes.
+- The run folder lies under `.git/hos/panel/release`, has mode 700 with umask 0, and is still there after PASS, FAIL and a crash. `mkdir`, `chmod`, `mktemp` or the write of `range.json` fails: `run-dir-failed`, and the panel never starts. **(R)** Called from a subfolder, a release run finishes. Called from a linked worktree: right working directory, and `PANEL_RUN_DIR` and `run.run_dir` are the same absolute path. `--verify` works from a subfolder too. Release mode without `PANEL_RUN_DIR` stops. PR mode keeps its folder name.
 
 **S2**
 - **(R)** `pr.diff` is changed after `panel_fetch_diff` returns: the parts sent to the reviewers still hold the original line. This fails if release mode goes back to splitting the file.
 - **(R)** One test each for a hidden submodule change, a replaced object, a graft, a forged commit-graph, `color.diff=always`, NUL bytes and text that isn't UTF-8. A text file marked `binary` in `.gitattributes` is shown in full.
 - **(R)** A file that became a folder with an excluded file in it, and a section count that doesn't match, are refused.
+- **(R)** A file that became a link passes, and both of its sections are in the parts. This fails if step 3 counts all sections instead of the distinct ones.
+- **(R)** In both modes, `git log` in a process started by the panel prints no hint on stderr. This fails with `GIT_GRAFT_FILE=/dev/null`.
 - **(R)** A reviewed list longer than 128 KiB reaches `panel-release.json` complete. The test runs only the block of `run_panel.sh` that writes the verdict input, as at `3afc8df88`. A whole run would stop at triage wherever `claude` is installed.
-- `compose` fails a list with the right count but one wrong name. Release mode without a manifest stops before any reviewer. One test for each reason to refuse in `prepare`, also an empty patch, a file that can't be split, and an existing `chunks` folder: exit code not 0, a reason on stderr, nothing written. **(R)** Writing the second part fails: exit code not 0, no manifest, and the panel starts no reviewer. This fails if the manifest is written first. On one fixture, `prepare` writes the same parts as `chunk-diff`. PR mode's command line is unchanged. In both modes `ip_check.py` starts with the two git variables set. HEAD or the tag moved after the pin: refused.
+- `compose` gives `FAIL` and `coverage-mismatch` for a list with the right count but one wrong name, and for the right names in another order. Release mode without a manifest stops before any reviewer. One test for each reason to refuse in `prepare`, also an empty patch, a file that can't be split, and an existing `chunks` folder: exit code not 0, a reason on stderr, nothing written. **(R)** Writing the second part fails: exit code not 0, no manifest, and the panel starts no reviewer. This fails if the manifest is written first. On one fixture, `prepare` writes the same parts as `chunk-diff`. PR mode's command line is unchanged. In both modes `ip_check.py` starts with the two git variables set. HEAD or the tag moved after the pin: refused.
 
 ## 8. Amendments
 
@@ -287,6 +320,15 @@ Run on 2026-12-29 with git 2.53.0 and bash 5.3.9 in a scratch folder, using the 
 
 **Checked for revision 8:** in `bash`, `jq` with a findings argument over 128 KiB, or one that is not a list, fails and the old list is kept; a write to a linked `<name>.json` follows the link, and the clean-up before it skips links; git 2.53 prints the graft hint, and `advice.graftFileDeprecated=false` stops it. By reading: the triage and arbiter calls, and the order of the runner's steps.
 
+**Checked for revision 9,** in scratch folders with git 2.53:
+
+- Under `umask 077`, `mkdir -p` leaves an existing folder's mode as it is. A trial of the steps in D2 gave the three parents mode 700 when they were new and 755 when they were 777 before. It stopped at a link at each level, at a broken link and at a plain file.
+- With a real graft file in the repository, `GIT_GRAFT_FILE=/dev/null/none` hid the graft and printed nothing in `log`, `diff`, `rev-list`, `merge-base`, `blame`, `describe`, `fsck`, `gc` and `commit-graph write`. `/dev/null` hid it too, but printed the hint.
+- A file that became a link gives two sections with the same `diff --git` line, and `chunk_diff` keeps both.
+- By reading: the git options and the order of reasons, at `3afc8df88`; `compose_verdict` is the same there and on `main`.
+
+Not tried: a folder that belongs to another account, a swap by such an account, other git versions, and macOS.
+
 ## 10. Rulings
 
 - **No conflict with a ruling by ScottThurlow was found** in the issue text supplied for this review.
@@ -300,6 +342,6 @@ CONFIDENCE: HIGH for S1 and S2.
 CHANGE CLASS: additive.
 
 - **For ScottThurlow to know: release run folders move.** They hold the full diff and the raw reviewer output, and will be in `.git/hos/panel/release/`. `git clean` no longer removes them, and nothing deletes them automatically. Delete old ones by hand.
-- **S1 and S2 ask ScottThurlow nothing** beyond the normal approval of this PR. It carries the ADR-1340 amendment, with one exception to architect ruling C6: PR mode also gets the two git exports (d7). Revision 6 tied that exception to the owner's approval of the S2 code PR. The architect dropped that: C6 is his own ruling, the exports only make git show the real objects, and nothing a user sees changes.
+- **S1 and S2 ask ScottThurlow nothing** beyond the normal approval of this PR. It carries the ADR-1340 amendment, with one exception to architect ruling C6: PR mode also gets the two git exports (d7). Revision 6 tied that exception to the owner's approval of the S2 code PR. The architect dropped that: C6 is his own ruling, the exports only make git show the real objects, and cause no new output (section 4).
 - **No tool forces his approval here.** Neither the ADR nor the files that S1 and S2 change are protected surfaces today.
 - **Later questions, none of which blocks S1 or S2:** approving S0, S0b, S3 and S4, the remainders, and the login and settings files (all #2760), #2752 item 4, and the panel's length and cost (ESC-2).
