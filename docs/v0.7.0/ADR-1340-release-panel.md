@@ -104,6 +104,29 @@ These are **additive instrumentation and one path parameterisation**. The engine
 
 **Still forbidden:** any change to fan-out, to the `die`-on-failed-chunk rule (#682), to the `ipcheck` degrade path, to the AD-11 counter increment rule or what the counters count (reviewer-chunk pairs), to arbiter, salvage-reconcile, ranking or render, and to `CAP`'s value. Packing several small files into one chunk is also forbidden in this change, so the chunk count changes only for oversize files. Adding the manifest to `panel-verdict.json` is out of scope too, because the AD-4 contract is not reopened here. The triage prompt's `head -c "$CAP"` (`:463`) stays as it is. It sits outside the frozen span, it is labelled `(truncated)`, and triage can only raise risk above the deterministic floor, so a prefix there cannot lower coverage. Any further edit inside the span still requires a new ruling.
 
+**AMENDED 2026-12-29 (#2735) — carve-out (d), APPROVED.** The panel took its inputs from places in the checkout that it doesn't control, and one program checked the release diff before another opened it again by path. Two bounces followed (PRs #2753 and #2759). The design for the release run is TECHNICAL-DESIGN-2735-panel-inputs.md. One more carve-out is authorised, and no others. The letters (d3), (d5) and (d6) are left free for PR mode, the limits for the reviewer CLIs and the trusted checkout, which #2760 will amend:
+- **(d1) Splitting depends on the mode.** This is the only edit inside the frozen span. The `chunk-diff` line in the chunking block becomes a call, at the same place, to `panel_chunk_diff`, which is defined outside the span. In PR mode its body is the existing command with the existing `die`. In release mode the parts and manifest already exist, written by the process that made and checked the patch (`release_panel_logic.py prepare`), and a missing manifest is a `die`. Both modes split with `panel_logic.chunk_diff`, so (c1)'s single algorithm stands. (c1)'s "one unconditional call" no longer applies to release mode.
+- **(d2) The rest of the frozen span is unchanged:** building `CHUNKS` from the manifest, (c2) to (c5), fan-out, the #682 rule, the AD-11 counters, arbiter, salvage, ranking and render. The "Still forbidden" list above still applies. The verdict write comes after the span. S2 changes only how the file list reaches `jq` there (`--rawfile`).
+- **(d4) The release run folder lives in `<git-common-dir>/hos/panel/release/` (absolute path),** because no branch can put anything there. Its parents below the git folder must be the operator's own folders, not links, and not writable by anyone else; the runner makes sure of that from the top down, also when they already exist. `run_release_panel.sh` creates the run folder with `mktemp -d` and names it in `PANEL_RUN_DIR`, which is required in release mode and must be an existing folder. This replaces only the release folder in the edge table above and in carve-out (a). PR mode's `RUN_DIR` stays byte-identical, as (a) and ruling C6 require. `RUN_LABEL` and the advisory file name don't change in either mode.
+- **(d7) Two exports in both modes.** S2 exports `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null/none` in `run_panel.sh`. For these two lines only, this is an exception to ruling C6's rule that PR mode stays identical. It needs no separate approval by the owner: it changes nothing a user sees, only which objects git shows. The path is one that can't exist, because git prints a deprecation hint when it can open the graft file, `/dev/null` included.
+
+**Threat model.** The release run defends its inputs against the content of the release range, other accounts on the machine, and leftovers of earlier runs. It doesn't defend its working files against the operator's own account, which can edit the panel itself. These gaps rated high stay open against the content of the release range:
+- a merged change to the panel's own code or exclusion list (#2760);
+- a force-added panel context file, which can steer the reviewers or link to a local file that goes to the vendors (#2760);
+- a PASS after an empty or lost review (#2752 items 1, 2 and 5);
+- a reviewer CLI steered by the diff, which runs as the operator's account (#2752 item 6).
+
+All must be closed before the first real release panel, except the remainders that ScottThurlow accepts under point 5 below. Until ScottThurlow rules otherwise, the PR panel isn't run on a PR from someone the operator doesn't trust, for as long as any reviewer in it can read a login or settings file with a token.
+
+**Before the first real release panel (BINDING; adds to AD-9's gate before PR 2).** AD-9's one out-of-band run counts as that first panel. So does a `--dry-run` with the real reviewer CLIs, because it starts them too. All of this must be in place:
+1. **#2735:** slices S1 and S2.
+2. **#2760:** slices S0, S0b and S3. S0b's trace is repeated after S3. S4 is not needed.
+3. **#2752:** items 1, 2, 5 and 6. Items 1, 2 and 5 are inside the frozen span and still need their own amendment.
+4. **Two rulings by ScottThurlow, and any code they call for:** #2752 item 4, and whether a reviewer program may run although it can read login and settings files.
+5. **His acceptance of the remainders:** panel code merged before S0 (S1 and S2 included), with the S0 PR; routes that the trace can't show, with the S0b PR.
+6. **His answer to ESC-2:** the panel's length and cost, who runs it and in which clone.
+7. **The panel runs from a fresh clone whose `HEAD` is the candidate.** This is the architect's technical condition. ScottThurlow confirms or changes it with point 6.
+
 **`scripts/run_release_panel.sh` (new, thin)** is the only thing any caller — operator or R2 — invokes. It owns exactly four things and **no review logic**: range derivation (AD-2), the verdict contract (AD-4), the `--verify` mode (AD-7), and delegation to `run_panel.sh --release-range`.
 
 Grounds, in order of weight:
@@ -153,6 +176,8 @@ docs/releases/**
 **Deliberately NOT excluded**, and `technical-design` must not add them: `docs/**` generally, `contract/**`, `.claude/agents/**`, `packs/**`. These are prose, but in this system prose *is* the control surface — an ADR or an agent definition changes what the pipeline does. Excluding "pure docs" wholesale would exempt the governance layer from the governance gate. `audit/log/**` is excluded and `audit/oversight-log.jsonl` is excluded; the `audit/*.md` reports are **not**.
 
 The file's `sha256` goes into the verdict (AD-4) and is recomputed by `--verify` (AD-7), so widening the exclusions after a run invalidates that run's verdict. This is what makes the reduction "data, not judgment" in the enforceable sense rather than the aspirational one.
+
+**AMENDED 2026-12-29 (#2735): open gap.** The hash doesn't show that the list is right: runner and `--verify` both read the candidate's list, so a merged change to it, or to another script the panel runs, can hide changes from the review without a human's approval. #2760 closes this, and it must land before the first real release panel (AD-1).
 
 ### AD-4 — The verdict is a JSON object embedded in the issue comment, because it cannot be anything else. (BINDING — REQ-A6, A7, A8; AF-2, AF-4.)
 
@@ -209,6 +234,8 @@ GitHub is the only transport that is simultaneously out-of-tree, cross-clone, cr
 
 `coverage` is REQ-A8 in machine form and **must also be rendered in the comment prose** — files reviewed/in range, chunks attempted/completed, and the exclusion globs applied — so a human reading the comment sees the coverage claim without parsing JSON. `run.*_sha256` does not let `--verify` check anything (the raw outputs are machine-local), but it makes a later audit on the executing machine decisive rather than speculative.
 
+**AMENDED 2026-12-29 (#2735).** `run.run_dir` names the run folder, now `<git-common-dir>/hos/panel/release/<head_sha>-<ts>.XXXXXX`. No field is added. In particular, there is no hash of the diff: its bytes vary with the git version and local diff settings, so `--verify` could not recompute it reliably.
+
 ### AD-5 — Emission: one issue comment, no threads, no LOW skip. (BINDING — REQ-A2.)
 
 Release mode never calls `post_thread` (`:655-659`) — there is no PR diff to anchor to (E2), so the PR path's per-finding thread loop is skipped wholesale rather than allowed to fail 50 times into `UNANCHORED`. Every finding renders into the summary body through the existing `render-tier` calls (`:713-714`), preserving Tier 1 before Tier 2 (`:726-731`). The body gains a `Release candidate SHA: <head_sha>` line and the reviewed range, and retains the IP-placeholder caveat (`:743-745`) unchanged.
@@ -218,6 +245,8 @@ Release mode never calls `post_thread` (`:655-659`) — there is no PR diff to a
 Effective tier = `max(deterministic floor over range, validator composite over the same range, MEDIUM)`. The MEDIUM floor is applied **before** the `rank < 1` check at `:365-372`, so release mode cannot reach the LOW skip path by any route — not by a low floor, not by an unsampled roll. `technical-design` must implement this as an unconditional clamp at floor-computation time, **not** as a second guard inside the skip branch: a guard inside the branch is one refactor away from being lifted out with it.
 
 SQC (`:335-362`) **may still run and may still log**, because the escaped-defect metric is worth keeping, but in release mode its result is **advisory only** and is forbidden from touching the roster. At MEDIUM the PR path adds an adversary pass *only when sampled* (`:381`); release mode adds `codex:adversary` **unconditionally** per REQ-A3's minimum roster. So the release roster is: `agy:correctness`, `codex:adversary`, `ipcheck:ip` at MEDIUM; `+ codex:security` at HIGH and above. Sampling can only ever be a no-op on this set, which is the literal reading of "must not REDUCE roster".
+
+**AMENDED 2026-12-29 (#2735).** Release mode doesn't sample. It could change nothing, and it needed a salt and a log in the checkout. `risk.sqc` stays in the verdict as `{"sampled": false, "rate": 0, "advisory": true}`.
 
 ### AD-7 — `--verify` recomputes everything it can and trusts only what it cannot. (BINDING — REQ-A7, A11; this is the load-bearing decision.)
 
