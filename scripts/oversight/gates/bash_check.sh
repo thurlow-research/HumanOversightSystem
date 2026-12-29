@@ -16,8 +16,18 @@
 #        readarray         alias for mapfile (Bash 4+)
 #        ${var^^}          case-upper (Bash 4+)
 #        ${var,,}          case-lower (Bash 4+)
-#      Comments that *mention* these constructs are exempt
-#      (e.g. "no mapfile — bash 3.2" is a portability note).
+#      The only text exempt is a line whose first non-blank character is "#"
+#      (e.g. "no mapfile — bash 3.2" is a portability note). Heredoc text,
+#      strings and trailing comments are checked like any other line.
+#      The scanner is bash_check_scan.py.
+#
+# This is a line check, not a parser. It does NOT find: local -A, typeset -A,
+# "cmd; declare -A", a name split across lines, ${1^^}, ${a[@]^^}, or code on
+# a "#" line inside a heredoc or a string that spans lines.
+#
+# A path that cannot be read, or a folder that is not empty and not a submodule,
+# is a finding. Empty folders, links to folders and submodules are left out by
+# name.
 #
 # Exit 0 = all checks pass. Exit 1 = one or more findings.
 #
@@ -39,6 +49,18 @@ source "$_GATES_DIR/../lib/changeset.sh"
 PASS=0
 FAIL=1
 
+# Temporary files are removed on every exit. An unset variable or a signal skips
+# a plain rm, so the files are listed here and a trap removes them.
+_TMP_CLEANUP=()
+_cleanup_tmp() { [[ ${#_TMP_CLEANUP[@]} -gt 0 ]] && rm -rf "${_TMP_CLEANUP[@]}"; return 0; }
+trap _cleanup_tmp EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A name from the PR, safe to print: control characters become "?".
+_show() { printf '%s' "${1//[[:cntrl:]]/?}"; }
+
 hos_changeset_parse bash_check "$@" || exit $HOS_CHANGESET_EXIT
 hos_changeset_summary bash_check
 
@@ -52,13 +74,19 @@ case "$HOS_CHANGESET_STATUS" in
         ;;
     all|unscoped)
         FILES=()
-        while IFS= read -r _f; do
+        # Through a file, so that a failure of find is seen.
+        _list=$(mktemp "${TMPDIR:-/tmp}/bash_check_XXXXXX")
+        _TMP_CLEANUP+=("$_list")
+        # -prune, so that find never enters a folder that is left out.
+        if ! find . -type d \( -path ./.git -o -path ./.venv \
+            -o -path ./scripts/oversight/.venv -o -path ./node_modules \) -prune \
+            -o -type f -name '*.sh' -print0 > "$_list"; then
+            echo "GATE FAIL: could not list every file — see the error above"
+            exit $FAIL
+        fi
+        while IFS= read -r -d '' _f; do
             [[ -n "$_f" ]] && FILES+=("$_f")
-        done < <(find . -type f -name '*.sh' \
-            -not -path "./.git/*" \
-            -not -path "./.venv/*" \
-            -not -path "./scripts/oversight/.venv/*" \
-            -not -path "./node_modules/*")
+        done < "$_list"
         PROJECT_WIDE=true
         ;;
     ok)
@@ -66,14 +94,40 @@ case "$HOS_CHANGESET_STATUS" in
         ;;
 esac
 
+# Sort every path before anything filters or opens it. What is not a readable
+# file is left out or refused by name, never passed over (#2747).
+READABLE=()
+REFUSED=()
+LEFT_OUT=0
+for f in ${FILES[@]+"${FILES[@]}"}; do
+    why=""
+    case "$(hos_changeset_path_kind "$f")" in
+        file) READABLE+=("$f") ;;
+        skip-empty-dir) why="empty folder" ;;
+        skip-dir-link) why="link to a folder" ;;
+        skip-submodule) why="submodule" ;;
+        refuse-dir) REFUSED+=("$(_show "$f"): is a directory; pass its files, or use --all") ;;
+        *) REFUSED+=("$(_show "$f"): cannot read this path, so it was not checked") ;;
+    esac
+    if [[ -n "$why" ]]; then
+        echo "bash_check: left out (${why}): $(_show "$f")"
+        LEFT_OUT=$((LEFT_OUT + 1))
+    fi
+done
+
+if [[ $LEFT_OUT -gt 0 && ${#READABLE[@]} -eq 0 && ${#REFUSED[@]} -eq 0 ]]; then
+    hos_changeset_not_checked bash_check
+    exit $PASS
+fi
+
 # Filter to *.sh — FILES may include non-.sh paths in explicit/diff/step/staged
 # mode (run_gates.sh forwards the whole changeset to every gate).
 SH_FILES=()
-for f in ${FILES[@]+"${FILES[@]}"}; do
+for f in ${READABLE[@]+"${READABLE[@]}"}; do
     [[ "${f##*.}" == "sh" ]] && SH_FILES+=("$f")
 done
 
-if [[ ${#SH_FILES[@]} -eq 0 ]]; then
+if [[ ${#SH_FILES[@]} -eq 0 && ${#REFUSED[@]} -eq 0 ]]; then
     if $PROJECT_WIDE; then
         echo "bash_check: no .sh files to check"
     else
@@ -84,12 +138,11 @@ fi
 
 echo "=== bash portability check (shebang + Bash-3.2 safety) ==="
 
-ERRORS=0
+ERRORS=${#REFUSED[@]}
 SHEBANG_FAILS=()
 UNSAFE_HITS=()
 
-for f in "${SH_FILES[@]}"; do
-    [[ -f "$f" ]] || continue
+for f in ${SH_FILES[@]+"${SH_FILES[@]}"}; do
 
     # ── 1. Shebang check ──────────────────────────────────────────────────────
     first_line="$(head -1 "$f" 2>/dev/null || true)"
@@ -102,105 +155,43 @@ for f in "${SH_FILES[@]}"; do
             ;;
         "#!/"*)
             # some other shebang (#!/bin/sh, #!/usr/bin/env zsh, etc.)
-            SHEBANG_FAILS+=("$f: non-bash shebang: $first_line")
+            SHEBANG_FAILS+=("$(_show "$f"): non-bash shebang: $(_show "$first_line")")
             ERRORS=$((ERRORS + 1))
             ;;
         "")
             # empty first line or empty file — no shebang
-            SHEBANG_FAILS+=("$f: no shebang (use #!/usr/bin/env bash or # shellcheck shell=bash for sourced scripts)")
+            SHEBANG_FAILS+=("$(_show "$f"): no shebang (use #!/usr/bin/env bash or # shellcheck shell=bash for sourced scripts)")
             ERRORS=$((ERRORS + 1))
             ;;
         *)
             # comment or other non-shebang first line (no #!/) — warn
-            SHEBANG_FAILS+=("$f: no shebang on line 1 (use #!/usr/bin/env bash or # shellcheck shell=bash for sourced scripts)")
+            SHEBANG_FAILS+=("$(_show "$f"): no shebang on line 1 (use #!/usr/bin/env bash or # shellcheck shell=bash for sourced scripts)")
             ERRORS=$((ERRORS + 1))
             ;;
     esac
 
     # ── 2. Bash-3.2 unsafe-construct check ───────────────────────────────────
-    # Use Python for reliable regex + line-number reporting (portable; grep -nP
-    # is not available on BSD without GNU grep).
-    # The scanner strips heredoc content so patterns in bash heredocs (e.g.
-    # Python strings inside << 'PYEOF' blocks) are not flagged as bash constructs.
-    # -I: never import from the repo being scanned (a planted re.py) (#2734).
-    hits=$(python3 -I - "$f" << 'PYSCAN'
-import re, sys
-path = sys.argv[1]
-
-# Bash-4+-only constructs — name and description.
-UNSAFE_DECL_A  = re.compile(r'^\s*declare\s+-[a-zA-Z]*A[a-zA-Z]*\b')
-UNSAFE_MAPFILE = re.compile(r'(?<![#\w])(?:mapfile|readarray)\b')
-UNSAFE_UPPER   = re.compile(r'\$\{[a-zA-Z_][a-zA-Z0-9_]*\^\^')
-UNSAFE_LOWER   = re.compile(r'\$\{[a-zA-Z_][a-zA-Z0-9_]*,,')
-
-# Heredoc-open: <<[-] ['"]?MARKER or << MARKER (quoted marker = no substitution).
-HEREDOC_START  = re.compile(r'''<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)''')
-
-def check_line(line):
-    stripped = line.lstrip()
-    if stripped.startswith('#'):
-        return None  # comment — skip
-    if UNSAFE_DECL_A.search(line):
-        return 'declare -A (associative arrays require Bash 4+; use sorted lists or file-based lookup)'
-    m = UNSAFE_MAPFILE.search(line)
-    if m:
-        kw = m.group()
-        return f'{kw} (Bash 4+; use portable read loop)'
-    if UNSAFE_UPPER.search(line):
-        return '${var^^} case-upper (Bash 4+; use tr or awk)'
-    if UNSAFE_LOWER.search(line):
-        return '${var,,} case-lower (Bash 4+; use tr or awk)'
-    return None
-
-found = []
-try:
-    heredoc_end = None   # set to the closing marker when inside a heredoc
-    in_dquote = False    # True when inside a multi-line double-quoted string
-    for i, raw in enumerate(open(path, errors='replace'), 1):
-        line = raw.rstrip()
-        # Heredoc takes priority: skip content between << MARKER and MARKER lines.
-        if heredoc_end is not None:
-            if line.strip() == heredoc_end:
-                heredoc_end = None
-            continue
-        # Multi-line double-quote tracking: if a line has an odd number of
-        # unescaped '"' chars, we are toggling in/out of a string context.
-        # Skip bash-4 checks when we are inside an open multi-line string.
-        # (Simple heuristic; handles the common LENS="...\n...\n..." pattern.)
-        #
-        # Comments are excluded from dquote tracking: a comment like
-        # '# 5" diameter pipe' must not toggle in_dquote and cause the
-        # very next real code line to be silently skipped.
-        stripped = line.lstrip()
-        if not stripped.startswith('#'):
-            dquote_count = line.count('"') - line.count('\\"')
-            if in_dquote:
-                if dquote_count % 2 == 1:
-                    in_dquote = False  # closing quote on this line
-                continue  # inside multi-line string — skip check
-            if dquote_count % 2 == 1:
-                in_dquote = True   # opening of multi-line string; still check THIS line
-        elif in_dquote:
-            continue  # comment inside an open multi-line string — still skip
-        # After toggling, detect heredoc opens on this same line.
-        if not in_dquote:
-            m = HEREDOC_START.search(line)
-            if m:
-                heredoc_end = m.group(2)
-        msg = check_line(line)
-        if msg:
-            found.append(f'  {path}:{i}: {msg}')
-            found.append(f'    {line}')
-except Exception:
-    pass
-print('\n'.join(found))
-PYSCAN
-)
+    # Python gives reliable regex and line numbers (grep -nP is not available
+    # on BSD). -I: never import from the repo being scanned (#2734).
+    rc=0
+    hits=$(python3 -I "$_GATES_DIR/bash_check_scan.py" "$f") || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        echo "GATE FAIL: bash_check_scan.py exited ${rc} on $(_show "$f") — see the error above"
+        exit $FAIL
+    fi
     if [[ -n "$hits" ]]; then
         UNSAFE_HITS+=("$hits")
         ERRORS=$((ERRORS + 1))
     fi
 done
+
+if [[ ${#REFUSED[@]} -gt 0 ]]; then
+    echo ""
+    echo "NOT CHECKED:"
+    for msg in "${REFUSED[@]}"; do
+        echo "  $msg"
+    done
+fi
 
 if [[ ${#SHEBANG_FAILS[@]} -gt 0 ]]; then
     echo ""
@@ -217,12 +208,13 @@ if [[ ${#UNSAFE_HITS[@]} -gt 0 ]]; then
         echo "$hit"
     done
     echo ""
+    echo "Text in heredocs and strings is checked too. If a hit is only text, reword it or move the embedded code to its own file."
     echo "See docs/SHELL-PORTABILITY.md for portable replacements."
 fi
 
 echo ""
 if [[ $ERRORS -gt 0 ]]; then
-    echo "GATE FAIL: $ERRORS file(s) with portability issue(s)"
+    echo "GATE FAIL: $ERRORS path(s) with a portability issue or not checked"
     exit $FAIL
 else
     echo "GATE PASS: ${#SH_FILES[@]} shell script(s) use bash shebang and Bash-3.2-safe constructs"

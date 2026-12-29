@@ -98,6 +98,24 @@ echo "$var" | tr '[:upper:]' '[:lower:]'
 
 ---
 
+## What the gate checks and what it misses
+
+`bash_check.sh` checks every line of every `.sh` file. The only exempt line is one whose first non-blank character is `#`.
+
+**Heredoc text and strings are checked too.** If a hit is only text (help output, a prompt, an embedded script in another language), reword it or move the embedded code to its own file. There is no ignore marker.
+
+The gate is a line check, not a parser. It does **not** find:
+
+- `local -A` or `typeset -A`
+- `declare -A` after another command on the same line (`cmd; declare -A`)
+- a name split across lines
+- `${1^^}` or `${a[@]^^}` (and the `,,` forms)
+- code on a `#` line inside a heredoc or a string that spans lines
+
+A passing gate does not show that these are absent.
+
+---
+
 ## Empty-array expansion under `set -u`
 
 **Problem:** on Bash 3.2 with `set -u`, expanding an empty array aborts:

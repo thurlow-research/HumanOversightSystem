@@ -26,6 +26,8 @@
 #   hos_changeset_skip_kind <label> <kind> <n> — print the zero-of-kind SKIP
 #                                                 line.
 #   hos_changeset_usage <label>               — print the usage block.
+#   hos_changeset_path_kind <path>            — print one word saying what a
+#                                                path is, without opening it.
 #
 # Globals set by hos_changeset_parse (§4.3), reset at the top of every call:
 #   HOS_CHANGESET_STATUS     ok | unscoped | all | empty — the SOLE authority
@@ -290,6 +292,41 @@ Exit codes: 0 = ran (or nothing to check); 1 = a blocking finding;
 (nothing ran) — including a changeset naming a path that begins with '-',
 which is refused rather than forwarded to tools.
 USAGE
+}
+
+# hos_changeset_path_kind <path> — prints one word and returns 0:
+#   file              readable regular file, or a link to one
+#   skip-empty-dir    empty folder
+#   skip-dir-link     link to a folder
+#   skip-submodule    submodule, as git records it
+#   refuse-dir        any other folder
+#   refuse-unreadable everything else
+# The path is never opened: opening a pipe would hang (#2747).
+hos_changeset_path_kind() {
+    local path="$1" listing entry head mode_re
+
+    if [[ -f "$path" && -r "$path" ]]; then
+        echo file
+    elif [[ ! -d "$path" ]]; then
+        echo refuse-unreadable
+    elif [[ -L "$path" ]]; then
+        echo skip-dir-link
+    # The x keeps the newlines: a name made of them must not look like nothing.
+    elif ! listing="$(ls -A -- "$path" 2>/dev/null && echo x)"; then
+        echo refuse-unreadable
+    elif [[ "$listing" == "x" ]]; then
+        echo skip-empty-dir
+    else
+        entry="$(git --literal-pathspecs -c core.quotePath=false ls-files -s -- "$path" 2>/dev/null)" || entry=""
+        head="${entry%%$'\t'*}"
+        mode_re='^160000 [0-9a-f]+ 0$'
+        if [[ "$head" =~ $mode_re && "$entry" == "$head"$'\t'"$path" ]]; then
+            echo skip-submodule
+        else
+            echo refuse-dir
+        fi
+    fi
+    return 0
 }
 
 hos_changeset_not_checked() {
