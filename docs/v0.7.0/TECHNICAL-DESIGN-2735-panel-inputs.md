@@ -1,6 +1,6 @@
 # Technical design: the panel makes its own inputs (#2735)
 
-**Status:** revision 4, approved by the architect, 2026-12-29. `code-reviewer`, `security-reviewer` and `reliability-reviewer` approved revision 3. Revision 4 answers the outside review of it by `agy` and Codex, and has not been reviewed yet.
+**Status:** revision 5, approved by the architect, 2026-12-29. In round 3, `code-reviewer` and `reliability-reviewer` approved revision 4; `security-reviewer` and the architecture sign-off were CONDITIONAL. Revision 5 answers all four and has not been reviewed yet.
 **Trigger:** design review after two overseer bounces (#2209 ruling, 2026-12-26): PR #2753 at `d69d61dc6` and PR #2759 at `3afc8df88`.
 **Question:** "What in our design should we reconsider?"
 **Redesign count for this slice:** 1 of 2.
@@ -20,9 +20,7 @@
 
 ### Shared cause
 
-**The panel picks up its inputs from places in the checkout that it does not control, then adds checks to decide whether to trust them.** Each check left a way around it, and the next review found it. The context file got a link test, then a safer reader, then a "git tracks it" test; the release diff got a header count, then a byte comparison.
-
-Two things made it worse. PR mode and release mode are separate problems that shared one PR of about 2,100 added lines. And a PR that opens with a Codex high is certain to be bounced at HIGH, whatever its other merits.
+**The panel picks up its inputs from places in the checkout that it does not control, then adds checks to decide whether to trust them.** Each check left a way around it, and the next review found it. The context file got a link test, then a safer reader, then a "git tracks it" test; the release diff got a header count, then a byte comparison. Two things made it worse. PR mode and release mode are separate problems that shared one PR of about 2,100 added lines. And a PR that opens with a Codex high is certain to be bounced at HIGH, whatever its other merits.
 
 ### The new rule
 
@@ -50,7 +48,9 @@ Two things made it worse. PR mode and release mode are separate problems that sh
 | `codex` | No `--sandbox`, so the operator's own configuration decides | `--sandbox read-only` |
 | `claude` (triage reads the diff, the arbiter reads findings) | Starts in the repository, whose `.claude/settings.json` allows `git *` and `gh pr`. It keeps the GitHub token, loads the operator's MCP servers, and has no time limit. | No tools, no MCP servers, no settings or instruction files; the same token removal and time limit as the other two |
 
-**Reading local files is part of item 6** (CWE-200; Codex: **high**, architect: medium in release mode, high in PR mode). A read-only sandbox can still read the disk. A steered reviewer could quote a local file in a finding, and the panel posts findings. Merged code can carry such text too. (d5) therefore requires proof with planted dummy secrets, and a CLI that fails it doesn't run. **What stays:** a CLI has to read its own login file. If its reviewer can read that file too, accepting the risk is for ScottThurlow (section 10). Until item 6 lands, don't run the PR panel on a PR from someone you don't trust.
+**Reading local files is part of item 6** (CWE-200; Codex: **high**, architect: medium in release mode, high in PR mode). A read-only sandbox can still read the disk. A steered reviewer could quote a local file in a finding, and the panel posts findings. Merged code can carry such text too. (d5) therefore requires proof with planted dummy secrets, and a CLI that fails it doesn't run. A model that merely declines to answer proves nothing, so the proof needs a control that does return a secret and a record of the denied read. **What stays:** a CLI has to read its own login file, and its settings file may hold a token too.
+
+**Warning, in force now: don't run the PR panel on a PR from someone you don't trust.** Item 6 alone doesn't end it. It stays for as long as any reviewer in the panel can read a login or settings file with a token, unless ScottThurlow rules otherwise (section 10).
 
 The "can edit the script" argument is used in two places only, and never to skip something cheap: files inside the run folder are opened by path after they are written, and `GIT_INDEX_FILE`, `GIT_DIR` and `TMPDIR` come from the operator's own shell.
 
@@ -90,21 +90,31 @@ The "can edit the script" argument is used in two places only, and never to skip
 
 **D8. The panel runs from a trusted checkout.** `hos-review-pr.md` already forbids running HOS tools from a PR worktree (#2287). The runbook and `run_review_chain.sh --pr` do the opposite: they work with the PR's branch checked out.
 
-- **PR mode:** run it from a new linked worktree of the default branch, or from a fresh clone. For example: `git fetch origin`, then `git worktree add --detach ../panel-pr<N> origin/main`. Never check out a PR's branch in it. Keep it beside the clone, because the temp folder is emptied after 24 hours, and remove it when the PR is closed.
+- **PR mode:** run it from a new linked worktree of the default branch (command in section 4). A fresh clone also works, but its ledger, salt and sample log are lost when it is deleted, so use a worktree if they must be kept. Never check out a PR's branch in it. Keep it beside the clone, because the temp folder is emptied after 24 hours, and remove it when the PR is closed.
 - **Release mode:** run it from a fresh clone whose `HEAD` is the candidate.
 - **Why not the everyday clone:** git leaves ignored files and submodule folders behind when it switches back to the default branch. A leftover submodule named `json`, in `scripts/oversight/` or at the root, then runs as code when a panel script imports `json` (CWE-427; Codex: **high**, architect: medium, because someone must first fill in a PR's submodules). Reproduced in a reused clone. In a new worktree of the same clone it is gone. The state folder is shared between worktrees, but no code is loaded from it.
-- **Fits #2287:** that rule forbids running tools from a PR's worktree. This one holds the default branch. S3 says so in `hos-review-pr.md`.
-- **S3 removes what leads people to the PR's branch.** The PR number becomes required, because guessing it only works on that branch. `run_review_chain.sh --pr` prints the panel command instead of starting the panel.
-- **This is a rule for the operator, not a check.** The PR author could edit a check inside `run_panel.sh`, so none is added.
+- **What a linked worktree still shares with the everyday clone:** git's `config`, `hooks/` and `info/` (and the objects and branches). A hook there does run when the worktree is made (reproduced). No branch can write to these, only the operator's account, which is out of scope (section 2). A fresh clone shares none of them.
+- **Fits #2287:** that rule forbids running tools from a PR's worktree. This one holds the default branch. S3 says so in `hos-review-pr.md`, and removes what leads people to the PR's branch: the PR number becomes required, because guessing it only works on that branch. `run_review_chain.sh --pr` prints the panel command instead of starting the panel.
+- **This is a rule for the operator, not a check.** The PR author could edit a check inside `run_panel.sh`, so none is added. It takes effect when ScottThurlow approves the S3 code PR. It narrows the "in which clone" part of ADR-1340 ESC-2; who runs the release panel and what it may cost stay open there.
 - **Still open:** the leftover submodule in every other HOS tool that runs from a reused clone (same two ratings, to be recorded on #2752). It doesn't block a release panel.
 - **Cost in PR mode, reproduced:** `ip_check.py` reads files from disk. From the default branch it returns a clean result for a file that the PR adds. S3 therefore prints in the panel summary that `ipcheck` did not read the PR's version. The same check still runs as a validator before the PR opens. **Medium**, open under #2752 item 14.
 
-**D9. The owner approves changes to the panel itself.** Today no human has to approve a change to the exclusion list. Reproduced: a list that names itself and a changed file hides both, and the verdict and `--verify` both say PASS (CWE-345, **high**). `--verify` reads the candidate's list too, so it only shows that the list didn't change after the run. This is older than #2735.
+**D9. The panel loads code from this repository only from places where the owner approves every change.** Today that isn't so. The list or any script below could be changed by a merged PR that no human approved:
 
-- **Fix, slice S0:** add five files to `scripts/framework/protected_surfaces.txt`: `scripts/run_panel.sh`, `scripts/run_release_panel.sh`, and `panel_logic.py`, `release_panel_logic.py` and `release_panel_exclusions.txt` in `scripts/oversight/`. ADR-1935 already lists all five; its change is waiting for the owner. The mechanism exists, so no code is added.
-- **Why not the last tag's list:** `v0.6.0` has none, and a needed exclusion would only work one release later.
-- **Not misused so far:** the list has one commit and its patterns equal those in ADR-1340 AD-3. The S0 PR checks this again.
-- **Still open:** merged code can add a file under `scripts/oversight/` that has the name of a Python module and so runs inside the panel. Its PR gets the normal review, but not the owner's. **Medium** (part of Codex's high), to be recorded on #2752. It doesn't block a release panel.
+| What a release run uses from the repository | Owner approves today? |
+|---|---|
+| Exclusion list, `run_release_panel.sh`, `run_panel.sh`, `panel_logic.py`, `release_panel_logic.py` | No |
+| 19 validators (`ip_check.py` is one), the semgrep rules, `lib/detect_stack.sh`; in PR mode also `validation_logic.py` | No |
+| A new Python file named like a standard module, in `scripts/oversight/`, in `scripts/` or at the root | No |
+| `run_validators.sh`, `schema.py`, `ensure_venv.sh`, `run_with_retry.sh`, `vendor_invoke.sh`, the audit log helpers, `gates/`, `scripts/framework/`, `bootstrap/` | Yes |
+
+**Effect** (CWE-345, CWE-427; **high** for Codex and the architect; revision 4 said medium for new files only). A list that names itself and a changed file hides both, and verdict and `--verify` say PASS (reproduced). The validators run after the parts are written and before they are read, so an edited one could change the parts, or the script that writes the verdict.
+
+- **S0 protects the places:** `scripts/oversight/**`, `scripts/run_panel.sh` and `scripts/run_release_panel.sh` go into `protected_surfaces.txt`. A folder rule also covers new files; a list of names doesn't. No code is added.
+- **S0b closes every other place:** no Python that a panel run starts looks in the repository root. Inline Python (`-`, `-c`, `-m`) starts with `-I` in `run_panel.sh`, `run_validators.sh`, `lib/audit_log.sh` and `bootstrap/get_app_token.sh`, which runs with the login token at hand. `PYTHONSAFEPATH`, used in `run_validators.sh` today, does nothing before Python 3.11, and HOS allows 3.10. `release_panel_logic.py` appends `scripts/framework` to its path instead of inserting the root.
+- **Cost for the owner:** in 90 days, 153 of 323 merges to `main` touched a protected file. S0 adds 17, about 6 a month. Protecting only the files that run today would add 8, but would let a new file in; revision 4's five files would add 1. ADR-1935 would leave 8 files in `scripts/oversight/` unprotected. S0 goes further there, and #1935 must keep the folder rule.
+- **Not chosen:** `-I` alone, because it doesn't stop an edited validator; making the parts after the validators, because code that has run as the operator can change anything later; the last tag's list, because `v0.6.0` has none.
+- **What this doesn't give.** The approval is a person reading a diff, not a proof. `claude` still loads the hooks in `.claude/settings.json` until #2752 item 6 lands. Code merged before S0 had only the normal review: **still open** (Codex's high; architect: medium) until the owner approves the S0 PR. That PR lists every commit since `v0.6.0` to the files in the "No" rows, and shows that the exclusion patterns still equal ADR-1340 AD-3 and that no file has a standard module's name (true today).
 
 ## 4. Interfaces
 
@@ -115,8 +125,7 @@ The "can edit the script" argument is used in two places only, and never to skip
 1. Derive the range with `derive_range`. Refuse if it is not `OK`, or if it differs from `--base` and `--head`.
 2. Make the patch with `release_patch` (options as at `3afc8df88`). They include `--text`, so git never writes "Binary files differ" in place of a change; step 3 then refuses real binary content.
 3. Refuse an empty patch, paths that don't match the reviewed list, a section count that doesn't match, NUL bytes and text that isn't UTF-8.
-4. Split the same bytes with `panel_logic.chunk_diff`, imported and not copied.
-   Also refuse if any of the output files below already exists, so parts from an earlier run are never reused.
+4. Split the same bytes with `panel_logic.chunk_diff`, imported and not copied. Also refuse if any of the output files below already exists, so parts from an earlier run are never reused.
 5. Only then write `reviewed-files.txt`, `pr.diff`, `chunks/chunk-NNN.diff` and `chunks/chunk-manifest.json`, in today's formats, with the manifest last.
 
 Exit 0 means that everything is written. Every other exit means "refused" and stops the caller, with the reason on stderr. Callers must not read a meaning into the number. Files may be left behind after a crash, but without a manifest nothing uses them.
@@ -128,7 +137,8 @@ Exit 0 means that everything is written. Every other exit means "refused" and st
 | Release | S1 | `PANEL_RUN_DIR` is required and must be an existing folder; without it the panel stops. Sampling is off. |
 | Release | S2 | `panel_fetch_diff` calls `prepare`, and fills `REVIEWED` and `CHANGED_FILES` from `reviewed-files.txt`. The second `derive-range` call and its comparison in shell go away. |
 | Both | S2 | The `chunk-diff` line becomes a call to `panel_chunk_diff`. PR mode runs the same command as today. Release mode requires `chunks/chunk-manifest.json` and stops without it. |
-| Both | S2 | Exports `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, from `3afc8df88`, for the validators and `ip_check.py`. |
+| Both | S0b | The three inline Python scripts start with `python3 -I -` (D9). |
+| Both | S2 | Exports `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, from `3afc8df88`, for the validators and `ip_check.py`. PR mode changes too; ADR-1340 (d7) allows it. |
 | PR | S3 | New `--context <file>` (D3). Any refusal or failed read stops the panel. With no flag, the panel says that no context was given and goes on. With `--release-range` it is a usage error. |
 | PR | S3 | The PR number is required, also with `--record` and `--reset`. The summary comment says that `ipcheck` did not read the PR's version of the files. |
 | PR | S4 | Run folder, ledger, salt and sample log move to the state folder. `--record` and `--reset` keep their form. |
@@ -139,12 +149,12 @@ No new argument-length risk: the file list reaches `jq` with `--rawfile`, and `a
 
 - Creates the run folder after the range is derived and exports its absolute path as `PANEL_RUN_DIR`. It prints the path, as today.
 - `compose` needs no new argument: `run.run_dir` is the run folder itself.
-- Exit codes keep their numbers. Exit 5 gains two reasons: `run-dir-failed` and `compose-failed`. `run-dir-exists` is not added.
-- A refusal by `prepare` still ends as `panel-artifact-missing`, with the real reason above it (#2752 item 16 stays open).
+- Exit codes keep their numbers. Exit 5 gains two reasons: `run-dir-failed` and `compose-failed`. `run-dir-exists` is not added. A refusal by `prepare` still ends as `panel-artifact-missing`, with the real reason above it (#2752 item 16 stays open).
 
 ### `run_review_chain.sh --pr <N>` (S3)
 
-Validators and second review run as today. Step 3 then prints the commands that make the worktree (D8) and change into it, then `bash scripts/run_panel.sh <N>`, and a line that says to add `--context <absolute path>` if there is a context file. It starts nothing and writes no "panel done" marker. The exit code is 0 if the earlier steps passed. `--dry-run` prints the same.
+Validators and second review run as today. Step 3 then prints one command, joined with `&&` so that a failed step stops the rest. `<root>` is the absolute path from `git rev-parse --show-toplevel`, and paths are printed with `printf %q`: `cd <root> && git fetch origin && git worktree add --detach <root>/../panel-pr<N> origin/main && cd <root>/../panel-pr<N> && bash scripts/run_panel.sh <N>`.
+If the folder exists, `git worktree add` fails and no panel starts. For a second round on the same PR it therefore also prints: `cd <root>/../panel-pr<N> && git fetch origin && git checkout --detach origin/main && bash scripts/run_panel.sh <N>`. That is only for a worktree made by the first command, in which no PR branch was checked out; otherwise remove the folder and start again. A last line says to add `--context <absolute path>` if there is a context file. It starts nothing and writes no "panel done" marker. The exit code is 0 if the earlier steps passed. `--dry-run` prints the same.
 
 ## 5. What happens to each finding
 
@@ -160,7 +170,7 @@ Severity is as reported; where the architect disagrees, both ratings stand. "Moo
 | #2759 F1: the run folder's parent can be a link or be replaced | High | **Fixed** for other accounts and for anything a branch can hold, S1 (release) and S4 (PR). The same holds for the runner opening the verdict and body again by path (S1). The operator's own account is out of scope. |
 | #2735, first ruling `2735 A`: the context file is a link to a local file, which then goes to the vendors (CWE-59) | High | **Fixed**, S3: links are refused (D3) |
 | Both F2: a PR opened with its own review unresolved | n/a | Process, see section 6 |
-| `GIT_INDEX_FILE` hides a tracked context file (CWE-345), item 28; leftover submodule at `.claudetmp/oversight` (CWE-345), item 29 | High (Codex); SHOULD_FIX | **Moot**, S3 |
+| `GIT_INDEX_FILE` hides a tracked context file (CWE-345), item 28; leftover submodule at `.claudetmp/oversight` (CWE-345), item 29 | Item 28: high (Codex). Item 29: SHOULD_FIX | **Moot**, S3 |
 
 ### #2735 gap list
 
@@ -176,10 +186,9 @@ Severity is as reported; where the architect disagrees, both ratings stand. "Moo
 |---|---|---|
 | 1, 2, 5 | High | **Still open. All three must land before the first real release panel,** because each can turn a must-fix into a PASS. |
 | 4 (a must-fix from one reviewer still gives PASS) | Medium | **Still open, and needs a ruling by ScottThurlow** before the first real release panel (section 10) |
-| 3, 7, 8, 13 | Medium | **Still open** |
+| 3, 7, 8, 11, 13 | Medium | **Still open** |
 | 9, 14 (exclusion list, scripts and files read from the working tree) | Medium / Low | **Still open.** A fresh clone (D8) avoids both in release runs. In PR mode, 14 is now medium for `ipcheck` (D8). |
 | 6 (reviewer CLIs start in the repository) | Medium, now high in both modes | **Still open.** Must land before the first real release panel (section 2). |
-| 11 (diff not marked as untrusted) | Medium | **Still open** |
 | 10, 15, 16, 20, 22 | Low | **Still open** |
 | 21 (shallow file added late; committed salt) | Low | Salt: **fixed**, S4. Shallow file: **still open**. |
 | 12 (diff swapped; verdict not tied to the bytes) | High (Codex) | **Moot** for the swap (S2). No hash (D5). |
@@ -201,10 +210,11 @@ All findings on revision 2 were answered in revision 3. One stays **open**: the 
 
 | Finding | Severity | Result |
 |---|---|---|
-| The candidate supplies its own exclusion list (CWE-345) | High (Codex) | **Fixed**, S0 (D9). Residual in D9. |
-| A leftover submodule runs as code (CWE-427) | High (Codex) | **Fixed** for the panel by D8, S3. **Still open** for other tools. |
-| Reviewers can read local files and their findings are posted (CWE-200) | High (Codex) | **Still open** until #2752 item 6; must land before the first real release panel. The login file needs a ruling (section 10). |
+| The candidate supplies its own exclusion list (CWE-345), and other code the panel runs (CWE-345, CWE-427) | High (Codex and architect) | **Fixed** for changes merged after S0 and S0b (D9). Code merged before S0: **still open**, high (Codex), medium (architect), until the owner accepts it with the S0 PR. |
+| A leftover submodule runs as code (CWE-427) | High (Codex), medium (architect) | **Fixed** for the panel by D8, S3, if the operator follows it. **Still open** for other tools, same two ratings. |
+| Reviewers can read local files and their findings are posted (CWE-200) | High (Codex); architect: medium in release mode, high in PR mode | **Still open** until #2752 item 6; must land before the first real release panel. Login and settings files need a ruling (section 10). |
 | Relative git folder; binary diffs not mentioned; PR summary change missing from the ADR; when the runner changes folder | Medium (agy) | **Fixed** in the text. The binary point was only unclear: `--text` was already required. The runner already used absolute paths, so an early start in a subfolder didn't fail; changing folder at the start is simpler. |
+| Round 3 on revision 4: dummy-secret proof can pass by accident; trusted checkout settles part of ESC-2; two exports in PR mode; D17; worktree commands | SHOULD_FIX to NIT | **Fixed** in the text (section 2, D8, section 4, S4, ADR-1340 (d5) to (d7)) |
 | Exit codes of `prepare`; item 6 "out of scope"; path rule of `--context`; `run_review_chain.sh` interface | Low (agy) | **Fixed** in the text |
 
 ## 6. Slices
@@ -213,17 +223,18 @@ Each slice starts from fresh `main`. Nothing at `3afc8df88` is merged as it stan
 
 | Order | Slice | Reuse from `3afc8df88` | Leave behind |
 |---|---|---|---|
-| **S0** | The five files of D9 in `protected_surfaces.txt`, and `CODEOWNERS` regenerated. The PR shows that the list's patterns still equal those in ADR-1340 AD-3. About 3 files. | Nothing | n/a |
+| **S0** | The three entries of D9 in `protected_surfaces.txt`, `CODEOWNERS` regenerated, the same entries in `docs/AGENT-IDENTITY.md` section 9.0, and tests that list a validator as unprotected. The PR shows what D9 asks for. About 5 files. | Nothing | n/a |
+| **S0b** | Repository root off Python's path (D9): the four shell scripts, `release_panel_logic.py`, tests. About 7 files. | Nothing | n/a |
 | **S1** | Release run folder, no sampling, `compose` exit check, working directory. `run_release_panel.sh`, a few lines of `run_panel.sh`, tests. About 5 files. | The `compose` check (exit code against `result`) and its tests; the printed remedy for `NO_TAG` | `run-dir-exists`; `mkdir -m 700` in both scripts |
 | **S2** | `prepare`. `release_panel_logic.py`, `run_panel.sh`, tests. About 7 files. | `run_git`, `changed_files`, `release_patch` with all its options (also `--no-color`), the path and section checks, the text checks, the two exports, `--rawfile`, and their tests, also for a swapped file name (#2735 item 13), a long file list and a file that becomes a folder | `patch` and `check-diff`; the second patch and byte comparison; the run-from-root refusal |
 | **S3** | `--context`, required PR number, trusted checkout. `run_panel.sh`, `panel_logic.py`, `run_review_chain.sh`, `oversight-orchestrator.md` and `hos-review-pr.md` (written by the worker session), the `[PR#]` in the closing text of `bootstrap/hos_install.sh` (now `<PR#>`), runbook, METHODOLOGY, `DECISIONS.md`, tests. About 12 files. | `read-context` from the point where it opens the folders, with its tests for links, pipes and swaps; the rule that release mode loads no context | Its search and its tracked-file test |
-| **S4** | PR mode's files move to the state folder. Path lines of `run_panel.sh`, runbook, pointers in SPEC-78, tests. About 5 files. | Nothing | n/a |
+| **S4** | PR mode's files move to the state folder. Path lines of `run_panel.sh`, runbook, pointers in SPEC-78, a `DECISIONS.md` entry (D17 places the salt in `.ai-local/sample.salt`), tests. About 6 files. | Nothing | n/a |
 
-S0 goes first, so that the owner approves every later change to the panel. S2 needs S1, and S4 needs S1's folder. S3 stands alone. **#2752 item 6 is its own slice and should come right after S0:** of the gaps a PR author can reach today it goes furthest, because it leads to the operator's account. It touches none of the same lines.
+S0 goes first, so that the owner approves every later change to the panel. S0b needs only S0. S2 needs S1, and S4 needs S1's folder. S3 stands alone. **#2752 item 6 is its own slice and should come right after S0:** of the gaps a PR author can reach today it goes furthest, because it leads to the operator's account. It touches none of the same lines.
 
-**Between slices** nothing on `main` gets worse. After S1 the diff is still opened twice, but in a folder no branch can reach. Until S3, a release run can still pick up an unrelated step's context file. Until S3, PR mode still searches for a context file and follows a link there, and the runbook doesn't mention D8. Until S4, the two highs in PR mode stay open in the code. All of this is so today. From S3 to S4, PR mode's output and ledger lie in the panel's own worktree, so keep it while the PR is open. The installer still makes `.ai-local/panel` and a salt that nothing reads after S4; harmless, to be removed with #2635.
+**Between slices** nothing on `main` gets worse. Until S0b, a merged file at the root can still run inside the panel. After S1 the diff is still opened twice, but in a folder no branch can reach. Until S3, a release run can still pick up an unrelated step's context file. Until S3, PR mode still searches for a context file and follows a link there, and the runbook doesn't mention D8. Until S4, the two highs in PR mode stay open in the code. All of this is so today. From S3 to S4, PR mode's output and ledger lie in the panel's own worktree, so keep it while the PR is open. The installer still makes `.ai-local/panel` and a salt that nothing reads after S4; harmless, to be removed with #2635.
 
-**First real release panel:** only after S0, S1, S2, S3 and #2752 items 1, 2, 5 and 6, and the two rulings in section 10. It runs from a fresh clone. S4 is not needed for it.
+**First real release panel:** only after S0, S0b, S1, S2, S3 and #2752 items 1, 2, 5 and 6, and the two rulings in section 10. It runs from a fresh clone. S4 is not needed for it.
 
 **What differs next time:**
 
@@ -236,30 +247,29 @@ S0 goes first, so that the owner approves every later change to the panel. S2 ne
 Every test marked **(R)** must fail when the fix is reverted. No test may start a real vendor CLI. `TMPDIR` points inside the test folder.
 
 **S0**
-- **(R)** A change to any of the five files needs the owner's approval. `CODEOWNERS` is current.
+- **(R)** A change to each unprotected file in D9's table, and a new `scripts/oversight/json.py`, needs the owner's approval. `CODEOWNERS` is current.
+
+**S0b**
+- **(R)** One planted file per route (`glob.py`, `json.py` and `hashlib.py` at the root, `scripts/framework.py`): a run with stub CLIs, one retried, loads none of them, in both modes, in `compose`, in `--verify` and when a token is made. The retry is still logged. No inline Python in the four shell scripts starts without `-I`.
 
 **S1**
 - **(R)** `compose` writes a PASS and then crashes: exit 5, `compose-failed`, nothing printed from the file, nothing posted.
 - **(R)** Exit code and `result` disagree, in both directions: the same.
 - **(R)** On a fresh clone, and with `.ai-local` as a link to another folder, a MEDIUM release run finishes and creates nothing in `.ai-local` or behind the link.
-- The run folder lies under `.git/hos/panel/release`, has mode 700 with umask 0, and is still there after PASS, FAIL and a crash. `mktemp` fails: `run-dir-failed`, and the panel never starts.
-- Called from a subfolder, and from a linked worktree: right working directory, and `PANEL_RUN_DIR` and `run.run_dir` are the same absolute path. `--verify` works from a subfolder too. Release mode without `PANEL_RUN_DIR` stops. PR mode keeps its folder name.
+- The run folder lies under `.git/hos/panel/release`, has mode 700 with umask 0, and is still there after PASS, FAIL and a crash. `mktemp` fails: `run-dir-failed`, and the panel never starts. Called from a subfolder, and from a linked worktree: right working directory, and `PANEL_RUN_DIR` and `run.run_dir` are the same absolute path. `--verify` works from a subfolder too. Release mode without `PANEL_RUN_DIR` stops. PR mode keeps its folder name.
 
 **S2**
 - **(R)** `pr.diff` is changed after `panel_fetch_diff` returns: the parts sent to the reviewers still hold the original line. This fails if release mode goes back to splitting the file.
 - **(R)** One test each for a hidden submodule change, a replaced object, a graft, a forged commit-graph, `color.diff=always`, NUL bytes and text that isn't UTF-8. A text file marked `binary` in `.gitattributes` is shown in full.
 - **(R)** A file that became a folder with an excluded file in it, and a section count that doesn't match, are refused.
 - **(R)** A reviewed list longer than 128 KiB reaches `panel-release.json` complete.
-- `compose` fails a list with the right count but one wrong name.
-- Release mode without a manifest stops before any reviewer. Any refusal writes nothing. An existing manifest is refused.
-- On one fixture, `prepare` writes the same parts as `chunk-diff`. PR mode's command line is unchanged.
-- HEAD or the tag moved after the pin: refused.
+- `compose` fails a list with the right count but one wrong name. Release mode without a manifest stops before any reviewer. Any refusal writes nothing. An existing manifest is refused. On one fixture, `prepare` writes the same parts as `chunk-diff`. PR mode's command line is unchanged. HEAD or the tag moved after the pin: refused.
 
 **S3**
 - **(R)** A context file is committed on the PR branch and no flag is given: its text is in no prompt. Repeat with a leftover submodule folder.
 - **(R)** `--context` with a link to a file outside the clone, a link to a file inside it, and a linked `.claudetmp` or `oversight` folder: each refused, and no reviewer starts. A pipe is refused without waiting. The link cases also run with `--dry-run`, and an unexpected exit from the reader stops the panel (#2752 items 23 and 27).
 - With the flag, exactly that file is used, even when a higher step exists. Refused: a handoff file name, a missing file, `foo.claudetmp/oversight/step1-panel-context.md`, `.claudetmp/oversight/step1/x-panel-context.md`, and `--context` in release mode. A path that starts with `.claudetmp/` works.
-- Without a PR number the panel stops, also when the current branch has a PR. `run_review_chain.sh --pr` prints the command, exits 0, starts no panel and writes no marker.
+- Without a PR number the panel stops, also when the current branch has a PR. `run_review_chain.sh --pr` prints both commands with absolute paths, also from a subfolder, exits 0, starts no panel and writes no marker. If the fetch fails or the folder exists, the first printed command starts no panel.
 - **(R)** A clone holds a leftover submodule `json` in `scripts/oversight` and at the root. The panel, started from a new worktree made with the printed commands, doesn't run it.
 - The command in `oversight-orchestrator.md` names the file it has just written, with its absolute path. The PR summary says what `ipcheck` did not read.
 
@@ -272,9 +282,8 @@ Every test marked **(R)** must fail when the fix is reverted. No test may start 
 
 Written with this approval, so that no code slice carries a design change:
 
-- **ADR-1340 AD-1, carve-out (d):** splitting by mode (S2), `--context` and the PR number (S3), the state folder (S1, S4), required limits for the CLIs and proof that they can't read local files (#2752 item 6), trusted checkout, the threat model, and what must land before the first real release panel.
-- **ADR-1340 AD-3:** the owner approves changes to the list and to the panel's scripts (S0).
-- **ADR-1340 AD-4 and AD-6:** `run.run_dir` names the run folder in the state folder, no field is added; no sampling in release mode.
+- **ADR-1340 AD-1, carve-out (d):** splitting by mode (S2), `--context` and the PR number (S3), the state folder (S1, S4), required limits for the CLIs and proof that they can't read local files (#2752 item 6), trusted checkout (S3), the two exports in PR mode (S2), Python without the repository root (S0b), the threat model, and what must land before the first real release panel.
+- **ADR-1340 AD-3:** the owner approves changes to the list, the panel's scripts and all of `scripts/oversight/` (S0). **AD-4 and AD-6:** `run.run_dir` names the run folder in the state folder, no field is added; no sampling in release mode.
 - **TECHNICAL-DESIGN-1340:** "superseded in part" pointers in sections 1.8, 2.2, 2.5, 3.0, 3.1, 3.2, 3.4, 3.5, 3.6 and 3.7.
 
 **Sign-offs.** The #1340 sign-offs stand for the engine, the verdict contract and `--verify`. Sign-offs written for `3afc8df88` do not carry over; every slice needs its own.
@@ -288,16 +297,16 @@ Run on 2026-12-29 with git 2.53.0 and bash 5.3.9 in a scratch folder, using the 
 | Question | Result |
 |---|---|
 | Does a swap between check and split get through today? | **Yes:** both steps exit 0 and the parts lack the removed line. With `prepare` the parts keep it. |
-| Does `prepare` give the same output on a real range? | Yes. `v0.6.0` to the current `main`: 793 files, 22 MB, 957 parts, byte-identical to the three-step route. 0.7 s against 1.0 s. |
-| Can a branch put anything under `.git/hos`? | No. git refuses `.git` and `.GIT` paths in the index and at checkout, and a submodule name with `..`. |
-| Does the state folder survive `git clean -xdff`, and is it the same from a linked worktree? | Yes, both. Its `mktemp` folder has mode 700 with umask 0. |
+| Same output from `prepare` on a real range? | Yes. `v0.6.0` to the current `main`: 793 files, 22 MB, 957 parts, byte-identical to the three-step route. 0.7 s against 1.0 s. |
+| State folder: can a branch put anything there? Does it last? | No: git refuses `.git` and `.GIT` paths and a submodule name with `..`. It survives `git clean -xdff`, is the same from a linked worktree, and its `mktemp` folder has mode 700 with umask 0. |
 | Do links in PR mode's `chunks` folder lose text on `main`? | Yes. With two links to one file, the first part's text is gone and the exit code is 0. |
 | Does a leftover submodule named `json` run as code? | In a reused clone yes, from `scripts/oversight` and from the root. In a new worktree of that clone, no. |
-| Can the exclusion list hide itself? | Yes. Verdict and `--verify` both PASS; the comment shows the patterns, but no names of hidden files. |
+| Exclusion list, and modules planted at `dc940f6a6` (D9)? | The list can hide itself; the comment shows the patterns, but no names of hidden files. A module at the root runs through `python3 -`, `python3 -c` and `audit_log.sh`, and `scripts/framework.py` through `release_panel_logic.py`. With S0b's change none of them runs. Tried per route, not in a full panel run. |
+| Owner's cost, and the printed worktree commands? | Cost: counted per merge on `main`, 2026-09-30 to 2026-12-29 (last 30 days: 6 of 97). Commands: in a throwaway repository they work from a subfolder; with an existing folder the first stops and the second updates the worktree. |
 | Does the reader in D3 refuse links? | Yes: file outside, file inside, both folders, a pipe. |
 | `ip_check.py` for a file that isn't on disk? | Score 0, no findings, exit 0. |
 
-**Only read, not run:** the vendor calls, the threat from another account, macOS and bash 3.2. The restriction flags were checked in each CLI's `--help` only; their effect is for item 6 to prove. The 957 parts would mean 2,871 reviewer calls at HIGH; that cost is not part of this design.
+**Only read, not run:** the vendor calls, the threat from another account, macOS and bash 3.2, and an edited validator that changes the parts (from the order of the calls). The restriction flags were checked in each CLI's `--help` only; their effect is for item 6 to prove. The 957 parts would mean 2,871 reviewer calls at HIGH; that cost is not part of this design.
 
 ## 10. Rulings
 
@@ -305,15 +314,15 @@ Run on 2026-12-29 with git 2.53.0 and bash 5.3.9 in a scratch folder, using the 
 - **Two decisions by the human-proxy are replaced.** They were made under #2654 ruling 3: the byte comparison and the "git tracks it" refusal. A third, leaving the second read of the diff to #2752, was withdrawn by the human-proxy on PR #2759 (2026-12-29 11:04Z). That comment also asks to fix the second read, `GIT_INDEX_FILE` and the leftover submodule, unless a redesign makes them moot; this one does. The findings are answered in section 5. The ruling to refuse links and the hardened reader both stay.
 - **Two rulings are needed from ScottThurlow. They block no slice, only the first real release panel.**
   1. **#2752 item 4.** If one reviewer reports a must-fix (`tier1`) and no other reviewer reports it, does the release fail? Today it passes: ADR-1340 counts only findings that two reviewers share. **Recommendation: fail.** The cost is that one false alarm stops a release until someone deals with it, and release mode has no way to do that yet.
-  2. **Login files (#2752 item 6).** Each reviewer program needs its own login file, so hostile text in the reviewed code might get it to put that login into a finding that the panel posts on GitHub. Is that risk acceptable for release panels? **Recommendation: yes, for merged code only,** once tests show that the reviewers can read none of your other files. The question falls away for a CLI whose reviewer can't read its login file.
+  2. **Login and settings files (#2752 item 6).** Each reviewer program needs its own login file, and its settings file may hold a token too. Hostile text in the reviewed code might get the reviewer to put that login or token into a finding, which the panel posts on GitHub. If tests show that a reviewer can read none of your other files but can still read these, may it run (a) in release panels, which review merged code only, and (b) in PR panels on a PR from someone you don't trust? **Recommendation: (a) yes, (b) no.** The warning in section 2 stays until you say otherwise. The question falls away for a CLI whose reviewer can't read any file with a token.
 
 ## Human Review Required
 
 RISK: HIGH. This is the input to a release gate.
-CONFIDENCE: HIGH for S0, S1 and S2, MEDIUM for S3 and S4.
-CHANGE CLASS: S0, S1 and S2 additive; S3 and S4 structural, because they change a public command and where files are kept.
+CONFIDENCE: HIGH for S0, S0b, S1 and S2, MEDIUM for S3 and S4.
+CHANGE CLASS: S0, S0b, S1 and S2 additive; S3 and S4 structural, because they change a public command and where files are kept.
 
-- **S0, at its code PR:** from then on every PR that changes one of the five panel files needs ScottThurlow's approval. Approving the PR accepts that.
-- **S3, at its code PR:** the panel no longer finds a context file by itself, the PR number is required, and `run_review_chain.sh --pr` no longer starts the panel. Approve or refuse these changes. The PR body must state them. `pm-agent` confirms them before S3 is coded.
+- **S0, at its code PR:** from then on every PR that changes `scripts/oversight/` or the two panel scripts needs ScottThurlow's approval: about 6 more PRs a month. Approving the PR accepts that, and the panel code merged before it (D9). **Recommendation: approve.** Protecting only the files that run today costs about 3 a month, but lets a new file in.
+- **S3, at its code PR:** the panel no longer finds a context file by itself, the PR number is required, `run_review_chain.sh --pr` no longer starts the panel, and the panel runs from a trusted checkout: a new worktree of `main` for a PR, a fresh clone for a release (D8, narrows ESC-2). Approve or refuse these changes. The PR body must state them. `pm-agent` confirms them before S3 is coded.
 - **S4, at its code PR:** PR mode's output and ledger move from `.ai-local/panel` to `.git/hos/panel`, and old ledgers are not taken over. Same procedure.
-- **Before the first real release panel:** the two rulings in section 10, and the panel's length and cost. 957 parts mean 2,871 calls, one after another. ADR-1340 ESC-2 covers the second question.
+- **Before the first real release panel:** the two rulings in section 10, and the panel's length and cost. 957 parts mean 2,871 calls, one after another. ADR-1340 ESC-2 covers the second question, and who runs it.

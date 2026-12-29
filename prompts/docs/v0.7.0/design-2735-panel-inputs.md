@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md` (new), `docs/v0.7.0/ADR-1340-release-panel.md` (AD-1 carve-out (d), AD-3, AD-4, AD-6), `docs/v0.7.0/TECHNICAL-DESIGN-1340-release-panel.md` (pointers) |
-| **Description** | Design review after two overseer bounces (PRs #2753 and #2759). Answer: redesign, in five code slices |
+| **Description** | Design review after two overseer bounces (PRs #2753 and #2759). Answer: redesign, in six code slices |
 | **Date** | 2026-12-29 |
 | **Model** | claude-opus-5-6 |
 | **Risk level** | HIGH (design for the input of a release gate; documents only in this PR) |
@@ -23,3 +23,5 @@ The 2026-12-26 ruling on #2209 sends a slice with two overseer bounces to the de
 6. **The three reviewers, round 2,** on revision 3. Result: approved.
 7. **Outside review (`agy`, Codex)** of revision 3. Result: request_changes, three highs from Codex.
 8. **`architect`, round 3.** Verify each point and rule on all of them in one pass. Decide who approves the exclusion list, whether a new worktree removes leftover submodules, and what proof is needed that reviewers can't read local files. Keep both ratings where the architect disagrees with a vendor. No wider scope. Result: revision 4, approved.
+9. **The three reviewers, round 3, with the architecture sign-off,** on revision 4. Result: two approved (`code-reviewer`, `reliability-reviewer`), two CONDITIONAL (`security-reviewer`, architecture).
+10. **`architect`, round 4.** Correct only the points raised in entry 9, after verifying each. Give one rule for all code the panel runs, with its cost in approvals, and don't claim more than it gives. Widen nothing else. Result: revision 5, approved by the architect; not reviewed yet.
