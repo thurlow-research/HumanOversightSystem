@@ -267,3 +267,25 @@ CHECK, side by side, each command near a minute, at most 3 processes, scratch on
 Then attack the helper yourself for a few minutes: any PR-made tree where it accepts a path whose opened file is not the
 tracked file. Reply in under 200 words, including any such case.
 ```
+
+## Round 6 brief
+
+After the security re-check of round 5.
+
+```
+Issue #2747 part 2, slice S1, round 6: one security fix. Head 3c2fe6174. Do not commit, switch branches, stash, or use
+git checkout/restore/reset. Edit only the two files named. Never call a vendor CLI. Add nothing else.
+1. scripts/oversight/lib/changeset.sh, _hcs_ends_at_tracked: the tracked decoy can be the link itself. x.sh is a link
+   whose text is s/ x15 + <e x250>/../ + ../ x15 + x.sh; realpath overflows and returns the repo's own x.sh, which is
+   tracked, and samefile(x.sh, x.sh) is true, while the kernel opens ../x.sh. Replace
+       os.path.samefile(path, real)
+   with
+       os.path.samestat(os.stat(path), os.lstat(real))
+   and make the comment say it: the file opened must be the one at that name, and that name must not be a link.
+2. tests/oversight/test_shell_gates_input.py: that self-referential case (accepted on the present code, then
+   refuse-link), reusing the long-path test's helper; and, from a subfolder, a link ../target to a tracked file: file
+   (kills the mutant that drops normpath).
+CHECK side by side: pytest on tests/oversight/test_shell_gates_input.py and test_gate_arg_grammar.py; the Python body
+compiles on docker python:3.9-slim; bash -n on docker bash:3.2; black and flake8 (100); in a scratch copy, putting back
+samefile and dropping normpath each fail a test. Reply in under 120 words.
+```

@@ -309,8 +309,10 @@ _hcs_crosses_link() {
 
 # True if the path, with every link followed, is a file in this repository's
 # index. Any failure (no python3, no git, no repository) is false.
-# samefile: past the path length limit realpath can name another file than the
-# one opened. Exact name: a pathspec also matches the entries below it.
+# samestat: past the path length limit realpath can name another file than the
+# one opened, even the link itself; the file opened must be the one at that name,
+# and that name must not be a link. Exact name: a pathspec also matches the
+# entries below it.
 _hcs_ends_at_tracked() {
     python3 -I -c 'import os, subprocess, sys
 path = sys.argv[1]
@@ -318,7 +320,7 @@ real = os.path.realpath(path)
 cmd = ["git", "--literal-pathspecs", "ls-files", "-z", "--", real]
 out = subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout
 names = {os.path.normpath(os.path.join(os.getcwdb(), n)) for n in out.split(b"\0") if n}
-sys.exit(not (os.path.samefile(path, real) and os.fsencode(real) in names))' "$1" >/dev/null 2>&1
+sys.exit(not (os.path.samestat(os.stat(path), os.lstat(real)) and os.fsencode(real) in names))' "$1" >/dev/null 2>&1
 }
 
 # hos_changeset_path_kind <path> — prints one word and returns 0:

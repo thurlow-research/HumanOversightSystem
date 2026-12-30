@@ -6,6 +6,7 @@ Linux only: one case reads /proc/self/mem, which opens and then fails to read.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -224,10 +225,10 @@ def _make_link(root: Path, kind: str, path: Path) -> None:
 # ── hos_changeset_path_kind ──────────────────────────────────────────────────
 
 
-def _kind(cwd: Path, path: str) -> str:
+def _kind(cwd: Path, path: str, **extra: str) -> str:
     script = 'set -euo pipefail; source "$1"; hos_changeset_path_kind "$2"'
     cmd = ["bash", "-c", script, "bash", str(_OVERSIGHT / "lib" / "changeset.sh"), path]
-    res = _finish(_spawn(cmd, cwd, _env(cwd)))
+    res = _finish(_spawn(cmd, cwd, _env(cwd, extra)))
     assert res.returncode == 0, res.stderr
     return res.stdout.strip()
 
@@ -295,11 +296,15 @@ def test_path_kind_of_a_link_when_python_cannot_run(repo, tmp_path, monkeypatch)
     assert _kind(repo, "p") == "refuse-link"
 
 
-def test_path_kind_of_a_link_that_realpath_cannot_follow(repo):
-    # Past the path length limit realpath stops following links; the kernel does not.
-    long, depth = "d" * 250, os.pathconf(repo, "PC_PATH_MAX") // 250 + 1
-    _tracked(repo, "target")  # the decoy, where realpath ends
-    outside = repo.parent / "target"  # the file that is really opened
+@contextlib.contextmanager
+def _long_link(repo: Path, depth: int, hop: str, name: str):
+    """Make x.sh a link that goes `depth` long folders down and back up to `name`.
+
+    The kernel ends one folder above the repository; realpath, past the path
+    length limit, takes "hop/.." to cancel out and ends inside it.
+    """
+    long = "d" * 250
+    outside = repo.parent / name  # the file that is really opened
     outside.write_text("outside\n")
     fd = os.open(repo, os.O_RDONLY)
     try:
@@ -308,15 +313,45 @@ def test_path_kind_of_a_link_that_realpath_cannot_follow(repo):
             os.symlink(long, "s", dir_fd=fd)
             fd, above = os.open(long, os.O_RDONLY, dir_fd=fd), fd
             os.close(above)
-        os.symlink(".", "e", dir_fd=fd)  # realpath takes "e/.." to cancel out
-        (repo / "x.sh").symlink_to("s/" * depth + "e/../" + "../" * depth + "target")
-
+        os.symlink(".", hop, dir_fd=fd)
+        (repo / "x.sh").symlink_to("s/" * depth + hop + "/../" + "../" * depth + name)
         assert (repo / "x.sh").samefile(outside)
-        assert _kind(repo, "x.sh") == "refuse-link"
+        yield
     finally:
         os.close(fd)
         # too deep for the fixture's walk, which names every folder by its full path
         subprocess.run(["rm", "-rf", str(repo / long)], check=True, timeout=30)
+
+
+def test_path_kind_of_a_link_that_realpath_cannot_follow(repo):
+    # Past the path length limit realpath stops following links; the kernel does not.
+    _tracked(repo, "target")  # the decoy, where realpath ends
+    depth = os.pathconf(repo, "PC_PATH_MAX") // 250 + 1
+
+    with _long_link(repo, depth, "e", "target"):
+        assert _kind(repo, "x.sh") == "refuse-link"
+
+
+def test_path_kind_of_a_link_that_realpath_takes_for_itself(repo):
+    # The folders fit inside the limit and the hop does not, so the tracked
+    # decoy is the link itself.
+    depth = (os.pathconf(repo, "PC_PATH_MAX") - len(os.fsencode(repo))) // 251
+
+    with _long_link(repo, depth, "e" * 255, "x.sh"):
+        _git(repo, "add", "x.sh")
+
+        assert os.path.realpath(repo / "x.sh") == str(repo / "x.sh")
+        assert _kind(repo, "x.sh") == "refuse-link"
+
+
+def test_path_kind_of_a_link_up_from_a_subfolder(repo):
+    _tracked(repo, "target")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "p").symlink_to("../target")
+
+    ceiling = str(repo.parent)  # the default one hides the repository from sub/
+
+    assert _kind(repo / "sub", "p", GIT_CEILING_DIRECTORIES=ceiling) == "file"
 
 
 def test_path_kind_does_not_import_from_the_repo(repo, monkeypatch):
