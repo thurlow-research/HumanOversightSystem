@@ -2,8 +2,8 @@
 """release_panel_logic.py — range derivation, exclusions, and the AD-4 verdict
 contract for the release panel (ADR-1340; TECHNICAL-DESIGN-1340-release-panel.md).
 
-One injectable git seam (`run_git`); only `prepare` writes files. No vendor-CLI
-call (`agy`, `codex`, `claude`) and no `gh` may appear anywhere in this module (AD-9 row 1,
+One injectable git seam (`run_git`); only `prepare` and `compose` write files.
+No vendor-CLI call (`agy`, `codex`, `claude`) and no `gh` may appear anywhere in this module (AD-9 row 1,
 TD-VF-6) — all GitHub I/O stays in the shell, through `bootstrap/` wrappers.
 `git` is the one permitted subprocess dependency and is confined to `run_git`
 so every AD-2 refusal and every AD-7 recomputation is unit-testable without a
@@ -159,8 +159,9 @@ def changed_files(
     Names are NUL-separated, so each keeps its real spelling (without -z git
     quotes non-ASCII names, and the quoted text matches no file).
 
-    With `paths` (each read literally), only the changes those paths select,
-    so an empty `paths` selects none. A path that is now a directory also
+    With `paths` (each read literally, relative to `cwd`; callers with names
+    from the repository root pass the root), only the changes those paths
+    select, so an empty `paths` selects none. A path that is now a directory also
     selects everything under it.
 
     Three-dot would silently change what "the release range" means between the
@@ -418,6 +419,8 @@ def release_patch(
     """The patch the reviewers get for `reviewed` in `base`..`head`, and git's
     stderr text. The patch is None, with a reason, when it could not be made.
     This holds the only copy of the options; run_git adds core.commitGraph=false.
+    The `reviewed` paths are read relative to `cwd`: callers with names from the
+    repository root pass the root.
 
     --no-renames, as in changed_files: the patch and the listed paths agree.
     --literal-pathspecs: a file named ":(exclude)x" or "*" is a name, not a
@@ -523,6 +526,12 @@ def prepare(
     out = Path(out_dir)
     if not out_dir or not out.is_dir():  # Path("") is the current folder
         raise PrepareRefused(f"--out-dir is not a folder: {out_dir}")
+    # The reviewed names are relative to the root, and git reads a path relative
+    # to its working folder.
+    code, root, error = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, strip=False)
+    cwd = root.removesuffix("\n")
+    if code != 0 or not cwd:
+        raise PrepareRefused(f"no repository root: {error or f'git exited with code {code}'}")
 
     rr = derive_range(cwd=cwd, exclusions_path=exclusions_path)
     if rr.state != "OK":
@@ -551,12 +560,17 @@ def prepare(
         if os.path.lexists(path):
             raise PrepareRefused(f"{path} already exists")
     chunk_dir.mkdir()  # outside the try: if it fails, this call wrote nothing
+    created = []
     try:
-        listed.write_bytes("".join(f"{n}\n" for n in reviewed).encode("utf-8"))
-        diff_file.write_bytes(patch)
+        names = "".join(f"{n}\n" for n in reviewed).encode("utf-8")
+        for path, data in ((listed, names), (diff_file, patch)):
+            # "x" neither follows a link nor overwrites a file made since the check.
+            with open(path, "xb") as handle:
+                created.append(path)
+                handle.write(data)
         write_chunks(chunks, manifest, str(chunk_dir))  # the manifest last
     except OSError:
-        for path in (listed, diff_file):
+        for path in created:
             with contextlib.suppress(OSError):
                 path.unlink()
         with contextlib.suppress(OSError):

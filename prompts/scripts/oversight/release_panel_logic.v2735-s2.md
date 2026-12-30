@@ -110,3 +110,17 @@ Change ONLY release_panel_logic.py and the two release panel test files. Apply u
 8. Correct four untrue comments.
 One test for each of 1 to 6, which fails when its fix is reverted.
 ```
+3. The second review (agy and Codex) of that version led to one more brief for `coder` (shortened):
+
+```
+Change ONLY release_panel_logic.py and its test file.
+1. prepare resolves the repository root with git rev-parse --show-toplevel and works from there,
+   so that it also works from a subfolder. Outside a work tree it refuses with git's reason.
+2. prepare creates reviewed-files.txt and pr.diff exclusively (mode "xb"), and its clean-up
+   removes only files that this call created.
+3. Correct the module docstring: compose writes files too.
+Tests for 1 and 2, each of which fails when its fix is reverted.
+```
+
+Two high findings of Codex about the parts being changed after the split got no fix: the design
+lists them as open (sections 1 and 5) and says not to answer them with another check (section 6).

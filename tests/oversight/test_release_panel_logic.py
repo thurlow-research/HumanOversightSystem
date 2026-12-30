@@ -1470,6 +1470,7 @@ def test_diff_relative_does_not_shorten_the_patch_paths_from_a_subfolder(tmp_pat
     _derive_with(tmp_path, "sub/inner.py")
     _git("config", "diff.relative", "true", cwd=tmp_path)
 
+    # The name is relative to the folder given as cwd, not to the root.
     patch, _ = rpl.release_patch("v0.1.0", "HEAD", reviewed=["inner.py"], cwd=str(tmp_path / "sub"))
 
     assert patch.startswith(b"diff --git a/sub/inner.py b/sub/inner.py\n")
@@ -1722,3 +1723,56 @@ def test_a_write_that_fails_midway_leaves_no_unfinished_file(
     monkeypatch.setattr(_PANEL_LOGIC, "open", failing, raising=False)
 
     _assert_prepare_refuses(argv, out, capsys, "No space left on device")
+
+
+@pytest.mark.parametrize("relative", ["false", "true"])
+def test_prepare_from_a_subfolder_gives_what_the_root_gives(tmp_path, capsys, relative):
+    repo, out, argv = _prepare_repo(tmp_path)
+    (repo / "sub").mkdir()
+    (repo / "sub" / "b.py").write_text("w = 4\n")
+    _git("add", "sub/b.py", cwd=repo)
+    _git("commit", "-q", "-m", "sub", cwd=repo)
+    _git("config", "diff.relative", relative, cwd=repo)
+    _set(argv, "--head", rpl.rev_parse("HEAD", cwd=str(repo)))
+    assert rpl.main(argv) == 0, capsys.readouterr().err
+    from_sub = tmp_path / "from-sub"
+    from_sub.mkdir()
+    _set(argv, "--out-dir", str(from_sub))
+    _set(argv, "--cwd", str(repo / "sub"))
+
+    assert rpl.main(argv) == 0, capsys.readouterr().err
+
+    assert (from_sub / "reviewed-files.txt").read_bytes() == b"b.py\nc.py\nsub/b.py\n"
+    assert _tree(from_sub) == _tree(out)
+
+
+@pytest.mark.parametrize(
+    "folder,reason",
+    [("outside", "not a git repository"), ("repo/.git", "must be run in a work tree")],
+    ids=["outside", "git-dir"],
+)
+def test_prepare_refuses_a_cwd_without_a_work_tree(tmp_path, capsys, monkeypatch, folder, reason):
+    _, out, argv = _prepare_repo(tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    (tmp_path / "outside").mkdir()
+    _set(argv, "--cwd", str(tmp_path / folder))
+
+    _assert_prepare_refuses(argv, out, capsys, reason)
+
+
+@pytest.mark.parametrize("kind", ["link", "file"])
+def test_prepare_leaves_what_appears_after_the_name_check(tmp_path, capsys, monkeypatch, kind):
+    _, out, argv = _prepare_repo(tmp_path)
+    outside = tmp_path / "outside"
+    outside.write_text("theirs\n")
+    if kind == "link":
+        (out / "pr.diff").symlink_to(outside)
+    else:
+        (out / "pr.diff").write_text("theirs\n")
+    monkeypatch.setattr(os.path, "lexists", lambda _path: False)
+
+    # The unchanged tree also shows that the list and chunks/ were removed.
+    _assert_prepare_refuses(argv, out, capsys, "File exists")
+
+    assert (out / "pr.diff").is_symlink() == (kind == "link")
+    assert outside.read_text() == "theirs\n"
