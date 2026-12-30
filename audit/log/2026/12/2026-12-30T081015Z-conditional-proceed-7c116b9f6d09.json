@@ -1,0 +1,1 @@
+{"conditional_items":3,"conditional_threads_opened":3,"event":"conditional_proceed","head_sha":"315edf9140bf6fb3f4aaf44bf76d2d1fc793e4fd","note":"corrects the 2026-12-30T08:09:58Z record, whose review_requested value was wrong","pr":2767,"review_requested":"none: refused, no_qualifying_trigger","role":"worker","step":"2735-release-panel-prepare"}
