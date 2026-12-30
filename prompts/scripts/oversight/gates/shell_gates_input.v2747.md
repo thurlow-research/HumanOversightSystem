@@ -226,3 +226,44 @@ CHECK, side by side, each command near a minute, at most 3 processes, scratch on
 - in a scratch copy: undo each branch of the two helpers, the new arm and item 3, one at a time; a test must fail each time.
 Reply in under 200 words, with anything that did not behave as written here.
 ```
+
+## Round 5 brief
+
+After the second outside review and the security re-check of the link rule.
+
+```
+Issue #2747 part 2, slice S1, round 5: the last code round. Head dbfbd9a45. Do not commit, switch branches, stash, or
+use git checkout/restore/reset. Edit only the two files named. Never call a vendor CLI. Add nothing else. Shell must run
+on bash 3.2; embedded Python must parse on 3.9.
+1. scripts/oversight/lib/changeset.sh
+   a. _hcs_ends_at_tracked. Past the path length limit os.path.realpath and the kernel can disagree, so a PR can make
+      realpath name a tracked decoy while the gate opens another file (security review, high). And a git pathspec also
+      matches entries below it, so success alone does not show that the file itself is in the index (Codex, medium).
+      Replace the body, keeping >/dev/null 2>&1 and python3 -I:
+import os, subprocess, sys
+path = sys.argv[1]
+real = os.path.realpath(path)
+cmd = ["git", "--literal-pathspecs", "ls-files", "-z", "--", real]
+out = subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout
+names = {os.path.normpath(os.path.join(os.getcwdb(), n)) for n in out.split(b"\0") if n}
+sys.exit(not (os.path.samefile(path, real) and os.fsencode(real) in names))
+      Say in the comment, in one or two lines, why samefile and the exact name are needed.
+   b. hos_changeset_path_kind: hold the tab in a local variable and use it in the two places that spell $'\t'. No change in
+      behaviour: bash 3.2.57 reads the present form correctly, but one reviewer keeps misreading it.
+2. tests/oversight/test_shell_gates_input.py
+   - The long-path attack: nested long folders with short links to them, an x.sh link whose text passes the limit for
+     realpath but not for the kernel, and a tracked decoy where realpath ends. First show that it is accepted on the
+     present code; then expect refuse-link. Aim the link at a file made by the test, not at /proc.
+   - A link to an untracked file whose path still has tracked entries below it in the index: refuse-link.
+   - The three tests of the unit-test agent: a link two folders up (p -> ../out, path p/d/f): refuse-link; a
+     sitecustomize.py in the repo with PYTHONPATH set to it, and a link to an outside file: refuse-link; a refused link
+     named x<ESC>.sh in both gates: exit 1 and no ESC in stdout.
+CHECK, side by side, each command near a minute, at most 3 processes, scratch only from mktemp -d and removed after:
+- pytest on test_shell_gates_input.py, test_gate_arg_grammar.py, test_run_gates_changeset.py, test_gate_diff_parity.py and
+  test_scan_gates_empty_args.py in tests/oversight (scripts/oversight/.venv);
+- docker bash:3.2: bash -n on changeset.sh, and the submodule branch with a stub git; the Python body on docker
+  python:3.9-slim at least compiles; black and flake8 (100) on the test file;
+- drop samefile, the exact name, and -I, one at a time in a scratch copy; a test must fail each time.
+Then attack the helper yourself for a few minutes: any PR-made tree where it accepts a path whose opened file is not the
+tracked file. Reply in under 200 words, including any such case.
+```

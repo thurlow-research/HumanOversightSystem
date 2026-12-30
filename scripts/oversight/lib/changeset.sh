@@ -309,9 +309,16 @@ _hcs_crosses_link() {
 
 # True if the path, with every link followed, is a file in this repository's
 # index. Any failure (no python3, no git, no repository) is false.
+# samefile: past the path length limit realpath can name another file than the
+# one opened. Exact name: a pathspec also matches the entries below it.
 _hcs_ends_at_tracked() {
-    python3 -I -c 'import os, sys
-os.execvp("git", ["git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", os.path.realpath(sys.argv[1])])' "$1" >/dev/null 2>&1
+    python3 -I -c 'import os, subprocess, sys
+path = sys.argv[1]
+real = os.path.realpath(path)
+cmd = ["git", "--literal-pathspecs", "ls-files", "-z", "--", real]
+out = subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout
+names = {os.path.normpath(os.path.join(os.getcwdb(), n)) for n in out.split(b"\0") if n}
+sys.exit(not (os.path.samefile(path, real) and os.fsencode(real) in names))' "$1" >/dev/null 2>&1
 }
 
 # hos_changeset_path_kind <path> — prints one word and returns 0:
@@ -325,7 +332,7 @@ os.execvp("git", ["git", "--literal-pathspecs", "ls-files", "--error-unmatch", "
 #   refuse-unreadable everything else
 # The path is never opened: opening a pipe would hang (#2747).
 hos_changeset_path_kind() {
-    local path="$1" listing entry head mode_re
+    local path="$1" listing entry head mode_re tab=$'\t'
 
     if [[ -f "$path" && -r "$path" ]]; then
         if _hcs_crosses_link "$path" && ! _hcs_ends_at_tracked "$path"; then
@@ -344,9 +351,9 @@ hos_changeset_path_kind() {
         echo skip-empty-dir
     else
         entry="$(git --literal-pathspecs -c core.quotePath=false ls-files -s -- "$path" 2>/dev/null)" || entry=""
-        head="${entry%%$'\t'*}"
+        head="${entry%%"$tab"*}"
         mode_re='^160000 [0-9a-f]+ 0$'
-        if [[ "$head" =~ $mode_re && "$entry" == "$head"$'\t'"$path" ]]; then
+        if [[ "$head" =~ $mode_re && "$entry" == "$head$tab$path" ]]; then
             echo skip-submodule
         else
             echo refuse-dir

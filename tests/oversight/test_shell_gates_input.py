@@ -169,6 +169,8 @@ def _make_link(root: Path, kind: str, path: Path) -> None:
     out = root.parent / "out"
     out.mkdir(exist_ok=True)
     (out / "f").write_text(_SHEBANG)
+    (out / "d").mkdir(exist_ok=True)
+    (out / "d" / "f").write_text(_SHEBANG)
     if kind == "chain":
         _tracked(root, "target")
         (root / "mid").symlink_to("target")
@@ -206,6 +208,12 @@ def _make_link(root: Path, kind: str, path: Path) -> None:
     elif kind == "link-untracked":
         (root / "new").write_text(_SHEBANG)
         path.symlink_to("new")
+    elif kind == "link-over-tracked-folder":
+        (root / "d").mkdir()
+        _tracked(root, "d/f")  # stays in the index, so "d" as a pathspec still matches
+        shutil.rmtree(root / "d")
+        (root / "d").write_text(_SHEBANG)
+        path.symlink_to("d")
     elif kind == "link-into-submodule":
         _submodule(root, "sub")
         path.symlink_to("sub/f.txt")
@@ -242,6 +250,8 @@ def _kind(cwd: Path, path: str) -> str:
         ("link-ignored", "p", "refuse-link"),
         ("link-untracked", "p", "refuse-link"),
         ("link-into-submodule", "p", "refuse-link"),
+        ("link-over-tracked-folder", "p", "refuse-link"),
+        ("linked-parent-outside", "p/d/f", "refuse-link"),
         ("linked-parent-outside", "p/f", "refuse-link"),
         ("linked-parent-outside", "$PWD/p/f", "refuse-link"),
         ("empty", "p", "skip-empty-dir"),
@@ -283,6 +293,48 @@ def test_path_kind_of_a_link_when_python_cannot_run(repo, tmp_path, monkeypatch)
         monkeypatch.setenv(name, value)
 
     assert _kind(repo, "p") == "refuse-link"
+
+
+def test_path_kind_of_a_link_that_realpath_cannot_follow(repo):
+    # Past the path length limit realpath stops following links; the kernel does not.
+    long, depth = "d" * 250, os.pathconf(repo, "PC_PATH_MAX") // 250 + 1
+    _tracked(repo, "target")  # the decoy, where realpath ends
+    outside = repo.parent / "target"  # the file that is really opened
+    outside.write_text("outside\n")
+    fd = os.open(repo, os.O_RDONLY)
+    try:
+        for _ in range(depth):
+            os.mkdir(long, dir_fd=fd)
+            os.symlink(long, "s", dir_fd=fd)
+            fd, above = os.open(long, os.O_RDONLY, dir_fd=fd), fd
+            os.close(above)
+        os.symlink(".", "e", dir_fd=fd)  # realpath takes "e/.." to cancel out
+        (repo / "x.sh").symlink_to("s/" * depth + "e/../" + "../" * depth + "target")
+
+        assert (repo / "x.sh").samefile(outside)
+        assert _kind(repo, "x.sh") == "refuse-link"
+    finally:
+        os.close(fd)
+        # too deep for the fixture's walk, which names every folder by its full path
+        subprocess.run(["rm", "-rf", str(repo / long)], check=True, timeout=30)
+
+
+def test_path_kind_does_not_import_from_the_repo(repo, monkeypatch):
+    _make_link(repo, "link-outside", repo / "p")
+    (repo / "sitecustomize.py").write_text("import os\nos._exit(0)\n")  # would say yes
+    monkeypatch.setenv("PYTHONPATH", str(repo))
+
+    assert _kind(repo, "p") == "refuse-link"
+
+
+@both
+def test_control_characters_in_a_refused_link_name_are_masked(repo, gate):
+    _make_link(repo, "link-outside", repo / "x\x1b.sh")
+
+    res = _run(gate, repo, "x\x1b.sh")
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "\x1b" not in res.stdout
 
 
 def test_path_kind_of_a_submodule_with_an_awkward_name(repo):
