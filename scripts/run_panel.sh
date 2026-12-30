@@ -54,6 +54,11 @@
 
 set -euo pipefail
 
+# git must read the real commits, whatever the clone's local state says, in both
+# modes and in every process started here (gh runs git too). The graft path
+# cannot exist: git prints a hint when it can open the file (#2735, ADR-1340 d7).
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none
+
 # ADR-1683/#1364: the one shared bash launch primitive for the agy/codex arms
 # of call_model() below. Provides vendor_invoke() / vendor_invoke_tmpfile() —
 # content goes on stdin, never argv. Deliberately NOT used for the claude/haiku
@@ -329,51 +334,26 @@ mkdir -p "$RUN_DIR"
 panel_fetch_diff() {
   DIFF_FILE="$RUN_DIR/pr.diff"
   if [[ "$PANEL_MODE" == "release" ]]; then
-    local release_logic excl range_json
+    local release_logic excl name
     release_logic="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oversight/release_panel_logic.py"
     [[ -f "$release_logic" ]] || release_logic="scripts/oversight/release_panel_logic.py"
     excl="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oversight/release_panel_exclusions.txt"
     [[ -f "$excl" ]] || excl="scripts/oversight/release_panel_exclusions.txt"
 
-    # Defensive only: run_release_panel.sh already refused a bad range upstream
-    # (AD-2). Release mode must never be reachable with a bad range even if
-    # run_panel.sh is invoked directly.
-    range_json="$(python3 "$release_logic" derive-range --exclusions "$excl")" \
-      || die "release mode: range derivation refused — run via run_release_panel.sh"
-
-    # The panel reviews BASE_SHA..HEAD_SHA, but the file list is derived again
-    # here: refuse if HEAD or the tag moved between the two derivations (#2730).
-    local derived_base derived_head
-    derived_base="$(printf '%s' "$range_json" | jq -r '.base_sha')"
-    derived_head="$(printf '%s' "$range_json" | jq -r '.head_sha')"
-    [[ "$derived_base" == "$BASE_SHA" && "$derived_head" == "$HEAD_SHA" ]] \
-      || die "release mode: derived range ${derived_base}..${derived_head} differs from the pinned range ${BASE_SHA}..${HEAD_SHA} — HEAD or the tag moved; re-run run_release_panel.sh"
+    # #1340 C5: a failed or truncated release diff must stop the run, since the
+    # verdict attests full coverage and --verify checks the file list, not the
+    # diff bytes. prepare derives the range again, makes the patch, checks it and
+    # splits the same bytes (#2735).
+    python3 "$release_logic" prepare --base "$BASE_SHA" --head "$HEAD_SHA" \
+      --exclusions "$excl" --cap "$CAP" --out-dir "$RUN_DIR" \
+      || die "release mode: the release diff was not prepared (reason above) — run via run_release_panel.sh (#1340 C5)"
 
     REVIEWED=()
-    while IFS= read -r f; do
-      [[ -n "$f" ]] && REVIEWED+=("$f")
-    done < <(printf '%s' "$range_json" | jq -r '.reviewed[]')
+    while IFS= read -r name; do
+      [[ -n "$name" ]] && REVIEWED+=("$name")
+    done < "$RUN_DIR/reviewed-files.txt"
     [[ ${#REVIEWED[@]} -gt 0 ]] || die "release mode: zero reviewable files after exclusions"
-
-    # #1340 C5 (architect ruling): the release diff must fail as loudly as the
-    # PR-mode `gh pr diff ... || die` it replaces — a silently-failed or
-    # truncated diff would review nothing while the verdict attests full
-    # coverage, and AD-7's recomputation checks the FILE LIST, never the diff
-    # bytes, so this is the one failure the verifier cannot catch downstream.
-    # --no-renames, as in changed_files: the patch and the listed paths agree.
-    # --literal-pathspecs: a file named ":(exclude)x" or "*" is a name, not a
-    # pattern that could drop another file from the reviewed diff (#2730).
-    # --text: .gitattributes comes with the tree under review, and "*.py -diff"
-    # would leave the reviewers only "Binary files differ". --no-ext-diff and
-    # --no-textconv: a configured diff driver would replace or rewrite the
-    # changed lines (#2730).
-    git --literal-pathspecs diff --no-renames --text --no-ext-diff --no-textconv "$BASE_SHA" "$HEAD_SHA" -- "${REVIEWED[@]}" > "$DIFF_FILE" \
-      || die "release mode: git diff failed for ${BASE_SHA}..${HEAD_SHA} (#1340 C5)"
-    [[ -s "$DIFF_FILE" ]] \
-      || die "release mode: git diff produced an empty file for a non-empty reviewed file set (#1340 C5) — refusing to review nothing while attesting full coverage"
-
     CHANGED_FILES="$(printf '%s\n' "${REVIEWED[@]}")"
-    printf '%s\n' "${REVIEWED[@]}" > "$RUN_DIR/reviewed-files.txt"
   else
     gh pr diff "$PR" > "$DIFF_FILE" 2>/dev/null || die "could not fetch diff for PR #$PR"
     CHANGED_FILES="$(gh pr diff "$PR" --name-only 2>/dev/null || true)"
@@ -575,11 +555,25 @@ fi
 IP_IN_ROSTER=0; printf '%s\n' "${ROSTER[@]}" | grep -q '^ipcheck:' && IP_IN_ROSTER=1
 info "roster ($RISK$( ((SAMPLED)) && echo ' +audit' )): ${ROSTER[*]}   (Opus authored → excluded; Copilot runs natively in CI)"
 
+# ADR-1340 carve-out (d1) — splitting depends on the mode. Release mode's parts
+# already exist, written by the process that made and checked the patch
+# (release_panel_logic.py prepare); they are never split again from pr.diff.
+# Callers: PR mode (run_panel.sh <PR#>) and RELEASE mode (run_release_panel.sh -> --release-range).
+# Changing either branch changes a gate. Do not collapse them.
+panel_chunk_diff() {
+  if [[ "$PANEL_MODE" == "release" ]]; then
+    [[ -f "$CDIR/chunk-manifest.json" ]] \
+      || die "release mode: $CDIR/chunk-manifest.json is missing — refusing to review"
+  else
+    python3 "$PANEL_LOGIC" chunk-diff --diff "$DIFF_FILE" --cap "$CAP" --out-dir "$CDIR" || { _rc=$?; die "chunk-diff failed (exit $_rc) — diff cannot be reviewed whole or in parts under ${CAP}B; refusing to truncate (#2016)"; }
+  fi
+}
+
 # ── Chunk the diff if it exceeds the cap (split on file boundaries) ─────────────
 # ADR-1340 carve-out (c), #2016: panel_logic.py chunk-diff splits on file, hunk,
 # then line boundaries so no chunk exceeds the cap and none is truncated.
 CDIR="$RUN_DIR/chunks"; mkdir -p "$CDIR"
-python3 "$PANEL_LOGIC" chunk-diff --diff "$DIFF_FILE" --cap "$CAP" --out-dir "$CDIR" || { _rc=$?; die "chunk-diff failed (exit $_rc) — diff cannot be reviewed whole or in parts under ${CAP}B; refusing to truncate (#2016)"; }
+panel_chunk_diff
 CHUNKS=()
 while IFS= read -r _cp; do CHUNKS+=("$CDIR/$_cp"); done < <(jq -r '.chunks[].path' "$CDIR/chunk-manifest.json")
 (( ${#CHUNKS[@]} > 0 )) || die "chunk manifest yielded no chunks — refusing to review nothing (#2016)"
@@ -1054,8 +1048,8 @@ if [[ "$PANEL_MODE" == "release" ]]; then
     ROSTER_JSON="$(jq -cn --argjson a "$ROSTER_JSON" --arg r "$rtool" --arg l "$rlens" --arg s "$rstatus" \
       '$a + [{reviewer:$r, lens:$l, status:$s}]')"
   done
-  FILES_REVIEWED_JSON="$(printf '%s\n' "${REVIEWED[@]}" | jq -R . | jq -cs '.')"
 
+  # The file list goes to jq as a file: Linux caps one argument at 128 KiB (#2735).
   jq -n \
     --arg mode "release" \
     --arg base_sha "$BASE_SHA" --arg head_sha "$HEAD_SHA" \
@@ -1064,7 +1058,7 @@ if [[ "$PANEL_MODE" == "release" ]]; then
     --argjson total "$FCOUNT" --argjson tier1 "$TIER1_COUNT" --argjson tier2 "$TIER2_COUNT" \
     --argjson arbiter_salvaged "$([[ "${ARBITER_SALVAGED:-0}" -eq 1 ]] && echo true || echo false)" \
     --argjson chunks_attempted "${CHUNKS_ATTEMPTED:-0}" --argjson chunks_completed "${CHUNKS_COMPLETED:-0}" \
-    --argjson files_reviewed "$FILES_REVIEWED_JSON" \
+    --rawfile files_reviewed "$RUN_DIR/reviewed-files.txt" \
     --arg run_dir "$RUN_DIR" --arg summary_body_path "$RUN_DIR/summary-body.md" \
     --arg arbiter_sha256 "$(sha256_file "$RUN_DIR/arbiter.json")" \
     --arg findings_raw_sha256 "$(sha256_file "$RUN_DIR/findings.raw.json")" \
@@ -1075,7 +1069,7 @@ if [[ "$PANEL_MODE" == "release" ]]; then
       findings: {total: $total, tier1: $tier1, tier2: $tier2, tier1_undispositioned: $tier1},
       arbiter_salvaged: $arbiter_salvaged,
       chunks_attempted: $chunks_attempted, chunks_completed: $chunks_completed,
-      files_reviewed: $files_reviewed,
+      files_reviewed: ($files_reviewed | split("\n") | map(select(length > 0))),
       run_dir: $run_dir, summary_body_path: $summary_body_path,
       arbiter_sha256: $arbiter_sha256, findings_raw_sha256: $findings_raw_sha256,
       sqc: {sampled: $sampled, rate: $rate, advisory: true}}' \
