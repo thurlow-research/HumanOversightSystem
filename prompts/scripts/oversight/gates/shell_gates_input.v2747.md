@@ -75,3 +75,8 @@ and flake8 on the new .py file. Do not write tests; the unit-test agent does tha
 Report: files changed, any place where the design was unclear and what you chose, and your self-flags
 (RISK / CONFIDENCE / BLAST RADIUS).
 ```
+
+## Tests and recovery
+
+- `tests/oversight/test_shell_gates_input.py` was written by the `unit-test` subagent from section 5 (S1 table) of the design. Its brief was not kept: the machine restarted on 2026-12-29 before that cycle finished.
+- On 2026-12-30 a new worker cycle adopted the branch, merged `main`, added the saved test file unchanged and ran the full review chain from the start. No review from the earlier cycle was reused.
