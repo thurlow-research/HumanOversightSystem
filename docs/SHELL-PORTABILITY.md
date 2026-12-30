@@ -116,7 +116,7 @@ The gate is a line check, not a parser. It does **not** find:
 - `mapfile` or `readarray` directly after an expansion (`$1mapfile`)
 - a name in a brace expansion (`{mapfile,-t,a}`)
 - `.bash` files, files with an upper-case suffix (`.SH`) and scripts without an extension
-- with `--all` or no selector, links named `*.sh`, the top-level folders `.git`, `.venv` and `node_modules`, and `scripts/oversight/.venv` (a link given as an argument or in a diff is checked)
+- with `--all` or no selector, links named `*.sh`, the top-level folders `.git`, `.venv` and `node_modules`, and `scripts/oversight/.venv` (a path given as an argument or in a diff that is or passes through a link is checked only if it ends at a file tracked in this repository, and is a finding otherwise)
 
 A passing gate does not show that these are absent.
 

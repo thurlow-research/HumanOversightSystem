@@ -119,6 +119,7 @@ def _make(root: Path, kind: str, name: str) -> None:
         path.write_text(_SHEBANG)
     elif kind == "link-file":
         (root / "target").write_text(_SHEBANG)
+        _git(root, "add", "target")
         path.symlink_to("target")
     elif kind in ("unreadable", "unlisted"):
         path.mkdir() if kind == "unlisted" else path.write_text(_SHEBANG)
@@ -153,6 +154,63 @@ def _make(root: Path, kind: str, name: str) -> None:
     elif kind == "other-repo":
         path.mkdir()
         _git(path, "init", "-q")
+    elif kind != "nothing":
+        _make_link(root, kind, path)
+
+
+def _tracked(root: Path, name: str) -> Path:
+    (root / name).write_text(_SHEBANG)
+    _git(root, "--literal-pathspecs", "add", name)
+    return root / name
+
+
+def _make_link(root: Path, kind: str, path: Path) -> None:
+    """Create `path` as a link, or as a folder link that a path passes through."""
+    out = root.parent / "out"
+    out.mkdir(exist_ok=True)
+    (out / "f").write_text(_SHEBANG)
+    if kind == "chain":
+        _tracked(root, "target")
+        (root / "mid").symlink_to("target")
+        path.symlink_to("mid")
+    elif kind == "link-absolute":
+        path.symlink_to(_tracked(root, "target"))
+    elif kind == "linked-parent":
+        (root / "real").mkdir()
+        _tracked(root, "real/f")
+        path.symlink_to("real")
+    elif kind == "link-newline-name":
+        path.symlink_to(_tracked(root, "a\nb").name)
+    elif kind == "link-pattern-name":
+        path.symlink_to(_tracked(root, "we[i]rd*").name)
+    elif kind == "link-pattern-untracked":
+        _tracked(root, "weird")  # "we[i]rd*" read as a pattern would list this
+        (root / "we[i]rd*").write_text(_SHEBANG)
+        path.symlink_to("we[i]rd*")
+    elif kind == "link-outside":
+        path.symlink_to(out / "f")
+    elif kind == "chain-outside":
+        (root / "mid").symlink_to(out / "f")
+        _git(root, "add", "mid")
+        path.symlink_to("mid")
+    elif kind == "linked-parent-outside":
+        path.symlink_to("../out")
+    elif kind == "link-environ":
+        path.symlink_to("/proc/self/environ")
+    elif kind == "link-git-config":
+        path.symlink_to(".git/config")
+    elif kind == "link-ignored":
+        (root / ".gitignore").write_text("secret\n")
+        (root / "secret").write_text(_SHEBANG)
+        path.symlink_to("secret")
+    elif kind == "link-untracked":
+        (root / "new").write_text(_SHEBANG)
+        path.symlink_to("new")
+    elif kind == "link-into-submodule":
+        _submodule(root, "sub")
+        path.symlink_to("sub/f.txt")
+    else:
+        raise ValueError(kind)
 
 
 # ── hos_changeset_path_kind ──────────────────────────────────────────────────
@@ -171,6 +229,21 @@ def _kind(cwd: Path, path: str) -> str:
     [
         ("file", "p", "file"),
         ("link-file", "p", "file"),
+        ("chain", "p", "file"),
+        ("link-absolute", "p", "file"),
+        ("linked-parent", "p/f", "file"),
+        ("link-newline-name", "p", "file"),
+        ("link-pattern-name", "p", "file"),
+        ("link-pattern-untracked", "p", "refuse-link"),
+        ("link-outside", "p", "refuse-link"),
+        ("chain-outside", "p", "refuse-link"),
+        ("link-environ", "p", "refuse-link"),
+        ("link-git-config", "p", "refuse-link"),
+        ("link-ignored", "p", "refuse-link"),
+        ("link-untracked", "p", "refuse-link"),
+        ("link-into-submodule", "p", "refuse-link"),
+        ("linked-parent-outside", "p/f", "refuse-link"),
+        ("linked-parent-outside", "$PWD/p/f", "refuse-link"),
         ("empty", "p", "skip-empty-dir"),
         ("link-dir", "p", "skip-dir-link"),
         ("submodule", "p", "skip-submodule"),
@@ -193,7 +266,23 @@ def test_path_kind(repo, monkeypatch, made, path, word):
     monkeypatch.chdir(repo)
     _make(repo, made, "p")
 
-    assert _kind(repo, path) == word
+    assert _kind(repo, path.replace("$PWD", str(repo))) == word
+
+
+def test_path_kind_of_a_link_outside_any_repository(tmp_path):
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "plain" / "f").write_text("x")
+    (tmp_path / "plain" / "p").symlink_to("f")
+
+    assert _kind(tmp_path / "plain", "p") == "refuse-link"
+
+
+def test_path_kind_of_a_link_when_python_cannot_run(repo, tmp_path, monkeypatch):
+    _make(repo, "link-file", "p")
+    for name, value in _stub(tmp_path, "python3", "exit 127").items():
+        monkeypatch.setenv(name, value)
+
+    assert _kind(repo, "p") == "refuse-link"
 
 
 def test_path_kind_of_a_submodule_with_an_awkward_name(repo):
@@ -364,15 +453,62 @@ def test_refusal_and_finding_are_both_reported(repo, gate):
     assert ("a.sh:2: mapfile" if gate == _BASH else f"a.sh:3: cat {_HOME}") in res.stdout
 
 
+_UNREAD = "/proc/self/mem: cannot read this file ("
+_BAD_LINK = (
+    "x.sh: is or passes through a link that does not end at a file tracked in this repository, "
+    "so it was not checked"
+)
+
+
+def test_file_that_opens_but_cannot_be_read_is_a_finding(repo):
+    res = _run(_PORT, repo, "/proc/self/mem")
+
+    assert res.returncode == 1, res.stdout
+    assert _UNREAD in res.stdout
+    assert "so it was not checked" in res.stdout
+
+
+def test_scanner_reports_a_file_it_cannot_read(repo):
+    res = _finish(_spawn([sys.executable, "-I", str(_SCAN), "/proc/self/mem"], repo, _env(repo)))
+
+    assert res.returncode == 0, res.stderr
+    assert _UNREAD in res.stdout
+    assert "so it was not checked" in res.stdout
+
+
 @both
-def test_file_that_opens_but_cannot_be_read_is_a_finding(repo, gate):
+def test_link_to_proc_is_refused(repo, gate):
     (repo / "x.sh").symlink_to("/proc/self/mem")
 
     res = _run(gate, repo, "x.sh")
 
     assert res.returncode == 1, res.stdout
-    assert "x.sh: cannot read this file (" in res.stdout
-    assert "so it was not checked" in res.stdout
+    assert _BAD_LINK in res.stdout
+
+
+@both
+@pytest.mark.parametrize("how", ["explicit", "diff", "beside"])
+def test_link_to_an_outside_file_is_refused_unread(repo, gate, how):
+    marker = "OUTSIDE-MARKER"
+    outside = repo.parent / "outside"
+    outside.write_text(f"{_SHEBANG}{_MAPFILE} # {marker} {_HOME}/f\n")
+    (repo / "x.sh").symlink_to(outside)
+    args = ["x.sh"]
+    if how == "diff":
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+        _git(repo, "add", "x.sh")
+        args = ["--diff", "HEAD"]
+    elif how == "beside":
+        args.append(_sh(repo, "a.sh", _MAPFILE, f"cat {_HOME}/f"))
+
+    res = _run(gate, repo, *args)
+
+    assert res.returncode == 1, res.stdout
+    assert _BAD_LINK in res.stdout
+    assert marker not in res.stdout + res.stderr
+    assert "GATE PASS" not in res.stdout
+    if how == "beside":
+        assert ("a.sh:2: mapfile" if gate == _BASH else f"a.sh:3: cat {_HOME}") in res.stdout
 
 
 @both
@@ -635,6 +771,18 @@ def test_control_characters_in_a_portability_line_are_masked(repo):
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert f"a.py:1: \tx = '{home}'  # ?[2K?gone" in proc.stdout.split("\n")
     assert "\x1b" not in proc.stdout and "\r" not in proc.stdout
+
+
+def test_non_utf8_locale_still_reports_a_non_ascii_line(repo, tmp_path):
+    (repo / "a.py").write_bytes(f"x = '{_HOME}'  # \u00e9\n".encode())
+    # Without -I, which would ignore the variables that turn UTF-8 mode off.
+    ascii_python = f'LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 exec "{sys.executable}" "$@"'
+    body = f'case "$*" in "-I - "*) shift; {ascii_python} ;; esac\nexec "{sys.executable}" "$@"'
+
+    res = _run(_PORT, repo, "a.py", **_stub(tmp_path, "python3", body))
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert f"a.py:1: x = '{_HOME}'  # ?" in res.stdout.split("\n")
 
 
 def test_nul_bytes_without_a_path_pass(repo):

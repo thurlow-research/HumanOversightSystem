@@ -17,8 +17,9 @@
 # folders, links to folders and submodules are left out by name.
 #
 # With --all or no selector, links named *.py, *.sh, *.toml, *.cfg or *.ini and
-# every .venv folder and the top-level .git and node_modules are not read. A link
-# given as an argument or in a diff is checked.
+# every .venv folder and the top-level .git and node_modules are not read. A path
+# given as an argument or in a diff that is or passes through a link is checked
+# only if it ends at a file tracked in this repository, and is a finding otherwise.
 #
 # Usage: ./portability_check.sh file.py [file2.py ...]
 #        ./portability_check.sh --diff <ref> | --step <n> | --staged | --all | --help
@@ -104,6 +105,7 @@ for f in ${FILES[@]+"${FILES[@]}"}; do
         skip-dir-link) why="link to a folder" ;;
         skip-submodule) why="submodule" ;;
         refuse-dir) REFUSED+=("$(_show "$f"): is a directory; pass its files, or use --all") ;;
+        refuse-link) REFUSED+=("$(_show "$f"): is or passes through a link that does not end at a file tracked in this repository, so it was not checked") ;;
         *) REFUSED+=("$(_show "$f"): cannot read this path, so it was not checked") ;;
     esac
     if [[ -n "$why" ]]; then
@@ -135,11 +137,12 @@ def printable(text, keep=""):
     # Text from the PR: a control character could start a line or erase a finding.
     return "".join(c if c.isprintable() or c in keep else "?" for c in text)
 
+sys.stdout.reconfigure(errors='replace')
 found = []
 for p in sys.argv[1:]:
     name = printable(p)
     try:
-        for i, line in enumerate(open(p, errors='replace', newline='\n'), 1):
+        for i, line in enumerate(open(p, encoding='utf-8', errors='replace', newline='\n'), 1):
             # UTF-16 text, or a NUL inside a path, must not hide the path.
             line = line.replace('\0', '')
             if PAT.search(line):

@@ -30,8 +30,9 @@
 # expansion that spans lines. It does not check .bash files, files with an
 # upper-case suffix (.SH) or scripts without an extension. With --all or no
 # selector it also does not read links named *.sh, the top-level folders .git,
-# .venv and node_modules, or scripts/oversight/.venv; a link given as an argument
-# or in a diff is checked.
+# .venv and node_modules, or scripts/oversight/.venv. A path given as an argument
+# or in a diff that is or passes through a link is checked only if it ends at a
+# file tracked in this repository, and is a finding otherwise.
 #
 # A path that cannot be read, or a folder that is not empty and not a submodule,
 # is a finding. Empty folders, links to folders and submodules are left out by
@@ -116,6 +117,7 @@ for f in ${FILES[@]+"${FILES[@]}"}; do
         skip-dir-link) why="link to a folder" ;;
         skip-submodule) why="submodule" ;;
         refuse-dir) REFUSED+=("$(_show "$f"): is a directory; pass its files, or use --all") ;;
+        refuse-link) REFUSED+=("$(_show "$f"): is or passes through a link that does not end at a file tracked in this repository, so it was not checked") ;;
         *) REFUSED+=("$(_show "$f"): cannot read this path, so it was not checked") ;;
     esac
     if [[ -n "$why" ]]; then
@@ -223,7 +225,7 @@ fi
 
 echo ""
 if [[ $ERRORS -gt 0 ]]; then
-    echo "GATE FAIL: $ERRORS path(s) with a portability issue or not checked"
+    echo "GATE FAIL: $ERRORS problem(s) found, or path(s) not checked"
     exit $FAIL
 else
     echo "GATE PASS: ${#SH_FILES[@]} shell script(s) use bash shebang and Bash-3.2-safe constructs"

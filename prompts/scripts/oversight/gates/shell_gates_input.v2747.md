@@ -163,3 +163,66 @@ Reply in under 150 words.
 ```
 
 The worker then corrected one line itself: the coder had put a backslash inside an f-string expression, which Python before 3.12 cannot parse.
+
+## Round 4 brief
+
+After the outside review. The link rule is an architect ruling and departs from section 2.1 of the design.
+
+```
+Issue #2747 part 2, slice S1, round 4: findings of the outside review. Head a4e0d9cf9. Do not commit, switch branches,
+stash, or use git checkout/restore/reset. Edit only the files named. Never call a vendor CLI. Add nothing else. All shell
+must run on bash 3.2; embedded Python must parse on 3.9 (no backslash inside an f-string expression).
+
+1. scripts/oversight/lib/changeset.sh (architect ruling, exact code): a link is checked only if the file it finally
+   ends at is in this repository's index. Add the two helpers above hos_changeset_path_kind:
+
+# True if the path is a link, or passes through one. An absolute path outside
+# the current folder comes from the caller, so only its last part is looked at.
+_hcs_crosses_link() {
+    local rest="${1#"$PWD"/}"
+    [[ -L "$1" ]] && return 0
+    [[ "$rest" == /* ]] && return 1
+    while [[ "$rest" == */* ]]; do
+        rest="${rest%/*}"
+        [[ -L "$rest" ]] && return 0
+    done
+    return 1
+}
+
+# True if the path, with every link followed, is a file in this repository's
+# index. Any failure (no python3, no git, no repository) is false.
+_hcs_ends_at_tracked() {
+    python3 -I -c 'import os, sys
+os.execvp("git", ["git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", os.path.realpath(sys.argv[1])])' "$1" >/dev/null 2>&1
+}
+
+   In hos_changeset_path_kind, a readable regular file that crosses a link and does not end at a tracked file prints
+   refuse-link; otherwise file. Update the comment table.
+2. Both gates: a new arm before *) :
+   refuse-link) REFUSED+=("$(_show "$f"): is or passes through a link that does not end at a file tracked in this repository, so it was not checked") ;;
+   and one sentence in each header and in docs/SHELL-PORTABILITY.md.
+3. scripts/oversight/gates/portability_check.sh, embedded Python: open with encoding='utf-8', and
+   sys.stdout.reconfigure(errors='replace') first, as bash_check_scan.py does, so a non-UTF-8 locale cannot crash it.
+4. scripts/oversight/gates/bash_check.sh, final message: "$ERRORS problem(s) found, or path(s) not checked" in place of a
+   count of paths, because one path can have two findings.
+5. tests/oversight/test_shell_gates_input.py:
+   - test_path_kind: link-file now adds its target to git. As file: a chain, an absolute link to a tracked file, a
+     tracked file through a linked parent, a target with a line break in its name, a target named we[i]rd*. As
+     refuse-link: a link to an outside file, a chain to outside, /proc/self/environ, .git/config, an ignored file, an
+     untracked file, a file in a submodule, a linked parent to outside (relative and as $PWD/...), a link outside any
+     repository, a python3 stub that exits 127.
+   - both gates: x.sh links to an outside file that holds a marker, mapfile and a home path: exit 1, the message with
+     the name, the marker nowhere in stdout or stderr, no GATE PASS; as an explicit path and with --diff, and once
+     beside a normal file whose own finding is still reported.
+   - the /proc/self/mem test is split: portability_check gets /proc/self/mem itself (exit 1); bash_check_scan.py is run
+     directly on it (same line, exit 0); x.sh -> /proc/self/mem joins the refused links.
+   - portability_check with a finding on a line holding a non-ASCII character reports it when stdout is not UTF-8.
+CHECK, side by side, each command near a minute, at most 3 processes, scratch only from mktemp -d:
+- pytest on test_shell_gates_input.py, test_gate_arg_grammar.py, test_run_gates_changeset.py, test_gate_diff_parity.py,
+  test_scan_gates_empty_args.py and test_oversight_gates_workflow.py in tests/oversight (scripts/oversight/.venv);
+- hos_changeset_path_kind under docker bash:3.2 (no git or python in the image: stub them in PATH) for a plain file, a
+  link whose stub lookup succeeds, one whose lookup fails, and a linked parent; bash -n on all three files;
+- the embedded Python on docker python:3.9-slim; black and flake8 (100) on the test file;
+- in a scratch copy: undo each branch of the two helpers, the new arm and item 3, one at a time; a test must fail each time.
+Reply in under 200 words, with anything that did not behave as written here.
+```

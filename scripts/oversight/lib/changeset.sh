@@ -294,8 +294,30 @@ which is refused rather than forwarded to tools.
 USAGE
 }
 
+# True if the path is a link, or passes through one. An absolute path outside
+# the current folder comes from the caller, so only its last part is looked at.
+_hcs_crosses_link() {
+    local rest="${1#"$PWD"/}"
+    [[ -L "$1" ]] && return 0
+    [[ "$rest" == /* ]] && return 1
+    while [[ "$rest" == */* ]]; do
+        rest="${rest%/*}"
+        [[ -L "$rest" ]] && return 0
+    done
+    return 1
+}
+
+# True if the path, with every link followed, is a file in this repository's
+# index. Any failure (no python3, no git, no repository) is false.
+_hcs_ends_at_tracked() {
+    python3 -I -c 'import os, sys
+os.execvp("git", ["git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", os.path.realpath(sys.argv[1])])' "$1" >/dev/null 2>&1
+}
+
 # hos_changeset_path_kind <path> — prints one word and returns 0:
-#   file              readable regular file, or a link to one
+#   file              readable regular file; if it is or passes through a link,
+#                     the file it ends at is in this repository's index
+#   refuse-link       any other readable regular file reached through a link
 #   skip-empty-dir    empty folder
 #   skip-dir-link     link to a folder
 #   skip-submodule    submodule, as git records it
@@ -306,7 +328,11 @@ hos_changeset_path_kind() {
     local path="$1" listing entry head mode_re
 
     if [[ -f "$path" && -r "$path" ]]; then
-        echo file
+        if _hcs_crosses_link "$path" && ! _hcs_ends_at_tracked "$path"; then
+            echo refuse-link
+        else
+            echo file
+        fi
     elif [[ ! -d "$path" ]]; then
         echo refuse-unreadable
     elif [[ -L "$path" ]]; then
