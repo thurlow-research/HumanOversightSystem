@@ -45,7 +45,7 @@ PURITY (binding 6 / AC4): count_corroboration, reconcile_membership,
 rank_findings, compute_triage_floor, compute_sqc_sample, extract_json,
 aggregate_findings, count_tiers, and render_tier_section perform NO subprocess,
 network, or file I/O. They are importable and unit-testable with plain dicts /
-synthetic inputs. Only the __main__ CLI shim does I/O.
+synthetic inputs. Only write_chunks and the __main__ CLI shim do I/O.
 
 FAIL-OPEN (binding 7): a finding with no resolvable membership defaults to
 corroborated_by=1, corroboration_tier=2. Nothing is ever suppressed (binding 9).
@@ -669,7 +669,7 @@ def _run_reconcile_arbiter(args) -> int:
 # #2016 / ADR-1340 carve-out (c) — chunk-diff. A diff larger than the reviewer   #
 # prompt cap is split on file boundaries, and a single file larger than the cap  #
 # is split on hunk (then line) boundaries, so no reviewer sees a silent prefix.  #
-# Pure over bytes; the CLI wrapper below does the file I/O.                      #
+# chunk_diff is pure over bytes; write_chunks and the CLI wrapper do the I/O.    #
 # ─────────────────────────────────────────────────────────────────────────────── #
 
 _DIFF_MARK = b"diff --git "
@@ -840,6 +840,34 @@ def chunk_diff(data: bytes, cap: int) -> tuple[list[tuple[bytes, dict]], dict]:
     return chunks, manifest
 
 
+def write_chunks(chunks: list[tuple[bytes, dict]], manifest: dict, out_dir: str) -> None:
+    """Write what chunk_diff returned into `out_dir`, the manifest last.
+
+    On OSError the files written so far are removed and the error is raised.
+    Callers: chunk-diff here, and release_panel_logic.py prepare.
+    """
+    written: list[str] = []
+    tmp = os.path.join(out_dir, "chunk-manifest.json.tmp")
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        for blob, meta in chunks:
+            path = os.path.join(out_dir, meta["path"])
+            written.append(path)
+            with open(path, "wb") as fh:
+                fh.write(blob)
+        written.append(tmp)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh)
+        os.replace(tmp, os.path.join(out_dir, "chunk-manifest.json"))
+    except OSError:
+        for path in written:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        raise
+
+
 def _run_chunk_diff(args) -> int:
     """chunk-diff: split --diff into <=--cap-byte chunk files under --out-dir (#2016).
 
@@ -861,25 +889,9 @@ def _run_chunk_diff(args) -> int:
         sys.stderr.write(f"{exc}\n")
         return 3
 
-    written: list[str] = []
-    tmp = os.path.join(args.out_dir, "chunk-manifest.json.tmp")
     try:
-        os.makedirs(args.out_dir, exist_ok=True)
-        for blob, meta in chunks:
-            path = os.path.join(args.out_dir, meta["path"])
-            written.append(path)
-            with open(path, "wb") as fh:
-                fh.write(blob)
-        written.append(tmp)
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(manifest, fh)
-        os.replace(tmp, os.path.join(args.out_dir, "chunk-manifest.json"))
+        write_chunks(chunks, manifest, args.out_dir)
     except OSError as exc:
-        for path in written:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
         sys.stderr.write(f"chunk-diff: ERROR: cannot write to {args.out_dir}: {exc.strerror}\n")
         return 2
     return 0

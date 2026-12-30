@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import errno
 import hashlib
 import importlib.util
 import io
@@ -63,6 +64,10 @@ _B40 = "b" * 40
 # --------------------------------------------------------------------------- #
 # Shared git-faking harness (TD §1.2 — every test monkeypatches run_git)      #
 # --------------------------------------------------------------------------- #
+_NAME_DIFF = ["diff", "-z", "--name-only", "--no-renames", "--ignore-submodules=none"]
+_NAME_DIFF.append("--no-relative")
+
+
 def _fake_run_git(
     *, shallow=False, describe=(1, "", "not a git repository"), rev_parse=None, diff=None
 ):
@@ -82,8 +87,8 @@ def _fake_run_git(
         if len(args) == 4 and args[:3] == ["rev-parse", "--verify", "--quiet"]:
             rev = args[3]
             return rev_parse.get(rev, (1, "", "unknown revision"))
-        if args[:4] == ["diff", "-z", "--name-only", "--no-renames"] and args[6:] == ["--"]:
-            base, head = args[4], args[5]
+        if args[:6] == _NAME_DIFF and args[8:] == ["--"]:
+            base, head = args[6], args[7]
             return diff.get((base, head), (0, "", ""))
         raise AssertionError(f"unexpected git call in fake: {args}")
 
@@ -242,7 +247,7 @@ def test_tr9_changed_files_uses_two_dot_never_three_dot(tmp_path, monkeypatch):
     monkeypatch.setattr(rpl, "run_git", fake)
     rpl.derive_range(cwd=".", exclusions_path=str(excl))
     diff_calls = [c for c in fake.calls if c and c[0] == "diff"]
-    assert diff_calls == [["diff", "-z", "--name-only", "--no-renames", _A40, _B40, "--"]]
+    assert diff_calls == [[*_NAME_DIFF, _A40, _B40, "--"]]
     assert not any(f"{_A40}...{_B40}" in " ".join(c) for c in fake.calls)
 
 
@@ -665,8 +670,8 @@ def _compose_with_files_reviewed(excl_file, files_reviewed, panel_exit_code=0):
 
 @pytest.mark.parametrize(
     "files_reviewed",
-    [["a.py"], ["a.py", "b.py", "c.py"], _ABSENT, "a.py\nb.py"],
-    ids=["missing-file", "extra-file", "absent", "string"],
+    [["a.py"], ["a.py", "b.py", "c.py"], ["a.py", "c.py"], ["b.py", "a.py"], _ABSENT, "a.py\nb.py"],
+    ids=["missing-file", "extra-file", "swapped-file", "other-order", "absent", "string"],
 )
 def test_the_panel_must_report_exactly_the_reviewed_list(excl_file, files_reviewed):
     verdict = _compose_with_files_reviewed(excl_file, files_reviewed)
@@ -1219,3 +1224,401 @@ def test_run_git_survives_stderr_that_is_not_utf8(tmp_path):
 
     assert code != 0
     assert "\ufffd" in err
+
+
+# --------------------------------------------------------------------------- #
+# check_diff and the name list (#2735) — real git, no fake                    #
+# --------------------------------------------------------------------------- #
+def test_diff_relative_does_not_shorten_the_list_from_a_subdirectory(tmp_path):
+    _derive_with(tmp_path, "top.py")
+    (tmp_path / "sub").mkdir()
+    _git("config", "diff.relative", "true", cwd=tmp_path)
+    base = rpl.rev_parse("v0.1.0", cwd=str(tmp_path))
+
+    names = rpl.changed_files(base, "HEAD", cwd=str(tmp_path / "sub"))
+
+    assert names == ["b.py", "top.py"]
+
+
+def _patch(root: Path, names: list[str]) -> bytes:
+    argv = ["git", "--literal-pathspecs", "diff", "--no-renames", "v0.1.0", "HEAD", "--", *names]
+    return subprocess.run(argv, cwd=str(root), check=True, capture_output=True).stdout
+
+
+def _check(root: Path, reviewed: list[str], base: str = "v0.1.0") -> list[str]:
+    patch = _patch(root, reviewed) if reviewed else b""
+    return rpl.check_diff(base, "HEAD", reviewed=reviewed, patch=patch, cwd=str(root))
+
+
+def test_check_diff_names_a_listed_path_the_patch_does_not_have(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    assert _check(tmp_path, ["b.py"]) == []
+    assert _check(tmp_path, ["b.py", "gone.py"]) == [
+        "in the reviewed list but not in the patch: 'gone.py'"
+    ]
+
+
+def test_check_diff_refuses_an_empty_list(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    assert _check(tmp_path, []) == ["the reviewed file list is empty"]
+
+
+def test_check_diff_refuses_when_git_fails(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    assert _check(tmp_path, ["b.py"], base="no-such-rev") == [
+        "git diff failed while listing the paths in the patch"
+    ]
+
+
+def test_check_diff_lists_mismatched_paths_in_name_order(tmp_path):
+    (tmp_path / "d").mkdir()
+    inside = [f"d/{c}.py" for c in "hcafbgde"]
+    _derive_with(tmp_path, *inside)
+    absent = [f"z-{c}.py" for c in "hcafbgde"]
+
+    # A listed directory selects every change under it.
+    problems = _check(tmp_path, ["d", *absent])
+
+    # The last line is the remedy.
+    assert problems[:-1] == [
+        f"in the patch but not in the reviewed list: '{n}'" for n in sorted(inside)
+    ] + [f"in the reviewed list but not in the patch: '{n}'" for n in sorted(["d", *absent])]
+
+
+def test_check_diff_names_each_unshowable_section_once_by_its_own_header(tmp_path):
+    # Two changed files for the patch's two distinct headers.
+    _derive_with(tmp_path, "c.py")
+    patch = (
+        b"junk\x00\n"
+        b"diff --git a/x b/x\n+one\x00\n+two\x00\n"
+        # A lone "\r" does not start a line, so this names no other file.
+        b"+three\rdiff --git a/y b/y\x00\n"
+        b"diff --git a/caf\xe9 b/caf\xe9\n"
+    )
+
+    problems = rpl.check_diff(
+        "v0.1.0", "HEAD", reviewed=["b.py", "c.py"], patch=patch, cwd=str(tmp_path)
+    )
+
+    # The last line is the remedy.
+    assert problems[:-1] == [
+        "NUL byte or not UTF-8: '(before the first file header)'",
+        "NUL byte or not UTF-8: 'diff --git a/x b/x'",
+        "NUL byte or not UTF-8: " + ascii("diff --git a/caf\udce9 b/caf\udce9"),
+    ]
+
+
+def test_check_diff_takes_a_name_holding_a_unicode_line_separator(tmp_path):
+    name = "a\u2028b.py"
+    _derive_with(tmp_path, name)
+
+    assert _check(tmp_path, [name, "b.py"]) == []
+
+
+def test_check_diff_refuses_a_patch_lacking_a_listed_paths_section(tmp_path):
+    _derive_with(tmp_path, "c.py")
+    patch = _patch(tmp_path, ["b.py"])
+
+    problems = rpl.check_diff(
+        "v0.1.0", "HEAD", reviewed=["b.py", "c.py"], patch=patch, cwd=str(tmp_path)
+    )
+
+    assert len(problems) == 1
+    assert "1 file sections for 2 reviewed files" in problems[0]
+
+
+def test_check_diff_refuses_more_file_sections_than_reviewed_paths(tmp_path):
+    _derive_with(tmp_path, "c.py")
+    patch = _patch(tmp_path, ["b.py"]) + b"diff --git a/x b/x\n"
+
+    problems = rpl.check_diff("v0.1.0", "HEAD", reviewed=["b.py"], patch=patch, cwd=str(tmp_path))
+
+    assert len(problems) == 1
+    assert "2 file sections for 1 reviewed files" in problems[0]
+
+
+def _replace(root: Path, kind: str, monkeypatch) -> None:
+    """Make git show `v0.1.0`'s content in place of HEAD's (or one blob's)."""
+    base = rpl.rev_parse("v0.1.0", cwd=str(root))
+    head = rpl.rev_parse("HEAD", cwd=str(root))
+    if kind == "blob":
+        old = rpl.rev_parse("HEAD:b.py", cwd=str(root))
+        _git("replace", old, rpl.rev_parse("HEAD:a.py", cwd=str(root)), cwd=root)
+    elif kind == "head":
+        _git("replace", head, base, cwd=root)
+    else:
+        monkeypatch.setenv("GIT_REPLACE_REF_BASE", "refs/elsewhere/")
+        _git("update-ref", f"refs/elsewhere/{head}", base, cwd=root)
+
+
+@pytest.mark.parametrize("kind", ["blob", "head", "other-namespace"])
+def test_derive_range_ignores_replacement_objects(tmp_path, monkeypatch, kind):
+    _make_tagged_repo(tmp_path)
+    monkeypatch.delenv("GIT_NO_REPLACE_OBJECTS", raising=False)
+    _replace(tmp_path, kind, monkeypatch)
+
+    rr = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
+
+    assert (rr.state, rr.reviewed) == ("OK", ("b.py",)), rr.reason
+
+
+def test_changed_files_with_no_paths_lists_nothing(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    assert rpl.changed_files("v0.1.0", "HEAD", cwd=str(tmp_path), paths=[]) == []
+
+
+def _graft_unrelated_tag(root: Path, grafts: Path) -> None:
+    """Write `grafts` so that HEAD's only parent is an unrelated commit tagged
+    v9.9.9, which is nearer than the real tag."""
+
+    def out(*args):
+        return subprocess.run(
+            ["git", *args], cwd=str(root), check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    unrelated = out("commit-tree", "HEAD^{tree}", "-m", "unrelated")
+    out("tag", "v9.9.9", unrelated)
+    grafts.parent.mkdir(exist_ok=True)
+    grafts.write_text(f"{out('rev-parse', 'HEAD')} {unrelated}\n")
+    assert out("describe", "--tags", "--abbrev=0") == "v9.9.9", "the graft did not take effect"
+
+
+@pytest.mark.parametrize("where", ["clone", "environment"])
+def test_derive_range_ignores_grafts(tmp_path, monkeypatch, where):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _make_tagged_repo(root)
+    monkeypatch.delenv("GIT_GRAFT_FILE", raising=False)
+    grafts = root / ".git" / "info" / "grafts" if where == "clone" else tmp_path / "grafts"
+    if where == "environment":
+        monkeypatch.setenv("GIT_GRAFT_FILE", str(grafts))
+    _graft_unrelated_tag(root, grafts)
+
+    rr = rpl.derive_range(cwd=str(root), exclusions_path=_REAL_EXCLUSIONS)
+
+    assert (rr.state, rr.base_ref, rr.reviewed) == ("OK", "v0.1.0", ("b.py",)), rr.reason
+
+
+def _forge_commit_graph(root: Path, tag: str) -> None:
+    """Make the commit-graph file give HEAD the tree of `tag`, under its real ID."""
+
+    def tree(rev):
+        return bytes.fromhex(rpl.rev_parse(f"{rev}^{{tree}}", cwd=str(root)))
+
+    real, forged = tree("HEAD"), tree(tag)
+    _git("commit-graph", "write", "--reachable", cwd=root)
+    graph = root / ".git" / "objects" / "info" / "commit-graph"
+    body = graph.read_bytes()[:-20]
+    assert body.count(real) == 1
+    body = body.replace(real, forged)
+    graph.chmod(0o644)
+    graph.write_bytes(body + hashlib.sha1(body, usedforsecurity=False).digest())
+
+
+def test_derive_range_ignores_a_forged_commit_graph(tmp_path):
+    _make_tagged_repo(tmp_path)
+    _forge_commit_graph(tmp_path, "v0.1.0")
+    plain = subprocess.run(
+        ["git", "-c", "core.commitGraph=true", "diff", "--name-only", "v0.1.0", "HEAD"],
+        cwd=str(tmp_path),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert plain.stdout == "", "the forged graph did not take effect"
+
+    rr = rpl.derive_range(cwd=str(tmp_path), exclusions_path=_REAL_EXCLUSIONS)
+
+    assert (rr.state, rr.reviewed) == ("OK", ("b.py",)), rr.reason
+
+
+# --------------------------------------------------------------------------- #
+# The git options S2 keeps (#2752 items 52 to 54)                             #
+# --------------------------------------------------------------------------- #
+def test_run_git_names_run_panels_graft_path_and_gets_no_hint(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    code, _, err = rpl.run_git(["log", "-1"], cwd=str(tmp_path))
+
+    assert (code, err) == (0, "")
+    exported = (_REPO_ROOT / "scripts" / "run_panel.sh").read_text()
+    assert "GIT_GRAFT_FILE=/dev/null/none\n" in exported
+    assert '"/dev/null/none"' in _MOD_PATH.read_text()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"one\r\ntwo  \r\n", b"one\n\n\n\n", "caf\u00e9\n".encode("latin-1"), b"last \t"],
+    ids=["crlf", "trailing-blank-lines", "invalid-utf-8", "no-final-newline"],
+)
+def test_release_patch_returns_the_bytes_git_wrote(tmp_path, content):
+    _make_tagged_repo(tmp_path)
+    (tmp_path / "b.py").write_bytes(content)
+    _git("commit", "-q", "-a", "-m", "bytes", cwd=tmp_path)
+
+    patch, _ = rpl.release_patch("v0.1.0", "HEAD", reviewed=["b.py"], cwd=str(tmp_path))
+
+    assert patch == _patch(tmp_path, ["b.py"])
+
+
+def test_diff_relative_does_not_shorten_the_patch_paths_from_a_subfolder(tmp_path):
+    (tmp_path / "sub").mkdir()
+    _derive_with(tmp_path, "sub/inner.py")
+    _git("config", "diff.relative", "true", cwd=tmp_path)
+
+    patch, _ = rpl.release_patch("v0.1.0", "HEAD", reviewed=["inner.py"], cwd=str(tmp_path / "sub"))
+
+    assert patch.startswith(b"diff --git a/sub/inner.py b/sub/inner.py\n")
+
+
+# --------------------------------------------------------------------------- #
+# prepare (#2735 D1)                                                          #
+# --------------------------------------------------------------------------- #
+_PANEL_LOGIC = sys.modules["scripts.oversight.panel_logic"]
+
+
+def _prepare_repo(tmp_path: Path, content: bytes = b"z = 3\n") -> tuple[Path, Path, list[str]]:
+    """A tagged repo changing b.py and c.py, an empty out folder, and the
+    arguments of a `prepare` that succeeds."""
+    repo, out = tmp_path / "repo", tmp_path / "out"
+    repo.mkdir()
+    out.mkdir()
+    _make_tagged_repo(repo)
+    (repo / "c.py").write_bytes(content)
+    _git("add", "c.py", cwd=repo)
+    _git("commit", "-q", "-m", "c", cwd=repo)
+    argv = ["prepare", "--base", rpl.rev_parse("v0.1.0", cwd=str(repo))]
+    argv += ["--head", rpl.rev_parse("HEAD", cwd=str(repo)), "--exclusions", _REAL_EXCLUSIONS]
+    argv += ["--cap", "60000", "--out-dir", str(out), "--cwd", str(repo)]
+    return repo, out, argv
+
+
+def _set(argv: list[str], option: str, value: str) -> None:
+    argv[argv.index(option) + 1] = value
+
+
+def _tree(folder: Path) -> dict:
+    return {
+        str(p.relative_to(folder)): p.read_bytes() if p.is_file() else None
+        for p in sorted(folder.rglob("*"))
+    }
+
+
+def _assert_prepare_refuses(argv: list[str], out: Path, capsys, reason: str) -> None:
+    before = _tree(out)
+
+    code = rpl.main(argv)
+
+    err = capsys.readouterr().err
+    assert code != 0
+    assert err.startswith("release-panel: prepare: "), err
+    assert reason in err
+    assert "Traceback" not in err
+    assert _tree(out) == before
+
+
+def test_prepare_writes_the_list_the_patch_and_chunk_diffs_parts(tmp_path, capsys):
+    content = b"".join(b"line %d of the file\n" % i for i in range(200))
+    repo, out, argv = _prepare_repo(tmp_path, content)
+    _set(argv, "--cap", "600")
+
+    assert rpl.main(argv) == 0, capsys.readouterr().err
+
+    assert (out / "reviewed-files.txt").read_bytes() == b"b.py\nc.py\n"
+    assert (out / "pr.diff").read_bytes() == _patch(repo, ["b.py", "c.py"])
+    split = ["chunk-diff", "--diff", str(out / "pr.diff"), "--cap", "600"]
+    assert _PANEL_LOGIC.main([*split, "--out-dir", str(tmp_path / "again")]) == 0
+    assert len(list((out / "chunks").iterdir())) > 3
+    assert _tree(out / "chunks") == _tree(tmp_path / "again")
+
+
+@pytest.mark.parametrize(
+    "option,value,reason",
+    [
+        ("--base", "0" * 40, "differs from the pinned range"),
+        ("--head", "0" * 40, "differs from the pinned range"),
+        ("--exclusions", "no-such-file", "exclusions file not found"),
+        ("--cap", "0", "--cap must be >= 1"),
+        ("--cap", "many", "invalid literal"),
+        ("--cap", "20", "chunk-diff: UNSPLITTABLE"),
+        ("--out-dir", "no-such-folder", "--out-dir is not a folder"),
+        ("--cwd", "no-such-folder", "no-such-folder"),
+    ],
+    ids=["base", "head", "exclusions", "cap-0", "cap-word", "unsplittable", "out-dir", "cwd"],
+)
+def test_prepare_refuses_a_bad_argument(tmp_path, capsys, option, value, reason):
+    _, out, argv = _prepare_repo(tmp_path)
+    _set(argv, option, value)
+
+    _assert_prepare_refuses(argv, out, capsys, reason)
+
+
+def test_prepare_refuses_a_range_without_content_and_says_why(tmp_path, capsys):
+    _, out, argv = _prepare_repo(tmp_path)
+    (tmp_path / "all").write_text("**\n")
+    _set(argv, "--exclusions", str(tmp_path / "all"))
+
+    _assert_prepare_refuses(argv, out, capsys, "range derivation refused: NO-CONTENT")
+
+
+@pytest.mark.parametrize(
+    "made,reason",
+    [
+        ((None, "boom"), "git diff failed"),
+        ((b"", ""), "empty patch"),
+        ((b"diff --git a/b.py b/b.py\n", ""), "1 file sections for 2 reviewed files"),
+    ],
+    ids=["git-fails", "empty-patch", "section-count"],
+)
+def test_prepare_refuses_what_git_made(tmp_path, capsys, monkeypatch, made, reason):
+    _, out, argv = _prepare_repo(tmp_path)
+    monkeypatch.setattr(rpl, "release_patch", lambda *a, **k: made)
+
+    _assert_prepare_refuses(argv, out, capsys, reason)
+
+
+@pytest.mark.parametrize(
+    "content", [b"a\0b\n", "caf\u00e9\n".encode("latin-1")], ids=["nul", "latin-1"]
+)
+def test_prepare_refuses_content_it_cannot_show(tmp_path, capsys, content):
+    _, out, argv = _prepare_repo(tmp_path, content)
+
+    _assert_prepare_refuses(argv, out, capsys, "prepare: NUL byte or not UTF-8")
+
+
+@pytest.mark.parametrize("name", ["reviewed-files.txt", "pr.diff", "chunks"])
+@pytest.mark.parametrize("taken", ["file", "folder", "broken-link"])
+def test_prepare_refuses_a_name_that_is_taken(tmp_path, capsys, name, taken):
+    _, out, argv = _prepare_repo(tmp_path)
+    if taken == "file":
+        (out / name).write_text("earlier\n")
+    elif taken == "folder":
+        (out / name).mkdir()
+    else:
+        (out / name).symlink_to(tmp_path / "nowhere")
+
+    _assert_prepare_refuses(argv, out, capsys, f"{name} already exists")
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_a_failed_write_of_the_second_part_leaves_no_manifest(tmp_path, capsys, monkeypatch):
+    content = b"".join(b"line %d of the file\n" % i for i in range(200))
+    _, out, argv = _prepare_repo(tmp_path, content)
+    _set(argv, "--cap", "600")
+    manifest_there = []
+
+    def failing(path, *args, **kwargs):
+        if str(path).endswith("chunk-002.diff"):
+            manifest_there.append((out / "chunks" / "chunk-manifest.json").exists())
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(_PANEL_LOGIC, "open", failing, raising=False)
+
+    _assert_prepare_refuses(argv, out, capsys, "No space left on device")
+    # The manifest is written last, so it did not exist when a part failed.
+    assert manifest_there == [False]
