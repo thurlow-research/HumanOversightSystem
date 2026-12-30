@@ -1475,6 +1475,34 @@ def test_diff_relative_does_not_shorten_the_patch_paths_from_a_subfolder(tmp_pat
     assert patch.startswith(b"diff --git a/sub/inner.py b/sub/inner.py\n")
 
 
+def test_release_patch_refuses_an_empty_list(tmp_path):
+    _make_tagged_repo(tmp_path)
+
+    made = rpl.release_patch("v0.1.0", "HEAD", reviewed=[], cwd=str(tmp_path))
+
+    assert made == (None, "the reviewed file list is empty")
+
+
+def test_release_patch_keeps_the_context_despite_git_diff_opts(tmp_path, monkeypatch):
+    _make_tagged_repo(tmp_path)
+    for text in ("one\ntwo\nthree\n", "one\nTWO\nthree\n"):
+        (tmp_path / "b.py").write_text(text)
+        _git("commit", "-q", "-a", "-m", "lines", cwd=tmp_path)
+    monkeypatch.setenv("GIT_DIFF_OPTS", "--unified=0")
+
+    patch, _ = rpl.release_patch("HEAD~1", "HEAD", reviewed=["b.py"], cwd=str(tmp_path))
+
+    assert b"\n one\n" in patch and b"\n three\n" in patch
+
+
+def test_release_patch_names_the_exit_code_of_a_silent_failure(monkeypatch):
+    monkeypatch.setattr(rpl, "run_git", lambda *a, **k: (-9, "", ""))
+
+    made = rpl.release_patch("v0.1.0", "HEAD", reviewed=["b.py"])
+
+    assert made == (None, "git exited with code -9")
+
+
 # --------------------------------------------------------------------------- #
 # prepare (#2735 D1)                                                          #
 # --------------------------------------------------------------------------- #
@@ -1518,6 +1546,7 @@ def _assert_prepare_refuses(argv: list[str], out: Path, capsys, reason: str) -> 
     assert err.startswith("release-panel: prepare: "), err
     assert reason in err
     assert "Traceback" not in err
+    assert all(line.startswith("release-panel: prepare: ") for line in err.splitlines()), err
     assert _tree(out) == before
 
 
@@ -1546,12 +1575,24 @@ def test_prepare_writes_the_list_the_patch_and_chunk_diffs_parts(tmp_path, capsy
         ("--cap", "many", "invalid literal"),
         ("--cap", "20", "chunk-diff: UNSPLITTABLE"),
         ("--out-dir", "no-such-folder", "--out-dir is not a folder"),
+        ("--out-dir", "", "--out-dir is not a folder"),
         ("--cwd", "no-such-folder", "no-such-folder"),
     ],
-    ids=["base", "head", "exclusions", "cap-0", "cap-word", "unsplittable", "out-dir", "cwd"],
+    ids=[
+        "base",
+        "head",
+        "exclusions",
+        "cap-0",
+        "cap-word",
+        "unsplittable",
+        "out-dir",
+        "out-dir-empty",
+        "cwd",
+    ],
 )
-def test_prepare_refuses_a_bad_argument(tmp_path, capsys, option, value, reason):
+def test_prepare_refuses_a_bad_argument(tmp_path, capsys, monkeypatch, option, value, reason):
     _, out, argv = _prepare_repo(tmp_path)
+    monkeypatch.chdir(out)  # where an empty --out-dir would write
     _set(argv, option, value)
 
     _assert_prepare_refuses(argv, out, capsys, reason)
@@ -1563,6 +1604,45 @@ def test_prepare_refuses_a_range_without_content_and_says_why(tmp_path, capsys):
     _set(argv, "--exclusions", str(tmp_path / "all"))
 
     _assert_prepare_refuses(argv, out, capsys, "range derivation refused: NO-CONTENT")
+
+
+def test_prepare_gives_the_name_of_an_error_without_a_message(tmp_path, capsys, monkeypatch):
+    _, out, argv = _prepare_repo(tmp_path)
+
+    def out_of_memory(*_args):
+        raise MemoryError
+
+    monkeypatch.setattr(rpl, "chunk_diff", out_of_memory)
+
+    _assert_prepare_refuses(argv, out, capsys, "prepare: MemoryError\n")
+
+
+def test_prepare_shows_the_remedy_and_the_name_as_ascii_writes_it(tmp_path, capsys):
+    repo, out, argv = _prepare_repo(tmp_path)
+    (repo / "a\nb.py").write_bytes(b"z = 3\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-q", "-m", "name", cwd=repo)
+
+    _assert_prepare_refuses(argv, out, capsys, f"UTF-8: {ascii('a' + chr(10) + 'b.py')}\n")
+
+    assert rpl.main(argv) != 0
+    assert "prepare: rename the file; " in capsys.readouterr().err
+
+
+def test_a_failed_mkdir_removes_no_file(tmp_path, capsys, monkeypatch):
+    _, out, argv = _prepare_repo(tmp_path)
+
+    def lost_race(path, *_args, **_kwargs):
+        # Another process takes the names between the check and the mkdir.
+        for name in ("reviewed-files.txt", "pr.diff"):
+            (path.parent / name).write_text("theirs\n")
+        raise FileExistsError(errno.EEXIST, "File exists")
+
+    monkeypatch.setattr(Path, "mkdir", lost_race)
+
+    assert rpl.main(argv) != 0
+    assert "File exists" in capsys.readouterr().err
+    assert sorted(p.name for p in out.iterdir()) == ["pr.diff", "reviewed-files.txt"]
 
 
 @pytest.mark.parametrize(
@@ -1622,3 +1702,23 @@ def test_a_failed_write_of_the_second_part_leaves_no_manifest(tmp_path, capsys, 
     _assert_prepare_refuses(argv, out, capsys, "No space left on device")
     # The manifest is written last, so it did not exist when a part failed.
     assert manifest_there == [False]
+
+
+@pytest.mark.parametrize("unfinished", ["chunk-001.diff", "chunk-manifest.json.tmp"])
+def test_a_write_that_fails_midway_leaves_no_unfinished_file(
+    tmp_path, capsys, monkeypatch, unfinished
+):
+    _, out, argv = _prepare_repo(tmp_path)
+
+    def full_disk(_data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def failing(path, *args, **kwargs):
+        handle = open(path, *args, **kwargs)
+        if str(path).endswith(unfinished):
+            handle.write = full_disk  # the file exists, its content does not
+        return handle
+
+    monkeypatch.setattr(_PANEL_LOGIC, "open", failing, raising=False)
+
+    _assert_prepare_refuses(argv, out, capsys, "No space left on device")

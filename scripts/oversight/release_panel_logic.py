@@ -2,8 +2,8 @@
 """release_panel_logic.py — range derivation, exclusions, and the AD-4 verdict
 contract for the release panel (ADR-1340; TECHNICAL-DESIGN-1340-release-panel.md).
 
-Pure logic + one injectable git seam (`run_git`). No vendor-CLI call (`agy`,
-`codex`, `claude`) and no `gh` may appear anywhere in this module (AD-9 row 1,
+One injectable git seam (`run_git`); only `prepare` writes files. No vendor-CLI
+call (`agy`, `codex`, `claude`) and no `gh` may appear anywhere in this module (AD-9 row 1,
 TD-VF-6) — all GitHub I/O stays in the shell, through `bootstrap/` wrappers.
 `git` is the one permitted subprocess dependency and is confined to `run_git`
 so every AD-2 refusal and every AD-7 recomputation is unit-testable without a
@@ -15,6 +15,7 @@ This module owns the verdict contract and nowhere else does (AD-9 row 1):
 - AD-3  the committed exclusion list, hashed into the verdict
 - AD-4  the verdict shape (`compose_verdict`) and the issue-comment body
         (`render_comment_body`)
+- #2735 D1 making, checking and writing the release diff (`prepare`)
 - AD-7  extraction/selection of a posted verdict from the issue's comment
         stream, and recomputation-based verification (`verify_verdict`) — the
         load-bearing property is that VERIFICATION RECOMPUTES, IT NEVER TRUSTS
@@ -22,8 +23,8 @@ This module owns the verdict contract and nowhere else does (AD-9 row 1):
         repository state at verification time, not comparisons against fields
         copied out of the artifact itself.
 
-Deliberately inert in PR 1 (ADR-1340 AD-9): nothing in this repository calls
-this module yet.
+run_release_panel.sh and run_panel.sh call this module; no agent or workflow
+starts the release panel yet.
 """
 
 from __future__ import annotations
@@ -110,6 +111,7 @@ def run_git(args: list[str], *, cwd: str = ".", strip: bool = True) -> tuple[int
     # The graft path cannot exist: git prints a hint when it can open the file.
     graft = "/dev/null/none"
     env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": graft}
+    env.pop("GIT_DIFF_OPTS", None)  # it would override --unified=3
     command = ["git", "-c", "core.commitGraph=false", *args]
     proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True)
     # Decoded by hand: text mode would turn "\r" inside a file name into "\n",
@@ -238,8 +240,8 @@ def _is_line_safe(name: str) -> bool:
 
 
 # --------------------------------------------------------------------------- #
-# 1.4 derive_range — the single implementation, called by BOTH runner and     #
-# verifier (AD-2). Order is normative and must not be reordered: a SHALLOW    #
+# 1.4 derive_range — the single implementation, called by runner, verifier    #
+# and prepare (AD-2). Order is normative and must not be reordered: a SHALLOW #
 # clone also fails `git describe`, so precedence determines which reason the  #
 # operator sees.                                                              #
 # --------------------------------------------------------------------------- #
@@ -414,8 +416,8 @@ def release_patch(
     base: str, head: str, *, reviewed: list[str], cwd: str = "."
 ) -> tuple[bytes | None, str]:
     """The patch the reviewers get for `reviewed` in `base`..`head`, and git's
-    stderr text. The patch is None when it could not be made. This holds the only
-    copy of the options; run_git adds core.commitGraph=false.
+    stderr text. The patch is None, with a reason, when it could not be made.
+    This holds the only copy of the options; run_git adds core.commitGraph=false.
 
     --no-renames, as in changed_files: the patch and the listed paths agree.
     --literal-pathspecs: a file named ":(exclude)x" or "*" is a name, not a
@@ -429,7 +431,8 @@ def release_patch(
     --ignore-submodules=none and --submodule=short keep a moved pointer in the
     patch as "Subproject commit" lines; --no-color keeps escape codes out; the
     prefixes keep the "diff --git a/x b/x" headers; --unified=3 keeps the
-    context. The advice setting silences the hint git prints for GIT_GRAFT_FILE.
+    context. run_git's graft path already prevents git's graft hint; the advice
+    setting is kept because the design's options table lists it.
     """
     # No paths would select every change.
     if not reviewed:
@@ -441,7 +444,7 @@ def release_patch(
     args += [base, head, "--", *reviewed]
     code, out, err = run_git(args, cwd=cwd, strip=False)
     if code != 0:
-        return None, err
+        return None, err or f"git exited with code {code}"
     return out.encode("utf-8", "surrogateescape"), err
 
 
@@ -518,12 +521,15 @@ def prepare(
     if cap < 1:
         raise PrepareRefused("--cap must be >= 1")
     out = Path(out_dir)
-    if not out.is_dir():
+    if not out_dir or not out.is_dir():  # Path("") is the current folder
         raise PrepareRefused(f"--out-dir is not a folder: {out_dir}")
 
     rr = derive_range(cwd=cwd, exclusions_path=exclusions_path)
     if rr.state != "OK":
-        raise PrepareRefused(f"range derivation refused: {rr.reason}")
+        # derive_range doubles backslashes for an `echo -e` sink; this one is not.
+        reason = rr.reason.replace("\\\\", "\\")
+        more = f"\n{rr.remediation}" if rr.remediation else ""
+        raise PrepareRefused(f"range derivation refused: {reason}{more}")
     if (rr.base_sha, rr.head_sha) != (base, head):
         raise PrepareRefused(
             f"derived range {rr.base_sha}..{rr.head_sha} differs from the pinned range "
@@ -544,8 +550,8 @@ def prepare(
     for path in (listed, diff_file, chunk_dir):
         if os.path.lexists(path):
             raise PrepareRefused(f"{path} already exists")
+    chunk_dir.mkdir()  # outside the try: if it fails, this call wrote nothing
     try:
-        chunk_dir.mkdir()
         listed.write_bytes("".join(f"{n}\n" for n in reviewed).encode("utf-8"))
         diff_file.write_bytes(patch)
         write_chunks(chunks, manifest, str(chunk_dir))  # the manifest last
@@ -1027,7 +1033,7 @@ def _cmd_prepare(args: argparse.Namespace) -> int:
             cwd=args.cwd,
         )
     except Exception as exc:
-        for line in str(exc).split("\n"):
+        for line in (str(exc) or type(exc).__name__).split("\n"):
             sys.stderr.write(f"release-panel: prepare: {line}\n")
         return 1
     return 0

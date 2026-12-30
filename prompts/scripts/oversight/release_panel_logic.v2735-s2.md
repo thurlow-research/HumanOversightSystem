@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Generated file** | `scripts/oversight/release_panel_logic.py`, `scripts/oversight/panel_logic.py`, `scripts/run_panel.sh`, `tests/oversight/test_release_panel_logic.py`, `tests/oversight/test_release_panel_shell.py`, `tests/oversight/test_panel_logic.py` or `tests/oversight/test_chunk_logic.py` |
+| **Generated file** | `scripts/oversight/release_panel_logic.py`, `scripts/oversight/panel_logic.py`, `scripts/run_panel.sh`, `tests/oversight/test_release_panel_logic.py`, `tests/oversight/test_release_panel_shell.py` |
 | **Description** | Slice S2 of `docs/v0.7.0/TECHNICAL-DESIGN-2735-panel-inputs.md`: a new `prepare` subcommand derives the range, makes the patch, checks it and splits the same bytes; git reads the real objects; the file list reaches `jq` as a file |
 | **Date** | 2026-12-30 |
 | **Model** | claude-opus-5-6 |
@@ -91,4 +91,22 @@ scripts/oversight/.venv/bin/python -m pytest, and bash -n on run_panel.sh.
 Report: what changed per file with line numbers, the self-flag block from AGENTS.md
 (RISK / CONFIDENCE / BLAST RADIUS / CHANGE CLASS), the reversion result for each (R) test, anything
 in the design you could not follow, and anything you noticed and left alone.
+```
+
+## Changes after the first draft
+
+1. The first build was committed as it came back from the coder.
+2. After the first review round, in which every lane approved, `unit-test` wrote tests for the six mutants that survived. The worker then dispatched `coder` with one batch of small fixes (shortened):
+
+```
+Change ONLY release_panel_logic.py and the two release panel test files. Apply unit-test's patch.
+1. A refusal never has an empty reason: use the exception's class name.
+2. prepare refuses an empty --out-dir.
+3. run_git removes GIT_DIFF_OPTS, which overrides --unified=3.
+4. When git fails with nothing on stderr, the reason names git's exit code.
+5. The chunks folder is created before the try block, so the clean-up deletes only own files.
+6. A refused range also prints its remedy.
+7. Show a refused file name without doubled backslashes, if that takes one simple line.
+8. Correct four untrue comments.
+One test for each of 1 to 6, which fails when its fix is reverted.
 ```

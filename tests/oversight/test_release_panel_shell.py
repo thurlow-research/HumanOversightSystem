@@ -934,7 +934,10 @@ def test_release_diff_passes_a_file_that_became_a_symlink(tmp_path):
 
     assert res.returncode == 0, res.stdout + res.stderr
     # Git shows a type change as two sections with the same header.
-    assert (tmp_path / "pr.diff").read_text().count("diff --git a/a.py b/a.py\n") == 2
+    header = "diff --git a/a.py b/a.py\n"
+    assert (tmp_path / "pr.diff").read_text().count(header) == 2
+    parts = sorted((tmp_path / "chunks").glob("chunk-*.diff"))
+    assert "".join(part.read_text() for part in parts).count(header) == 2
 
 
 def test_release_diff_allows_a_replaced_file_with_nothing_excluded(tmp_path):
@@ -1075,6 +1078,26 @@ def test_release_diff_refuses_when_the_tag_moved_after_the_pin(tmp_path):
         res.stderr
     )
     assert not (tmp_path / "pr.diff").exists()
+
+
+def test_release_fetch_stops_when_prepare_refuses_beside_an_earlier_list(tmp_path):
+    _release_repo(tmp_path)
+    (tmp_path / "reviewed-files.txt").write_text("app.py\n")
+
+    res = _run_fetch_diff(tmp_path)
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "DIE release mode: the release diff was not prepared" in res.stdout
+
+
+def test_release_fetch_keeps_a_leading_space_in_a_name(tmp_path):
+    _release_repo(tmp_path)
+    _commit_files(tmp_path, {" lead.py": b"x = 1\n"})
+
+    res = _run_fetch_diff(tmp_path, after_pin='trap \'printf "[%s]\\n" "${REVIEWED[@]}"\' EXIT')
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "[ lead.py]\n" in res.stdout
 
 
 def test_release_diff_allows_an_excluded_change_elsewhere_in_the_range(tmp_path):
