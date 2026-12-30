@@ -462,6 +462,33 @@ def test_comment_or_different_word_is_not_reported(repo, line):
     assert "GATE PASS: 1 shell script(s)" in res.stdout
 
 
+_HASH = "#; mapfile -t x </dev/null"
+
+
+@pytest.mark.parametrize(
+    "before",
+    [["echo a\\"], ["echo a\\", "\\"], ["echo a\\\0"]],
+    ids=["continued", "twice", "nul"],
+)
+def test_hash_line_after_a_continuation_is_reported(repo, before):
+    res = _run(_BASH, repo, _sh(repo, "a.sh", *before, _HASH))
+
+    assert res.returncode == 1, res.stdout
+    assert f"a.sh:{2 + len(before)}: mapfile" in res.stdout
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [["echo a\\\\", _HASH], ["# usage \\", "#   --flag"]],
+    ids=["escaped-backslash", "usage"],
+)
+def test_hash_line_that_stays_a_comment_is_not_reported(repo, lines):
+    res = _run(_BASH, repo, _sh(repo, "a.sh", *lines))
+
+    assert res.returncode == 0, res.stdout
+    assert "GATE PASS: 1 shell script(s)" in res.stdout
+
+
 def test_control_characters_in_a_source_line_are_masked(repo):
     res = _run(_BASH, repo, _sh(repo, "a.sh", "\tmapfile a\r\x1b[2Kok"))
 
@@ -509,7 +536,42 @@ def test_all_does_not_enter_pruned_folders(repo, gate):
     assert "GATE PASS" in res.stdout
 
 
+# ── portability_check: NUL bytes ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        f"x = 1\ny = '{_HOME}/f'\n".encode("utf-16"),
+        f"x = 1\ny = '{_HOME[:3]}\0{_HOME[3:]}/f'\n".encode(),
+    ],
+    ids=["utf-16", "nul-in-path"],
+)
+def test_nul_bytes_do_not_hide_a_path(repo, data):
+    (repo / "a.py").write_bytes(data)
+
+    res = _run(_PORT, repo, "a.py")
+
+    assert res.returncode == 1, res.stdout
+    assert "a.py:2: " in res.stdout
+
+
+def test_nul_bytes_without_a_path_pass(repo):
+    (repo / "a.py").write_bytes("x = 1\n".encode("utf-16") + b"\0\0")
+
+    res = _run(_PORT, repo, "a.py")
+
+    assert res.returncode == 0, res.stdout
+    assert "GATE PASS" in res.stdout
+
+
 # ── Tool failures and temporary files ────────────────────────────────────────
+
+
+@both
+def test_gate_sets_no_exit_trap(gate):
+    # bash 3.2 with set -u exits 0 on an unbound variable when an EXIT trap is set.
+    assert not re.search(r"^\s*trap\b.*\bEXIT\b", gate.read_text(), re.M)
 
 
 def _stub(tmp_path: Path, name: str, body: str) -> dict[str, str]:

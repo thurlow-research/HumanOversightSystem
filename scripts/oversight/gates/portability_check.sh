@@ -16,6 +16,10 @@
 # be checked. A folder that is not empty and not a submodule is refused. Empty
 # folders, links to folders and submodules are left out by name.
 #
+# With --all or no selector, links named *.py, *.sh, *.toml, *.cfg or *.ini and
+# every .venv folder and the top-level .git and node_modules are not read. A link
+# given as an argument or in a diff is checked.
+#
 # Usage: ./portability_check.sh file.py [file2.py ...]
 #        ./portability_check.sh --diff <ref> | --step <n> | --staged | --all | --help
 #
@@ -37,14 +41,14 @@ source "$_GATES_DIR/../lib/changeset.sh"
 PASS=0
 FAIL=1
 
-# Temporary files are removed on every exit. An unset variable or a signal skips
-# a plain rm, so the files are listed here and a trap removes them.
-_TMP_CLEANUP=()
-_cleanup_tmp() { [[ ${#_TMP_CLEANUP[@]} -gt 0 ]] && rm -rf "${_TMP_CLEANUP[@]}"; return 0; }
-trap _cleanup_tmp EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# The --all file list is deleted after it is read, and by these traps on a
+# signal. There is no EXIT trap: on bash 3.2 with set -u, an unbound variable
+# makes the shell exit 0 when one is set, so an internal error would look like a
+# pass. _list is set first so that set -u cannot fail in a trap.
+_list=""
+trap 'rm -f "$_list"; exit 129' HUP
+trap 'rm -f "$_list"; exit 130' INT
+trap 'rm -f "$_list"; exit 143' TERM
 
 # A name from the PR, safe to print: control characters become "?".
 _show() { printf '%s' "${1//[[:cntrl:]]/?}"; }
@@ -64,17 +68,18 @@ case "$HOS_CHANGESET_STATUS" in
         FILES=()
         # Through a file, so that a failure of find is seen.
         _list=$(mktemp "${TMPDIR:-/tmp}/portability_XXXXXX")
-        _TMP_CLEANUP+=("$_list")
         # -prune, so that find never enters a folder that is left out.
         if ! find . -type d \( -path "*/.venv" -o -path ./.git -o -path ./node_modules \) -prune \
             -o -type f \( -name '*.py' -o -name '*.sh' -o -name '*.toml' -o -name '*.cfg' -o -name '*.ini' \) \
             -print0 > "$_list"; then
             echo "GATE FAIL: could not list every file — see the error above"
+            rm -f "$_list"
             exit $FAIL
         fi
         while IFS= read -r -d '' _f; do
             [[ -n "$_f" ]] && FILES+=("$_f")
         done < "$_list"
+        rm -f "$_list"
         ;;
     ok)
         FILES=("${HOS_CHANGESET_FILES[@]}")
@@ -132,6 +137,8 @@ for p in sys.argv[1:]:
     name = "".join(c if c.isprintable() else "?" for c in p)
     try:
         for i, line in enumerate(open(p, errors='replace'), 1):
+            # UTF-16 text, or a NUL inside a path, must not hide the path.
+            line = line.replace('\0', '')
             if PAT.search(line):
                 found.append(f"{name}:{i}: {line.rstrip()}")
     except OSError as exc:

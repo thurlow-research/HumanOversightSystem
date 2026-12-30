@@ -4,12 +4,15 @@
 Usage: python3 -I bash_check_scan.py <file.sh>
 
 A file of its own, so that bash_check.sh does not report its own patterns.
-Every line is checked except a comment line: nothing is skipped on a guess
-about where heredoc or string text begins and ends (#2747).
+Every line is checked except a comment line, and a "#" line that follows an odd
+number of backslashes is not a comment line. Nothing is skipped on a guess about
+where heredoc or string text begins and ends (#2747).
 
 Exit 0 when it ran, with any findings on stdout. A file that cannot be read is
 a finding.
 """
+
+from __future__ import annotations
 
 import re
 import sys
@@ -27,9 +30,10 @@ def printable(text: str, keep: str = "") -> str:
     return "".join(c if c.isprintable() or c in keep else "?" for c in text)
 
 
-def check_line(line: str) -> str | None:
+def check_line(line: str, continued: bool) -> str | None:
     # Only spaces and tabs may precede "#": bash runs what follows any other blank.
-    if line.lstrip(" \t").startswith("#"):
+    # After a continuation the "#" may be inside a word, so bash runs the rest.
+    if not continued and line.lstrip(" \t").startswith("#"):
         return None
     if UNSAFE_DECL_A.search(line):
         return (
@@ -55,9 +59,12 @@ def main(path: str) -> None:
         print(f"  {name}: cannot read this file ({exc.strerror}), so it was not checked")
         return
     # Split lines as bash does: NULs are dropped and only a line feed ends a line.
+    prev = b""
     for number, raw in enumerate(data.replace(b"\0", b"").split(b"\n"), 1):
         line = raw.decode("utf-8", errors="replace")
-        msg = check_line(line)
+        continued = (len(prev) - len(prev.rstrip(b"\\"))) % 2 == 1
+        prev = raw
+        msg = check_line(line, continued)
         if msg:
             print(f"  {name}:{number}: {msg}")
             print(f"    {printable(line.rstrip(), keep=chr(9))}")

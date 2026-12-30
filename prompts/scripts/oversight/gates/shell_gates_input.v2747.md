@@ -80,3 +80,63 @@ Report: files changed, any place where the design was unclear and what you chose
 
 - `tests/oversight/test_shell_gates_input.py` was written by the `unit-test` subagent from section 5 (S1 table) of the design. Its brief was not kept: the machine restarted on 2026-12-29 before that cycle finished.
 - On 2026-12-30 a new worker cycle adopted the branch, merged `main`, added the saved test file unchanged and ran the full review chain from the start. No review from the earlier cycle was reused.
+
+## Round 2 brief
+
+After the architect's ruling on the risk brief and the first code review, the worker sent the `coder` subagent this brief:
+
+```
+Issue #2747 part 2, slice S1, round 2. The branch worker-2747-shell-gates-input-s1-261230033501-2144605 is checked out
+at ebf392158. Do not commit, switch branches, stash, or use git checkout/restore/reset. Edit ONLY the files named here.
+Never call a vendor CLI (agy, codex, claude). Smallest change; add nothing else. Shell must parse and run on bash 3.2.
+
+1. scripts/oversight/gates/bash_check_scan.py (architect ruling)
+   - A "#" line is exempt only if the previous physical line does not end in an odd number of backslashes. Count on the
+     bytes, after NULs are deleted: keep the previous `raw` line in main(), compute
+     continued = (len(prev) - len(prev.rstrip(b"\\"))) % 2 == 1, pass it to check_line, which then skips the comment
+     exemption. No special case when the previous line is a comment.
+   - Add `from __future__ import annotations`, so Python 3.9 can still run the gate.
+   - Correct the docstring ("Every line is checked except a comment line").
+2. scripts/oversight/gates/portability_check.sh (architect ruling)
+   - First statement in the `for i, line` loop: line = line.replace('\0', '')   with a short comment why (UTF-16, and a
+     NUL inside a path). Do not refuse files that hold a NUL.
+3. Both gate scripts: remove the EXIT trap (code-review F1). On bash 3.2 with set -u, an unbound variable makes the
+   shell exit 0 when an EXIT trap is set, so an internal error would look like a pass. The temporary file lives only
+   from mktemp to the end of the read loop, so:
+   - delete it explicitly after the read loop and before the "could not list every file" exit;
+   - keep the three signal traps, each of which cleans up and then exits 129, 130 or 143;
+   - correct the comment above the block, and say there why there is no EXIT trap. Drop _TMP_CLEANUP if one variable
+     is simpler; it must be set before the traps so that set -u cannot fail in them.
+   Do not touch secret_scan.sh, which has the same block; that is recorded for slice S2.
+4. Text, in the bash_check.sh header and docs/SHELL-PORTABILITY.md:
+   - the exemption as in item 1;
+   - "every line of every .sh file" becomes: every line of every .sh file it is given or finds;
+   - replace the "#"-line miss with: code on a "#" line inside a heredoc, or inside a string or expansion that spans
+     lines;
+   - add to the misses: ${x^} and ${x,}; declare with -A after another option (declare -g -A); mapfile or readarray
+     directly after an expansion ($1mapfile); .bash files and scripts without an extension; with --all or no selector,
+     links named *.sh and the folders .git, .venv and node_modules (a link given as an argument or in a diff is
+     checked). Say the last one in the portability_check.sh header too, for its own file types.
+   The header is itself scanned: keep every such line a "#" line and run the scanner on both gate files.
+5. tests/oversight/test_shell_gates_input.py, in the existing style:
+   - reported on the right line: `echo a\` then `#; mapfile -t x </dev/null`; the same with a line holding only `\` in
+     between; the same with a NUL between the backslash and the line feed;
+   - not reported: `echo a\\` (two backslashes) then the same "#" line; `# usage \` then `#   --flag`;
+   - portability: a UTF-16 file with a home path on line 2 (exit 1, named, line 2); a NUL inside the home path
+     (exit 1); a file with NULs and no path (passes). Build the paths at run time (_HOME).
+   - neither gate sets an EXIT trap (read the script text; say why in one comment).
+   Update the module docstring or helpers only if a test needs it.
+
+CHECK, side by side where independent, keeping each command near a minute:
+- docker run --rm -i bash:3.2 bash -n < each gate file;
+- a copy of each gate with an unbound variable added after the traps exits non-zero under bash:3.2 (mount a scratch
+  copy; the image has no git or python, so put the fault early enough to be reached);
+- the scanner on every tracked .sh file reports only bootstrap/sync_apps_env.sh and
+  scripts/framework/gen_scripts_index.sh;
+- scripts/oversight/.venv/bin/python -m pytest -q on test_shell_gates_input.py, test_gate_arg_grammar.py,
+  test_run_gates_changeset.py, test_gate_diff_parity.py, test_scan_gates_empty_args.py and
+  test_oversight_gates_workflow.py in tests/oversight (at most 3 processes at once, each with its own TMPDIR);
+- undo item 1, item 2 and one cleanup in a scratch copy and check that a test fails for each;
+- black and flake8 (line length 100) on the two .py files; bash scripts/framework/regen_all.sh --check.
+Report briefly: files changed, choices you made, results, self-flags (RISK / CONFIDENCE / BLAST RADIUS).
+```
