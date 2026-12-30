@@ -30,17 +30,37 @@
 2. **A tier that adds no kills only adds cost.** Inserting Haiku before Sonnet added Claude calls and no kills in every cascade measured.
 3. **What the verifier guarantees, and what it does not.** A weak tier's output that fails or flakes on the original, or does not fail on the mutant, is rejected and escalated; it is never accepted on the model's word. For that class of bad output, the worst a cheap tier can do is waste its own call. A test that passes the verifier but is invalid (an input outside the type contract) or brittle is a different case: it is accepted, the mutant stops at the cheap tier, and the strong tier never sees it. The cascade is therefore only as safe as the acceptance check, which needs the brittleness screen plus a type check. Lowering the tier of a *judgment* step has no floor at all, which is why the same pattern does not apply to review verdicts (`local-models-fail-toward-approval.md`).
 
+## Update 2026-12-30: the chosen pattern, and what the data says about it
+
+ScottThurlow chose the production pattern for killing mutants on 2026-12-30: **gpt-oss:20b → gpt-oss:120b → Terra** (`gpt-6.1-terra`, through Codex). For this task it replaces the earlier default of local → Hydrogen → Sonnet. Terra joined the trial on 2026-12-17, after the table above was made.
+
+The same simulation, over the 28 killable mutants (the two equivalent ones are left out, so these call counts are lower than those in the table above):
+
+| Cascade | Accepted kills | gpt-oss:20b calls | gpt-oss:120b calls | Terra calls |
+|---|---|---|---|---|
+| Terra alone | 28 | – | – | 32 |
+| gpt-oss:20b → Terra | 28 | 67 | – | 16 |
+| **gpt-oss:20b → gpt-oss:120b → Terra** | **28** | 67 | 40 | **10** |
+| gpt-oss:20b → gpt-oss:120b, no Terra | 19 | 67 | 40 | – |
+
+1. **The local tiers save frontier calls; they add no kills.** Terra alone was accepted on all 28. The two local tiers took 19 of them (14, then 5), which cut Terra's calls from 32 to 10.
+2. **The second local tier has a smaller return than the first.** gpt-oss:20b saved 16 Terra calls for 67 local ones. gpt-oss:120b saved 6 more for 40. Whether that is worth it depends on local compute being cheap or idle, not on coverage.
+3. **The local tiers can overlap in time.** Each mutant is independent, so gpt-oss:120b on one machine can take each mutant that gpt-oss:20b has failed while gpt-oss:20b, on another, starts the next. This shortens the run and changes neither kills nor calls. The time saved has not been measured.
+4. **The hardest mutants all reach the last tier, and that is where the accepted kills are weakest.** Reading Terra's flagged answers found that its `num_ctx.shared_name_6` kill is invalid (input outside the type contract). Its `state._move_windows_3` and `capacity.get_9` kills are contrived. All three are among the 9 that the local tiers leave for Terra. Valid coverage is therefore at most 27 of 28, and at most 25 if those two contrived tests are also refused.
+
+**What this does not show.** The chain is simulated from recorded attempts and has not been run live. A follow-up experiment (seriatim#335) was built to run it on a larger sample. It was suspended before it made any model call, so it adds no evidence. The pattern was chosen on this one trial, and the trial cannot say which frontier model is best: Terra and Sonnet differ by one kill.
+
 ## Limits
 
 - One repository, one module family, 30 mutants, one round. One round gives no measure of run-to-run variance, so small differences in kill counts are unmeasured rather than known to be noise; read the counts as observed, not as rankings.
-- Simulated from recorded attempts; the live cascade waits on Seriatim's coding harness (#2670 comment, 2026-12-16).
+- Simulated from recorded attempts. No cascade has been run live.
 - Calls, not tokens. Local and Hydrogen costs are ignored. R0 on #2670 has to confirm the saving in tokens.
 - Sonnet and Haiku had no repository access (their scores are floors). Hydrogen's file confinement was by instruction only (its score is an upper bound).
 - The verifier is only as good as its acceptance check, and the hand check showed the screen misses some weak tests (`the-acceptance-check-needs-a-brittleness-screen.md`). The cascade inherits that gap: one invalid Hydrogen kill from the hand-check sample is among the cascade's 28 accepted kills, so its valid coverage is at most 27 of 28.
 
 ## Implications for HOS
 
-1. **Route by verifiability, not by importance alone.** Where a deterministic verifier exists (tests, gates, a parser), try the cheapest tier first and escalate only on a verified failure, passing the last attempt and its error up. Ruled for v0.7.2 as the default cascade local → Hydrogen → Sonnet (#2670 R5); model-per-task routing is #2678.
+1. **Route by verifiability, not by importance alone.** Where a deterministic verifier exists (tests, gates, a parser), try the cheapest tier first and escalate only on a verified failure, passing the last attempt and its error up. The v0.7.2 default cascade was ruled as local → Hydrogen → Sonnet on 2026-12-16 (#2670 R5); for killing mutants, gpt-oss:20b → gpt-oss:120b → Terra replaced it on 2026-12-30. Model-per-task routing is #2678.
 2. **No cascade without a verifier.** Verdicts and findings stay on the strong tier; a cheap tier never produces one.
 3. **Measure each tier's marginal kills.** A tier earns its place only if it adds results the next tier would not get more cheaply.
 
