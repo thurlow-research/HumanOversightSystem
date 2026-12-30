@@ -105,7 +105,8 @@ _role_uc="$(printf '%s' "$APP_ROLE" | tr '[:lower:]' '[:upper:]')"
 [[ -n "$DECLARED_BOT_LOGIN" ]] || err "HOS_${_role_uc}_BOT_LOGIN not set in apps.env — required to verify the ${APP_ROLE} bot identity (#703). Add it (e.g. HOS_${_role_uc}_BOT_LOGIN='<appname>[bot]')."
 # #633: resolve symlinks before prefix check to block path traversal
 # #644: fail-closed — if python3 unavailable we cannot safely resolve symlinks
-_resolved_pem=$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$PEM_PATH")     || err "python3 required to resolve PEM_PATH symlinks safely (CWE-59). Install python3 or verify $PEM_PATH is not a symlink."
+# -I: never import from the working directory or PYTHONPATH (CWE-427).
+_resolved_pem=$(python3 -I -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$PEM_PATH")     || err "python3 required to resolve PEM_PATH symlinks safely (CWE-59). Install python3 or verify $PEM_PATH is not a symlink."
 # #697: validate against the same base as APPS_ENV (project-level or global)
 _config_base="${HOS_CONFIG_DIR:-${HOME}/.config/hos}"
 [[ "$_resolved_pem" == "${_config_base}/"* ]] || err "PEM_PATH must resolve under ${_config_base}/, got: $_resolved_pem"
@@ -148,7 +149,7 @@ APP_INFO=$(curl -sf --connect-timeout 10 --max-time 30 \
     || err "Failed to reach /app — check App ID, PEM, and network. Verify system clock is synchronized (ntpd/chronyc): clock skew >60s causes JWT rejection. (#636, #640)"
 
 # Derive bot login from app slug — authoritative, not from apps.env (#631)
-_api_slug=$(printf '%s' "$APP_INFO" | python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('slug',''))" 2>/dev/null) || _api_slug=""
+_api_slug=$(printf '%s' "$APP_INFO" | python3 -I -c "import json,sys; print(json.loads(sys.stdin.read()).get('slug',''))" 2>/dev/null) || _api_slug=""
 # #710: empty slug is not a safe fallback — it means the API response was malformed.
 # Fail closed rather than silently re-enabling the apps.env circular dependency.
 [[ -n "$_api_slug" ]] || err "GET /app returned empty slug — cannot verify bot identity. Check network and GitHub API availability. (#631, #710)"
@@ -172,7 +173,7 @@ INSTALL_RESPONSE=$(curl -sf --connect-timeout 10 --max-time 30 \
 
 # #630: pass HOS_REPO_OWNER via environment variable, not string interpolation.
 # Interpolating into a Python -c string allows injection if value contains quotes.
-INSTALL_ID=$(printf '%s' "$INSTALL_RESPONSE" | HOS_REPO_OWNER="$HOS_REPO_OWNER" python3 -c "
+INSTALL_ID=$(printf '%s' "$INSTALL_RESPONSE" | HOS_REPO_OWNER="$HOS_REPO_OWNER" python3 -I -c "
 import json, sys, os
 owner = os.environ['HOS_REPO_OWNER']
 for i in json.loads(sys.stdin.read()):
@@ -196,8 +197,8 @@ TOKEN_RESPONSE=$(curl -sf --connect-timeout 10 --max-time 30 -X POST \
 # #632/#634: unset JWT immediately — it is valid for 10 min and must not linger in shell state
 unset JWT
 
-TOKEN=$(printf '%s' "$TOKEN_RESPONSE" | python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print(d['token'])")
-EXPIRES=$(printf '%s' "$TOKEN_RESPONSE" | python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print(d.get('expires_at','unknown'))")
+TOKEN=$(printf '%s' "$TOKEN_RESPONSE" | python3 -I -c "import json,sys; d=json.loads(sys.stdin.read()); print(d['token'])")
+EXPIRES=$(printf '%s' "$TOKEN_RESPONSE" | python3 -I -c "import json,sys; d=json.loads(sys.stdin.read()); print(d.get('expires_at','unknown'))")
 TOKEN_RESPONSE=""  # clear raw response — contains token (#549)
 
 [[ -n "$TOKEN" ]] || err "Empty token in response"

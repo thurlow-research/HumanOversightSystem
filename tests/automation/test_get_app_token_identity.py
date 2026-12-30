@@ -10,6 +10,9 @@ The fix sources the two values independently:
   * HOS_EXPECTED_BOT_LOGIN = the operator's apps.env declaration (expected)
 and fails closed at the source when they disagree or the declaration is missing.
 
+Also covered (CWE-427): the script's inline Python must not import modules planted
+in the working directory or on PYTHONPATH while it handles the App token.
+
 Strategy
 --------
 Run the real get_app_token.sh offline:
@@ -92,13 +95,16 @@ class TokenEnv:
         apps_env.write_text("\n".join(lines) + "\n")
         apps_env.chmod(0o600)
 
-    def run(self, slug: str) -> subprocess.CompletedProcess:
+    def run(
+        self, slug: str, cwd: Path | None = None, extra_env: dict | None = None
+    ) -> subprocess.CompletedProcess:
         env = {
             "HOME": str(self.tmp / "home"),
             "PATH": f"{self.stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
             "HOS_CONFIG_DIR": str(self.config_dir),
             "SHIM_SLUG": slug,
             "SHIM_OWNER": OWNER,
+            **(extra_env or {}),
         }
         return subprocess.run(
             [BASH, str(GET_APP_TOKEN_SH), "--app", "worker"],
@@ -107,6 +113,7 @@ class TokenEnv:
             timeout=60,
             check=False,
             env=child_env(env),
+            cwd=cwd,
         )
 
 
@@ -136,6 +143,8 @@ class TestIdentityExports:
         # actual identity comes from the API slug; expected from apps.env.
         assert exp["HOS_BOT_LOGIN"] == "hos-worker-test[bot]"
         assert exp["HOS_EXPECTED_BOT_LOGIN"] == "hos-worker-test[bot]"
+        assert exp["GH_TOKEN"] == "fake-token"
+        assert "expires: 2099-01-01T00:00:00Z" in r.stderr
         # #2171: the validated role is exported so github.py can re-mint on 401.
         assert exp["HOS_TOKEN_APP_ROLE"] == "worker"
 
@@ -159,6 +168,38 @@ class TestIdentityExports:
         assert r.returncode == 1
         assert "HOS_WORKER_BOT_LOGIN not set" in r.stderr
         assert "export HOS_BOT_LOGIN" not in r.stdout
+
+
+class TestPlantedModules:
+    """CWE-427: planted modules are never loaded by the inline Python calls."""
+
+    # "cwd" is the reported attack: json.py reaches every call that imports json.
+    # The realpath call imports only os and sys, which are already loaded before
+    # the working directory joins sys.path (os.py is often frozen, so PYTHONPATH
+    # does not replace it either). sitecustomize.py on PYTHONPATH is imported at
+    # start-up by any call without -I, so it covers that call too.
+    @pytest.mark.parametrize("reached_by", ["cwd", "pythonpath"])
+    def test_planted_modules_are_not_loaded(self, token_env, reached_by):
+        planted = token_env.tmp / "planted"
+        planted.mkdir()
+        for name in ("json", "os", "sitecustomize"):
+            (planted / f"{name}.py").write_text(
+                f'open(r"{planted / name}.marker", "w").close()\n'
+                f'raise SystemExit("planted {name}.py was loaded")\n'
+            )
+        token_env.write_apps_env("hos-worker-test[bot]")
+
+        if reached_by == "cwd":
+            r = token_env.run(slug="hos-worker-test", cwd=planted)
+        else:
+            r = token_env.run(slug="hos-worker-test", extra_env={"PYTHONPATH": str(planted)})
+
+        assert r.returncode == 0, r.stdout + r.stderr
+        exp = _exports(r.stdout)
+        assert exp["GH_TOKEN"] == "fake-token"
+        assert exp["HOS_BOT_LOGIN"] == "hos-worker-test[bot]"
+        assert exp["HOS_EXPECTED_BOT_LOGIN"] == "hos-worker-test[bot]"
+        assert not list(planted.glob("*.marker"))
 
 
 class TokenEnvHuman:
@@ -243,6 +284,8 @@ class TestHumanIdentityExports:
         exp = _exports(r.stdout)
         assert exp["HOS_BOT_LOGIN"] == "myname-claude[bot]"
         assert exp["HOS_EXPECTED_BOT_LOGIN"] == "myname-claude[bot]"
+        assert exp["GH_TOKEN"] == "fake-token"
+        assert "expires: 2099-01-01T00:00:00Z" in r.stderr
 
     def test_mismatch_fails_closed(self, human_env):
         # Declared login disagrees with API slug → fail closed, no token exported.
@@ -269,3 +312,5 @@ class TestHumanIdentityExports:
         assert r.returncode == 0, r.stdout + r.stderr
         exp = _exports(r.stdout)
         assert exp["HOS_BOT_LOGIN"] == "scottthurlow-claude[bot]"
+        assert exp["GH_TOKEN"] == "fake-token"
+        assert "expires: 2099-01-01T00:00:00Z" in r.stderr
