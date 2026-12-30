@@ -131,16 +131,20 @@ PAT = re.compile(
     r'|/home/(?!runner/)[A-Za-z0-9._-]+/'
     r'|[A-Za-z]:\\Users\\'
 )
+def printable(text, keep=""):
+    # Text from the PR: a control character could start a line or erase a finding.
+    return "".join(c if c.isprintable() or c in keep else "?" for c in text)
+
 found = []
 for p in sys.argv[1:]:
-    # The name as printed: a control character in it must not start a new line.
-    name = "".join(c if c.isprintable() else "?" for c in p)
+    name = printable(p)
     try:
-        for i, line in enumerate(open(p, errors='replace'), 1):
+        for i, line in enumerate(open(p, errors='replace', newline='\n'), 1):
             # UTF-16 text, or a NUL inside a path, must not hide the path.
             line = line.replace('\0', '')
             if PAT.search(line):
-                found.append(f"{name}:{i}: {line.rstrip()}")
+                text = printable(line.rstrip(), keep='\t')
+                found.append(f"{name}:{i}: {text}")
     except OSError as exc:
         found.append(f"{name}: cannot read this file ({exc.strerror}), so it was not checked")
 print('\n'.join(found))

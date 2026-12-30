@@ -159,7 +159,7 @@ def _make(root: Path, kind: str, name: str) -> None:
 
 
 def _kind(cwd: Path, path: str) -> str:
-    script = 'source "$1"; hos_changeset_path_kind "$2"'
+    script = 'set -euo pipefail; source "$1"; hos_changeset_path_kind "$2"'
     cmd = ["bash", "-c", script, "bash", str(_OVERSIGHT / "lib" / "changeset.sh"), path]
     res = _finish(_spawn(cmd, cwd, _env(cwd)))
     assert res.returncode == 0, res.stderr
@@ -210,6 +210,34 @@ def test_path_kind_of_a_folder_where_git_has_a_file(repo):
     _git(repo, "add", "p")
     (repo / "p").unlink()
     _make(repo, "other-repo", "p")
+
+    assert _kind(repo, "p") == "refuse-dir"
+
+
+def test_path_kind_of_a_folder_outside_any_repository_under_set_e(tmp_path):
+    (tmp_path / "plain" / "d").mkdir(parents=True)
+    (tmp_path / "plain" / "d" / "f").write_text("x")
+
+    assert _kind(tmp_path / "plain", "d") == "refuse-dir"
+
+
+def test_path_kind_of_a_folder_named_like_an_option(repo):
+    sub = repo / "sub"  # holds no dot entry, which the pattern "*" would not hide
+    (sub / "-I*").mkdir(parents=True)  # read as an option of ls, this hides every name
+    (sub / "-I*" / "f").write_text("x")
+
+    assert _kind(sub, "-I*") == "refuse-dir"
+
+
+def test_path_kind_of_a_submodule_that_git_holds_unmerged(repo):
+    _submodule(repo, "p")
+    cmd = ["git", "ls-files", "-s", "--", "p"]
+    env = _env(repo)
+    out = subprocess.run(cmd, cwd=repo, env=env, check=True, capture_output=True, timeout=30)
+    sha = out.stdout.split()[1].decode()
+    info = f"0 {'0' * len(sha)}\tp\n160000 {sha} 2\tp\n".encode()
+    cmd = ["git", "update-index", "--index-info"]
+    subprocess.run(cmd, cwd=repo, env=env, input=info, check=True, capture_output=True, timeout=30)
 
     assert _kind(repo, "p") == "refuse-dir"
 
@@ -358,6 +386,26 @@ def test_control_characters_in_a_refused_name_are_masked(repo, gate):
 
 
 @both
+def test_control_characters_in_folder_names_are_masked(repo, gate):
+    _make(repo, "empty", "e\nx")
+    (repo / "d\nx").mkdir()
+    (repo / "d\nx" / "f").write_text("x")
+
+    res = _run(gate, repo, "d\nx", "e\nx")
+
+    assert "d?x: is a directory" in res.stdout
+    assert "left out (empty folder): e?x\n" in res.stdout
+
+
+def test_all_without_a_shell_script_says_so(repo):
+    res = _run(_BASH, repo, "--all")
+
+    assert res.returncode == 0, res.stdout
+    assert "bash_check: no .sh files to check" in res.stdout
+    assert "NOT CHECKED" not in res.stdout
+
+
+@both
 def test_pass_counts_only_files_read(repo, gate):
     _make(repo, "empty", "d")
     (repo / "n.txt").write_text("x\n")
@@ -421,6 +469,7 @@ def test_no_line_is_skipped_as_heredoc_or_string(repo, before, after):
         ("mapfile\\\n-t a < f", "mapfile"),
         ("mapfile$IFS-t a < f", "mapfile"),
         ("mapfile;", "mapfile"),
+        ("mapfile<f", "mapfile"),
         ("x=`readarray`", "readarray"),
         ("x=$(readarray)", "readarray"),
         ("cat f | mapfile", "mapfile"),
@@ -452,7 +501,7 @@ def test_construct_is_reported(repo, line, found):
         "# no mapfile",
         " \t # declare -A, readarray, ${x^^}",
         "echo 'banned: mapfile/readarray, mapfile.'",
-        "echo mapfile-x mapfile: mapfile= mapfile_x my_mapfile /readarray #mapfile",
+        "echo mapfile-x mapfile: mapfile= mapfile_x my_mapfile /readarray #mapfile mapfile,",
     ],
 )
 def test_comment_or_different_word_is_not_reported(repo, line):
@@ -505,6 +554,28 @@ def test_control_characters_in_a_shebang_are_masked(repo):
     assert "a.sh: non-bash shebang: #!/bin/sh?\n" in res.stdout
 
 
+@pytest.mark.parametrize("first", ["#!/bin/sh", "", "# no shebang"])
+def test_control_characters_in_a_shebang_finding_name_are_masked(repo, first):
+    (repo / "a\rb.sh").write_text(f"{first}\n")
+
+    res = _run(_BASH, repo, "a\rb.sh")
+
+    assert res.returncode == 1, res.stdout
+    assert "a?b.sh: " in res.stdout
+    assert "a\rb.sh: " not in res.stdout
+
+
+def test_output_that_cannot_hold_a_character_still_reports_the_line(repo):
+    _sh(repo, "a.sh", f"{_MAPFILE}  # \u00e9")
+    env = _env(repo, {"PYTHONIOENCODING": "ascii:strict"})
+
+    # without -I, which would ignore the variable: it stands in for a non-UTF-8 locale
+    res = _finish(_spawn([sys.executable, str(_SCAN), "a.sh"], repo, env))
+
+    assert res.returncode == 0, res.stderr
+    assert "a.sh:2: mapfile" in res.stdout
+
+
 @pytest.mark.parametrize("args", [["--all"], []])
 def test_newline_in_a_found_name_is_listed_whole_and_masked(repo, args):
     _sh(repo, "a\nb\r.sh", _MAPFILE)
@@ -526,9 +597,10 @@ def test_newline_in_a_name_portability(repo):
 
 @both
 @not_root
-def test_all_does_not_enter_pruned_folders(repo, gate):
-    (repo / "node_modules" / "locked").mkdir(parents=True)
-    (repo / "node_modules" / "locked").chmod(0)
+@pytest.mark.parametrize("folder", [".git", ".venv", "scripts/oversight/.venv", "node_modules"])
+def test_all_does_not_enter_pruned_folders(repo, gate, folder):
+    (repo / folder / "locked").mkdir(parents=True)
+    (repo / folder / "locked").chmod(0)
     _sh(repo, "a.sh")
     res = _run(gate, repo, "--all")
 
@@ -556,6 +628,15 @@ def test_nul_bytes_do_not_hide_a_path(repo, data):
     assert "a.py:2: " in res.stdout
 
 
+def test_control_characters_in_a_portability_line_are_masked(repo):
+    home = "/".join(["", "home", "someone", "data"])
+    (repo / "a.py").write_bytes(f"\tx = '{home}'  # \x1b[2K\rgone\r\n".encode())
+    proc = _run(_PORT, repo, "a.py")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"a.py:1: \tx = '{home}'  # ?[2K?gone" in proc.stdout.split("\n")
+    assert "\x1b" not in proc.stdout and "\r" not in proc.stdout
+
+
 def test_nul_bytes_without_a_path_pass(repo):
     (repo / "a.py").write_bytes("x = 1\n".encode("utf-16") + b"\0\0")
 
@@ -571,7 +652,9 @@ def test_nul_bytes_without_a_path_pass(repo):
 @both
 def test_gate_sets_no_exit_trap(gate):
     # bash 3.2 with set -u exits 0 on an unbound variable when an EXIT trap is set.
-    assert not re.search(r"^\s*trap\b.*\bEXIT\b", gate.read_text(), re.M)
+    # EXIT anywhere on the line, or 0 among the signals that end it.
+    exit_trap = r"^\s*trap\b(?:.*\bEXIT\b|.*\s0(?=(?:\s+[A-Z0-9]+)*\s*(?:[#;].*)?$))"
+    assert not re.search(exit_trap, gate.read_text(), re.M)
 
 
 def _stub(tmp_path: Path, name: str, body: str) -> dict[str, str]:
@@ -602,6 +685,16 @@ def test_scanner_crash_fails_the_gate(repo, tmp_path, gate, match, message):
     assert res.returncode == 1, res.stdout
     assert message in res.stdout
     assert "GATE PASS" not in res.stdout
+
+
+def test_name_in_the_scanner_failure_message_is_masked(repo, tmp_path):
+    body = f'case "$*" in *bash_check_scan.py*) exit 7 ;; esac\nexec "{sys.executable}" "$@"'
+    env = _stub(tmp_path, "python3", body)
+
+    res = _run(_BASH, repo, _sh(repo, "a\rb.sh"), **env)
+
+    assert res.returncode == 1, res.stdout
+    assert "exited 7 on a?b.sh " in res.stdout
 
 
 @both

@@ -140,3 +140,26 @@ CHECK, side by side where independent, keeping each command near a minute:
 - black and flake8 (line length 100) on the two .py files; bash scripts/framework/regen_all.sh --check.
 Report briefly: files changed, choices you made, results, self-flags (RISK / CONFIDENCE / BLAST RADIUS).
 ```
+
+## Round 3 brief
+
+After the round 2 reviews. The patch it names holds only tests, written by the `unit-test` subagent to kill surviving mutants.
+
+```
+Issue #2747 part 2, slice S1, round 3 (last small batch before the outside review). Head 740c1b89f. Do not commit, switch
+branches, stash, or use git checkout/restore/reset. Edit only the files named. Never call a vendor CLI. Nothing else.
+1. git apply .claudetmp/2747s1/unit-tests-r2.patch   (tests only, from the unit-test agent).
+2. scripts/oversight/gates/portability_check.sh: a printed source line goes through the same filter as the name, keeping
+   tabs, as printable() in bash_check_scan.py does: an escape code in a PR's file could erase the finding in a
+   terminal. Mask only what is printed; the search still reads the unmasked line.
+3. Misses, in the bash_check.sh header and docs/SHELL-PORTABILITY.md: a name in a brace expansion ({mapfile,-t,a});
+   an upper-case suffix (.SH), next to .bash and scripts without an extension.
+4. tests/oversight/test_shell_gates_input.py: a home path on a line with an escape code and a carriage return is
+   reported by portability_check with "?" in their place and no raw control character in stdout; the EXIT-trap test
+   also catches `trap ... 0`.
+CHECK side by side: bash:3.2 bash -n on both gates (docker run --rm -i bash:3.2 bash -n < file); pytest on
+test_shell_gates_input.py; the scanner on both gate files reports nothing; black and flake8 (100) on the test file.
+Reply in under 150 words.
+```
+
+The worker then corrected one line itself: the coder had put a backslash inside an f-string expression, which Python before 3.12 cannot parse.

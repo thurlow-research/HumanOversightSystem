@@ -25,12 +25,13 @@
 # This is a line check, not a parser. It does NOT find: local -A, typeset -A,
 # declare with -A after another option (declare -g -A), "cmd; declare -A", a
 # name split across lines, ${1^^}, ${a[@]^^}, ${x^}, ${x,}, mapfile or readarray
-# directly after an expansion ($1mapfile), or code on a "#" line inside a
-# heredoc, or inside a string or expansion that spans lines. It does not check
-# .bash files or scripts without an extension. With --all or no selector it also
-# does not read links named *.sh, the top-level folders .git, .venv and
-# node_modules, or scripts/oversight/.venv; a link given as an argument or in a
-# diff is checked.
+# directly after an expansion ($1mapfile), a name in a brace expansion
+# ({mapfile,-t,a}), or code on a "#" line inside a heredoc, or inside a string or
+# expansion that spans lines. It does not check .bash files, files with an
+# upper-case suffix (.SH) or scripts without an extension. With --all or no
+# selector it also does not read links named *.sh, the top-level folders .git,
+# .venv and node_modules, or scripts/oversight/.venv; a link given as an argument
+# or in a diff is checked.
 #
 # A path that cannot be read, or a folder that is not empty and not a submodule,
 # is a finding. Empty folders, links to folders and submodules are left out by
