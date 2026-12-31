@@ -350,6 +350,17 @@ bash scripts/oversight/gates/security_scan.sh [changed files...]
 bash scripts/oversight/gates/dependency_audit.sh
 ```
 
+`secret_scan.sh` reads what the selector names (changed in #2747):
+
+- `--staged`, `--diff` and `--step` scan the git objects, so a later change on disk does not hide a staged or committed key. `--diff <ref>` with one revision also scans the working copy and the staged copy. `--staged` no longer drops files by extension.
+- A range or `--step` checks the end state only. A key added and then removed inside the range stays in history and is not found. `--diff <ref>` lists only what git reports.
+- Explicit paths and `--all` scan both the working copy and the staged copy. A link is scanned as its target text. `--all` still reads only links and `.py .txt .yaml .yml .json .env .cfg .ini .sh` files.
+- A folder argument fails, unless the folder is empty or a submodule. Merge conflicts and files that cannot be read fail too.
+- A second, plain-text pass looks for keys with a known format in files the normal pass skips (`.svg`, `.lock`, paths containing `swagger`, comments in YAML and INI files, validation stamps).
+- Possible keys are no longer checked online, so a revoked key is still reported.
+- A large input gets more time (`GATE_TIMEOUT` plus 20 s per MiB), so a run can take longer.
+- Until a later change, the other gates still read the working copy with `--staged`.
+
 All must exit 0 before proceeding. Fix any failures before the review chain.
 
 Since #1605 the dependency audit is repo-scoped. It ignores every path argument `run_gates.sh` forwards, because dependency posture is a property of the installed environment, not of a diff. It skips only the runner's explicit `--empty-changeset` no-op run, reporting `NOT CHECKED` with no network call. Any other invocation, including a bare direct run, still checks. The only sanctioned ways to stop a checked run from reporting `GATE FAIL` are a human suspension of the `dependencies` key or fixing the findings (#1504).

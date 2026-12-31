@@ -20,6 +20,12 @@
 #   hos_changeset_parse <label> [arg ...]     — parse argv, resolve the
 #                                                changeset, populate the
 #                                                globals below.
+#   hos_changeset_selector <label> [arg ...]  — the same grammar, messages and
+#                                                exit codes, for a caller that
+#                                                makes its own file list
+#                                                (secret_scan.sh). FILES holds
+#                                                every listed name, also one
+#                                                that is missing on disk.
 #   hos_changeset_summary <label>             — print the one-line summary.
 #   hos_changeset_not_checked <label>         — print the case-2 NOT CHECKED
 #                                                line.
@@ -29,14 +35,15 @@
 #   hos_changeset_path_kind <path>            — print one word saying what a
 #                                                path is, without opening it.
 #
-# Globals set by hos_changeset_parse (§4.3), reset at the top of every call:
+# Globals set by hos_changeset_parse and _selector (§4.3), reset at the top of every call:
 #   HOS_CHANGESET_STATUS     ok | unscoped | all | empty — the SOLE authority
 #                             on scope intent (INV-SELECTOR). No code path may
 #                             infer scope from ${#FILES[@]}.
 #   HOS_CHANGESET_MODE       none | all | explicit | diff | step | staged |
 #                             empty-changeset
-#   HOS_CHANGESET_FILES      array — existing, repo-root-relative paths.
-#                             Empty unless STATUS=ok.
+#   HOS_CHANGESET_FILES      array — existing, repo-root-relative paths
+#                             (_selector: every listed path). Empty unless
+#                             STATUS=ok.
 #   HOS_CHANGESET_RAW_COUNT  paths the selector produced before the existence
 #                             filter
 #   HOS_CHANGESET_DROPPED    paths dropped because they are not on disk
@@ -145,6 +152,8 @@ _hcs_classify_missing() {
     local state path
     while IFS=$'\t' read -r state path; do
         [[ -z "$state" ]] && continue
+        # The selector keeps these paths, so there is nothing to say about them.
+        [[ "${_HCS_SELECT_ONLY:-false}" == true && "$state" != fabricated ]] && continue
         case "$state" in
             deleted)
                 HOS_CHANGESET_DROPPED=$((HOS_CHANGESET_DROPPED + 1))
@@ -181,6 +190,11 @@ _hcs_apply_rex() {
     local candidates=("$@")
     HOS_CHANGESET_RAW_COUNT=${#candidates[@]}
     HOS_CHANGESET_FILES=()
+
+    if [[ "${_HCS_SELECT_ONLY:-false}" == true ]]; then
+        _hcs_apply_selector "$label" "$ref" ${candidates[@]+"${candidates[@]}"}
+        return $?
+    fi
 
     # A git-sourced name (diff/step/staged) can legally begin with '-' and
     # would be parsed as an option by the tools the gates forward it to (e.g.
@@ -224,6 +238,34 @@ _hcs_apply_rex() {
     return 0
 }
 
+# _hcs_apply_selector <label> <ref-or-empty> <candidate ...>
+# The selector's form of R-EX. No name reaches a tool from here, so nothing is
+# dropped and none is refused for a leading '-'. A path that is missing on disk
+# and that git never knew is still fatal. A broken link is on disk.
+_hcs_apply_selector() {
+    local label="$1" ref="$2"; shift 2
+    local missing=() c
+    for c in "$@"; do
+        HOS_CHANGESET_FILES+=("$c")
+        # Git-listed names are kept as they are; only a typed path can be wrong.
+        if [[ -z "$ref" && ! -e "$c" && ! -L "$c" ]]; then
+            missing+=("$c")
+        fi
+    done
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        _hcs_classify_missing "$label" "$ref" "${missing[@]}" || return 1
+    fi
+    HOS_CHANGESET_STATUS="ok"
+    return 0
+}
+
+# _hcs_git_diff <arg ...> — the listing call, with the settings the secret
+# scan's collector uses: no replace refs, grafts, file monitor or relative paths.
+_hcs_git_diff() {
+    GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null \
+        git -c core.fsmonitor=false -c advice.graftFileDeprecated=false diff --no-relative "$@"
+}
+
 # _hcs_resolve_via_diff <label> <classify-ref> <diff-arg ...>
 # Shared by diff/step/staged: computes the unfiltered count (for the deletion
 # tally, TD-D4), the ACMRT-filtered candidate list, then applies R-EX.
@@ -240,7 +282,7 @@ _hcs_resolve_via_diff() {
     stderr_file="$(mktemp)"
     out_file="$(mktemp)"
     local rc=0
-    git diff -z --name-only "${diff_args[@]}" -- >"$out_file" 2>"$stderr_file" || rc=$?
+    _hcs_git_diff -z --name-only "${diff_args[@]}" -- >"$out_file" 2>"$stderr_file" || rc=$?
     if [[ $rc -ne 0 ]]; then
         local gstderr
         gstderr="$(cat "$stderr_file" 2>/dev/null)"
@@ -254,7 +296,7 @@ _hcs_resolve_via_diff() {
         [[ -n "$_line" ]] && unfiltered_files+=("$_line")
     done <"$out_file"
 
-    git diff -z --name-only --diff-filter=ACMRT "${diff_args[@]}" -- >"$out_file" 2>/dev/null || true
+    _hcs_git_diff -z --name-only --diff-filter=ACMRT "${diff_args[@]}" -- >"$out_file" 2>/dev/null || true
     local candidates=()
     while IFS= read -r -d '' _line; do
         [[ -n "$_line" ]] && candidates+=("$_line")
@@ -267,6 +309,16 @@ _hcs_resolve_via_diff() {
 }
 
 # ── Public surface ────────────────────────────────────────────────────────────
+
+hos_changeset_parse() {
+    _HCS_SELECT_ONLY=false
+    _hcs_parse "$@"
+}
+
+hos_changeset_selector() {
+    _HCS_SELECT_ONLY=true
+    _hcs_parse "$@"
+}
 
 hos_changeset_usage() {
     local label="$1"
@@ -283,6 +335,9 @@ Usage: ${label} [--diff <ref> | --step <n> | --staged | --all | <path> ...] [--h
   --all          Enumerate the whole project (this script's own extension set).
   <path> ...     An explicit, space-separated file list.
   --help, -h     Print this usage block and exit 0.
+
+A range or --step checks the end state only: something added and then removed
+inside it is not seen. --diff <ref> lists only what git reports.
 
 Selectors are mutually exclusive: --diff, --staged, --all, --empty-changeset
 and explicit paths cannot be combined with each other.
@@ -404,13 +459,13 @@ hos_changeset_summary() {
 #
 # Known cost, verified rather than assumed (shellcheck 0.11.0): the directive
 # suppresses SC2034 on this function's locals too, so an unused `local` in
-# hos_changeset_parse will NOT be reported. That blind spot stops at the closing
+# _hcs_parse will NOT be reported. That blind spot stops at the closing
 # brace — the resolution helpers above (_hcs_apply_rex, _hcs_classify_missing,
 # _hcs_resolve_via_diff), where an unused local is a far more plausible bug, are
 # still fully checked. This is deliberately narrower than the file-level
 # equivalent in lib/vendor_invoke.sh, per that comment's own advice to narrow
 # the scope once a file grows logic worth checking.
-hos_changeset_parse() {
+_hcs_parse() {
     local label="$1"; shift
 
     HOS_CHANGESET_STATUS=""

@@ -2,39 +2,49 @@
 # secret_scan.sh — hardcoded secret detection gate (blocking).
 #
 # Uses detect-secrets to find potential credentials, API keys, tokens, and
-# other secrets that should never be committed. Checks both staged files and
-# the provided file list.
+# other secrets that should never be committed. Three steps (#2747,
+# docs/v0.7.0/TECHNICAL-DESIGN-2747-gate-input.md section 2.3):
+#   1. collect: secret_scan_input.py copies the bytes the selector names (git
+#      objects, working copies, link targets). It alone decides what is scanned.
+#   2. scan twice: the normal pass, and a plain-text pass for keys with a known
+#      format, which covers the files the normal pass skips without saying so.
+#   3. report: secret_scan_logic.py. A matching line is never printed.
+# Without detect-secrets, grep patterns are run over the same copies.
 #
-# Exit 0 = no secrets found. Exit 1 = potential secrets detected.
+# Exit 0 = no secrets found, or NOT CHECKED (nothing to scan). Exit 1 =
+# potential secrets detected, or something was refused or not scanned.
+# Exit 2 = bad arguments. Exit 3 = the changeset could not be resolved.
 #
 # Usage: ./secret_scan.sh file.py [file2.py ...]
 #        ./secret_scan.sh --diff <ref> | --step <n> | --staged | --all | --help
 #
 # Argument grammar shared with run_gates.sh and the other file-list gates —
-# see scripts/oversight/lib/changeset.sh (#1759). This gate's own --staged
-# mode (invoked directly, not runner-mediated) still applies its local
-# 9-extension filter below — Ruling C, deferred divergence recorded as D1 in
-# the design: the runner's own --staged resolves the full staged list with no
-# filter, so `run_gates.sh --staged` and `secret_scan.sh --staged` can
-# legitimately scan different sets until that follow-up lands.
+# see scripts/oversight/lib/changeset.sh (#1759). --staged scans every staged
+# object, with no extension filter. A range or --step checks the end state only.
 
 set -euo pipefail
 
-# Temp files this script creates; removed on every exit path, including a kill
-# (#2054 S3). The TERM/INT/HUP handlers turn a signal into an exit so the EXIT
-# trap runs.
+# The folder below holds copies of secrets, so it goes on every way out. The
+# EXIT trap sets the exit code, which is 1 unless _finish chose another: a plain
+# end, an unbound variable or a `set -e` failure can never look like a pass.
+# Every deliberate way out uses _finish, never inside a subshell.
 _TMP_CLEANUP=()
-_cleanup_tmp() { [[ ${#_TMP_CLEANUP[@]} -gt 0 ]] && rm -rf "${_TMP_CLEANUP[@]}"; return 0; }
+_RC=1
+_cleanup_tmp() {
+    if [[ ${#_TMP_CLEANUP[@]} -gt 0 ]]; then rm -rf "${_TMP_CLEANUP[@]}" || _RC=1; fi
+    exit "$_RC"
+}
+_finish() { _RC="$1"; exit "$1"; }
 trap _cleanup_tmp EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap '_finish 129' HUP
+trap '_finish 130' INT
+trap '_finish 143' TERM
 
 
 _GATES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/oversight/gates/check_suspension.sh
 source "$_GATES_DIR/check_suspension.sh"
-is_suspended "secrets" && { print_suspended "secrets"; exit 0; }
+is_suspended "secrets" && { print_suspended "secrets"; _finish 0; }
 
 # detect-secrets and PyYAML live in the oversight venv, not on the bare PATH.
 # Without this, `command -v detect-secrets` fails on a clean machine and the gate
@@ -44,120 +54,104 @@ source "$_GATES_DIR/../ensure_venv.sh"
 # shellcheck source=scripts/oversight/lib/changeset.sh
 source "$_GATES_DIR/../lib/changeset.sh"
 
-hos_changeset_parse secret_scan "$@" || exit $HOS_CHANGESET_EXIT
+hos_changeset_selector secret_scan "$@" || _finish "$HOS_CHANGESET_EXIT"
 hos_changeset_summary secret_scan
 
-FILES=()
-# INV-SELECTOR: switch on STATUS, never on ${#FILES[@]} (#1759).
-case "$HOS_CHANGESET_STATUS" in
-    empty)
-        hos_changeset_not_checked secret_scan
-        exit 0
+# The runner's "nothing to check" token. Every other selector takes "nothing to
+# scan" from what the collector found.
+if [[ "$HOS_CHANGESET_MODE" == "empty-changeset" ]]; then
+    hos_changeset_not_checked secret_scan
+    _finish 0
+fi
+
+_unread_message() {
+    echo "GATE FAIL: the secret scan could not be read — see the error above."
+    echo "           That input was not scanned; this is a failure to check, not a clean result."
+}
+_found_message() {
+    echo "GATE FAIL: potential secrets detected — review and remove before commit"
+}
+# _abort <message>: a step did not run, so nothing can be reported as clean.
+_abort() {
+    echo "$1"
+    echo ""
+    _unread_message
+    _finish 1
+}
+
+GATE_TIMEOUT="${GATE_TIMEOUT:-60}"
+GATE_RETRIES="${GATE_RETRIES:-2}"
+PARSE_PY="${OVERSIGHT_PYTHON:-python3}"
+SCAN_FILTER="$_GATES_DIR/../secret_scan_logic.py"
+
+# FOUND and UNREAD both fail the gate; the last lines say which it was.
+FOUND=0
+UNREAD=0
+
+# ── Step 1: collect ──────────────────────────────────────────────────────────
+_DIR=$(mktemp -d "${TMPDIR:-/tmp}/secret_scan_XXXXXX")
+_TMP_CLEANUP+=("$_DIR")
+
+# INV-SELECTOR: switch on the selector, never on the file count (#1759).
+case "$HOS_CHANGESET_MODE" in
+    staged)
+        COLLECT_ARGS=(--staged)
         ;;
-    all|unscoped)
-        if [[ "$HOS_CHANGESET_STATUS" == "unscoped" ]]; then
-            # No files specified (or --all) and --staged not set: default to
-            # scanning the whole project rather than printing "No files to
-            # scan" and recording GATE PASS — a no-op pass is indistinguishable
-            # from a real pass, so hardcoded secrets would go undetected yet
-            # the gate would exit 0. Mirrors lint_check.sh. The extension set
-            # matches the --staged filter below. (#976, #1571)
+    diff|step)
+        COLLECT_ARGS=("--diff=$HOS_CHANGESET_REF")
+        ;;
+    explicit)
+        COLLECT_ARGS=(--paths-from "$_DIR/paths")
+        printf '%s\0' "${HOS_CHANGESET_FILES[@]}" > "$_DIR/paths"
+        ;;
+    all|none)
+        if [[ "$HOS_CHANGESET_MODE" == "none" ]]; then
+            # A no-op pass is indistinguishable from a real pass, so no selector
+            # means the whole project. (#976, #1571)
             echo "secret_scan: no files specified — defaulting to full project scan"
         fi
-        FILES=()
-        while IFS= read -r line; do FILES+=("$line"); done < <(find . -type f \
-            \( -name "*.py" -o -name "*.txt" -o -name "*.yaml" -o -name "*.yml" \
+        echo "secret_scan: a project scan reads only links and .py .txt .yaml .yml .json .env .cfg .ini .sh files"
+        COLLECT_ARGS=(--paths-from "$_DIR/paths")
+        # Through a file, so that a failure of find is seen. -prune, so that
+        # find never enters a folder that is left out.
+        find . -type d \( -path ./.venv -o -path ./scripts/oversight/.venv -o -path ./.git \) -prune \
+            -o -type f \( -name "*.py" -o -name "*.txt" -o -name "*.yaml" -o -name "*.yml" \
                -o -name "*.json" -o -name "*.env" -o -name "*.cfg" -o -name "*.ini" \
-               -o -name "*.sh" \) \
-            -not -path "./.venv/*" -not -path "./scripts/oversight/.venv/*" \
-            -not -path "./.git/*")
+               -o -name "*.sh" \) -print0 > "$_DIR/paths" \
+            || _abort "GATE FAIL: could not list every file — see the error above"
+        find . -type d \( -path ./.venv -o -path ./scripts/oversight/.venv -o -path ./.git \
+            -o -path ./node_modules \) -prune -o -type l -print0 >> "$_DIR/paths" \
+            || _abort "GATE FAIL: could not list every file — see the error above"
         ;;
-    ok)
-        FILES=("${HOS_CHANGESET_FILES[@]}")
-        if [[ "$HOS_CHANGESET_MODE" == "staged" ]]; then
-            # Ruling C: this gate's own --staged extension filter, preserved.
-            STAGED_FILTERED=()
-            for f in "${FILES[@]}"; do
-                case "$f" in
-                    *.py|*.txt|*.yaml|*.yml|*.json|*.env|*.cfg|*.ini|*.sh)
-                        STAGED_FILTERED+=("$f") ;;
-                esac
-            done
-            FILES=(${STAGED_FILTERED[@]+"${STAGED_FILTERED[@]}"})
-        fi
+    *)
+        _abort "secret_scan: unknown selector '$HOS_CHANGESET_MODE'"
         ;;
 esac
 
-# ── Known-benign high-entropy shapes: one policy, two mechanisms ────────────
-#
-# Some committed artifacts carry hex fingerprints BY DESIGN, and detect-secrets
-# reports every one as a Hex High Entropy String. Both cases below are the same
-# policy — "a fingerprint the pipeline itself writes and verifies is not a
-# secret" — and the mechanism differs only by how much coverage the exemption
-# costs.
-#
-#   1. WHOLE-FILE SKIP (#1572) — scripts/framework/validation-stamps/*.stamp.
-#      A stamp is a handful of short, fixed fields built around a 64-hex
-#      content fingerprint (verified by check_validation_current.sh). Skipping
-#      the file forgoes almost no coverage, so the cheap mechanism is
-#      proportionate. Skipped regardless of how it arrived (explicit CI args,
-#      --staged, or the full-project default), since CI passes changed files
-#      explicitly and bypasses the extension filters above.
-#
-#   2. FINDING-LEVEL SUPPRESSION (#1754) — signoffs/validators/*/summary.json.
-#      This artifact is REQUIRED (overseer.md step 3b fail-closes to
-#      HUMAN_REQUIRED without it) and its 40-hex `head_sha` is checked against
-#      the artifact commit's parent — so the gate was failing on a file the
-#      pipeline demands, and had been for as long as one has been on `main`.
-#      A whole-file skip is NOT proportionate here: the artifact runs to ~2,000
-#      lines and quotes file paths and code evidence from the changeset, which
-#      is exactly where a real credential could land. So the file stays in the
-#      scan and only the specific benign finding is dropped — see
-#      scripts/oversight/secret_scan_logic.py, which requires the path, the
-#      detector type AND the flagged line's shape to match before suppressing,
-#      and prints every suppression it makes.
-PRE_STAMP_COUNT=${#FILES[@]}
-FILTERED_FILES=()
-# A link to a directory, and an empty directory (a submodule that is not checked
-# out), are left out and counted: given either, detect-secrets can drop non-ASCII
-# names from the whole list (#2734). An ordinary directory still reaches it.
-DIR_COUNT=0
-if [[ ${#FILES[@]} -gt 0 ]]; then
-    for f in "${FILES[@]}"; do
-        # A directory that cannot be read is not empty: ls fails on it.
-        if [[ -d "$f" ]] && { [[ -L "$f" ]] || { names=$(ls -qA -- "$f" 2>/dev/null) && [[ -z "$names" ]]; }; }; then
-            DIR_COUNT=$((DIR_COUNT + 1))
-            continue
-        fi
-        if [[ "$f" == scripts/framework/validation-stamps/*.stamp ]]; then
-            continue
-        fi
-        FILTERED_FILES+=("$f")
-    done
-fi
-FILES=("${FILTERED_FILES[@]+"${FILTERED_FILES[@]}"}")
-if [[ $DIR_COUNT -gt 0 ]]; then
-    # An empty list would make detect-secrets scan the whole repo, and grep nothing.
-    if [[ ${#FILES[@]} -eq 0 ]]; then
-        echo "secret_scan: NOT CHECKED — no scannable file(s): ${DIR_COUNT} supplied path(s) are directories; nothing was scanned"
-        exit 0
-    fi
-    echo "secret_scan: left out ${DIR_COUNT} supplied path(s): directory links or empty directories"
+rc=0
+with_timeout "$GATE_TIMEOUT" "$PARSE_PY" -I "$_GATES_DIR/secret_scan_input.py" \
+    --out "$_DIR" "${COLLECT_ARGS[@]}" || rc=$?
+case "$rc" in
+    0) ;;
+    1) UNREAD=1 ;;
+    *) _abort "secret_scan: collecting the input did not complete (status $rc)" ;;
+esac
+
+COUNT=""
+MIB=""
+read -r COUNT MIB < "$_DIR/totals" || _abort "secret_scan: the collector wrote no totals"
+[[ "$COUNT" =~ ^[0-9]+$ && "$MIB" =~ ^[0-9]+$ ]] \
+    || _abort "secret_scan: the collector's totals cannot be read"
+
+if [[ $COUNT -eq 0 && $UNREAD -eq 0 ]]; then
+    echo "secret_scan: NOT CHECKED — nothing to scan from ${HOS_CHANGESET_SOURCE}; nothing was scanned"
+    _finish 0
 fi
 
-ERRORS=0
-# Declared out here, not in the detect-secrets branch, so the summary below can
-# tell "we scanned and found something" from "we could not read the scan".
-SCAN_STATUS=0
-GATE_TIMEOUT="${GATE_TIMEOUT:-60}"
-GATE_RETRIES="${GATE_RETRIES:-2}"
-
-# Resolve detect-secrets: prefer the oversight venv, fall back to PATH. Same for
-# the JSON-parsing interpreter ($OVERSIGHT_PYTHON has stdlib json; bare python3
-# may not exist or may be PEP-668-empty). (HOS#102)
+# Resolve detect-secrets: prefer the oversight venv, fall back to PATH.
 # HOS_DETECT_SECRETS_BIN (Ruling H) overrides the resolution below — off by
 # default, inert in the real pipeline, present only so a test can point this
-# gate at a stub binary and pin the AC-4 defence-in-depth branch below.
+# gate at a stub binary.
 DETECT_SECRETS=""
 if [[ -n "${HOS_DETECT_SECRETS_BIN:-}" ]]; then
     DETECT_SECRETS="$HOS_DETECT_SECRETS_BIN"
@@ -166,60 +160,58 @@ elif [[ -x "$VENV_BIN/detect-secrets" ]]; then
 elif command -v detect-secrets &>/dev/null; then
     DETECT_SECRETS="$(command -v detect-secrets)"
 fi
-PARSE_PY="${OVERSIGHT_PYTHON:-python3}"
+# A relative path would be lost by the cd before a scan.
+case "$DETECT_SECRETS" in
+    /*) ;;
+    */*) DETECT_SECRETS="$PWD/$DETECT_SECRETS" ;;
+esac
+
+# ── Step 2: scan twice ───────────────────────────────────────────────────────
+# The limit grows with the input: the plain-text pass reads large files too.
+LIMIT=0
+if [[ "$GATE_TIMEOUT" -gt 0 ]]; then LIMIT=$((GATE_TIMEOUT + 20 * MIB)); fi
+
+# DS_LAST_RC tells "detect-secrets rejected its arguments" (exit 2 — a usage
+# error) apart from genuine flakiness (AC-4 defence-in-depth, Ruling H).
+_run_detect_secrets() {
+    DS_LAST_RC=0
+    (cd "$_DIR" && with_timeout "$LIMIT" "$DETECT_SECRETS" scan --all-files --no-verify "${DS_ARGS[@]}") \
+        > "$_DIR/$DS_OUT" 2>/dev/null || DS_LAST_RC=$?
+    return $DS_LAST_RC
+}
+
+# _scan_pass <result file> <detect-secrets argument> ...
+_scan_pass() {
+    DS_OUT="$1"; shift
+    DS_ARGS=("$@")
+    DS_LAST_RC=0
+    if ! run_with_retry "detect-secrets" "$GATE_RETRIES" "true" _run_detect_secrets; then
+        PYTHONSAFEPATH=1 "$PARSE_PY" "$SCAN_FILTER" largest --inputs "$_DIR" || true
+        if [[ "$DS_LAST_RC" -eq 2 ]]; then
+            _abort "GATE FAIL: detect-secrets rejected its arguments (exit 2 — a usage error, not tool flakiness). Nothing was scanned; do not retry."
+        fi
+        _abort "GATE FAIL: detect-secrets did not complete after retries"
+    fi
+}
 
 if [[ -n "$DETECT_SECRETS" ]]; then
     echo "=== detect-secrets ==="
-    if [[ ${#FILES[@]} -gt 0 ]]; then
-        DS_TMP=$(mktemp "${TMPDIR:-/tmp}/detect_secrets_XXXXXX")
-        _TMP_CLEANUP+=("$DS_TMP")
-        # Unit of work: detect-secrets under the configured timeout, capture to
-        # temp. DS_LAST_RC records the most recent attempt's exit code so a
-        # retry-exhaustion failure can tell "detect-secrets rejected its
-        # arguments" (exit 2 — a usage error) apart from genuine flakiness
-        # (AC-4 defence-in-depth, Ruling H). Bad argv can no longer reach the
-        # tool at all now that C1 resolves the changeset first (AC-4 primary);
-        # this branch exists so a broken $HOS_DETECT_SECRETS_BIN still reads
-        # correctly rather than as a retry-exhaustion mystery.
-        DS_LAST_RC=0
-        _run_detect_secrets() {
-            with_timeout "$GATE_TIMEOUT" "$DETECT_SECRETS" scan "${FILES[@]}" > "$DS_TMP" 2>/dev/null
-            DS_LAST_RC=$?
-            return $DS_LAST_RC
-        }
-        if ! run_with_retry "detect-secrets" "$GATE_RETRIES" "true" _run_detect_secrets; then
-            if [[ "$DS_LAST_RC" -eq 2 ]]; then
-                echo "GATE FAIL: detect-secrets rejected its arguments (exit 2 — a usage error, not tool flakiness). Nothing was scanned; do not retry."
-            else
-                echo "GATE FAIL: detect-secrets did not complete after retries"
-            fi
-            rm -f "$DS_TMP"
-            exit 1
-        fi
-        BASELINE=$(cat "$DS_TMP"); rm -f "$DS_TMP"
-        # Counting, reporting and known-benign-shape suppression live in a named,
-        # unit-testable module (#314 policy: logic in Python, shell for launch).
-        # The shell still decides pass/fail, from the module's exit status.
-        #
-        # Exit 2 = the scan output could not be parsed. That used to be
-        # `|| echo "0"` — an unreadable scan counted zero secrets and the gate
-        # PASSED, the same report-success-having-checked-nothing shape #1750 and
-        # #1759 are about. It is now a gate failure.
-        SCAN_FILTER="$_GATES_DIR/../secret_scan_logic.py"
-        echo "$BASELINE" | PYTHONSAFEPATH=1 "$PARSE_PY" "$SCAN_FILTER" filter || SCAN_STATUS=$?
-        if [[ "$SCAN_STATUS" -ne 0 ]]; then
-            ERRORS=$((ERRORS + 1))
-        fi
-    elif [[ "$PRE_STAMP_COUNT" -gt 0 ]]; then
-        # Every supplied file was stamp-exempt (§ above) — not the same as
-        # "nothing to check" (case 2, handled earlier): a real changeset was
-        # resolved, but this gate's own exemption emptied it. Exit 0, but
-        # NOT CHECKED, never GATE PASS — a no-op pass on stamp-only input is
-        # indistinguishable from a real pass (#1750/#1759).
-        echo "secret_scan: NOT CHECKED — all ${PRE_STAMP_COUNT} supplied file(s) are stamp-exempt; nothing was scanned"
-    else
-        echo "secret_scan: NOT CHECKED — no scannable file(s) resolved; nothing was scanned"
-    fi
+    _scan_pass typed.json typed
+    # Known key formats only, with nothing skipped by name or content.
+    _scan_pass raw.json \
+        --disable-plugin Base64HighEntropyString --disable-plugin HexHighEntropyString \
+        --disable-plugin KeywordDetector \
+        --disable-filter detect_secrets.filters.heuristic.is_indirect_reference raw
+
+    # ── Step 3: report ───────────────────────────────────────────────────────
+    # From the caller's folder: the head_sha rule asks git about the commit.
+    rc=0
+    PYTHONSAFEPATH=1 "$PARSE_PY" "$SCAN_FILTER" filter --inputs "$_DIR" || rc=$?
+    case "$rc" in
+        0) ;;
+        1) FOUND=1 ;;
+        *) UNREAD=1 ;;
+    esac
 else
     # Fallback: grep for common secret patterns
     echo "=== fallback secret grep (detect-secrets not installed) ==="
@@ -231,34 +223,40 @@ else
         'AWS_SECRET'
         'private_key'
     )
+    NAMES=()
+    while IFS= read -r line; do NAMES+=("$line"); done < "$_DIR/names.txt"
+    # The inputs already reported, as " 0 3 ".
+    SEEN=" "
     for pattern in "${PATTERNS[@]}"; do
-        if [[ ${#FILES[@]} -gt 0 ]]; then
-            MATCHES=$(grep -rniE "$pattern" "${FILES[@]}" 2>/dev/null || true)
-            if [[ -n "$MATCHES" ]]; then
-                echo "POTENTIAL SECRET: $MATCHES"
-                ERRORS=$((ERRORS + 1))
-            fi
-        fi
+        # grep: 0 = match, 1 = none, 2 or more = something could not be read.
+        # Names only: a matching line would put the secret in the log.
+        rc=0
+        (cd "$_DIR" && grep -rlaiE -e "$pattern" raw) > "$_DIR/hits" || rc=$?
+        if [[ $rc -ge 2 ]]; then UNREAD=1; fi
+        while IFS= read -r hit; do
+            if [[ "$hit" == "raw/marker.txt" ]]; then continue; fi
+            if [[ ! "$hit" =~ ^raw/([0-9]+)s?\.txt$ ]]; then UNREAD=1; continue; fi
+            n="${BASH_REMATCH[1]}"
+            if [[ "$n" -ge "$COUNT" ]]; then UNREAD=1; continue; fi
+            case "$SEEN" in *" $n "*) continue ;; esac
+            SEEN="${SEEN}${n} "
+            echo "POTENTIAL SECRET: ${NAMES[$n]} matches ${pattern}"
+            FOUND=1
+        done < "$_DIR/hits"
     done
-    if [[ $ERRORS -eq 0 ]]; then
+    if [[ $FOUND -eq 0 && $UNREAD -eq 0 ]]; then
         echo "OK (fallback patterns — install detect-secrets for full coverage)"
     fi
 fi
 
 echo ""
-if [[ $ERRORS -gt 0 ]]; then
-    if [[ "$SCAN_STATUS" -eq 2 ]]; then
-        # Exit 2 is "the scan could not be read", not "a secret was found".
-        # Saying "potential secrets detected" here would send someone hunting
-        # for a credential that was never reported, and — worse — implies the
-        # file WAS scanned. The specific cause is printed above by the module.
-        echo "GATE FAIL: the secret scan could not be read — see the parse error above."
-        echo "           Nothing was scanned; this is a failure to check, not a clean result."
-    else
-        echo "GATE FAIL: potential secrets detected — review and remove before commit"
-    fi
-    exit 1
-else
-    echo "GATE PASS: no secrets detected"
-    exit 0
+if [[ $UNREAD -ne 0 || $FOUND -ne 0 ]]; then
+    # "Could not be read" is not "a secret was found". Saying only "potential
+    # secrets detected" would send someone hunting for a credential that was
+    # never reported, and — worse — implies the input WAS scanned.
+    if [[ $UNREAD -ne 0 ]]; then _unread_message; fi
+    if [[ $FOUND -ne 0 ]]; then _found_message; fi
+    _finish 1
 fi
+echo "GATE PASS: no secrets detected in ${COUNT} input(s)"
+_finish 0

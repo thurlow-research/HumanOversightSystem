@@ -194,6 +194,7 @@ excluded.
 - `scripts/oversight/gates/mcp_policy.sh` — MCP approved-list gate (blocking, CRITICAL; #2197).
 - `scripts/oversight/gates/portability_check.sh` — flag machine-specific absolute paths in source (blocking).
 - `scripts/oversight/gates/secret_scan.sh` — hardcoded secret detection gate (blocking).
+- `scripts/oversight/gates/secret_scan_input.py` — secret_scan_input.py: collect the bytes that secret_scan.sh scans (#2747).
 - `scripts/oversight/gates/security_scan.sh` — bandit HIGH-severity static analysis gate (blocking, file-scoped, offline).
 - `scripts/oversight/gates/template_refs_check.sh` — Django template-reference existence gate (blocking).
 - `scripts/oversight/gates/type_check.sh` — static type checking gate (blocking).
