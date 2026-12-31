@@ -633,8 +633,8 @@ def _filter_inputs(folder: Path, verifier: GitShaVerifier) -> int:
 
 def _cmd_filter_inputs(folder: str) -> int:
     """Exit 0 = clean, 1 = findings remain, 2 = the results cannot be used."""
-    assert isinstance(sys.stdout, io.TextIOWrapper)
-    sys.stdout.reconfigure(errors="replace")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
     try:
         return _filter_inputs(Path(folder), GitShaVerifier())
     except Exception as exc:  # anything unexpected is not a pass
@@ -647,8 +647,8 @@ def _cmd_filter_inputs(folder: str) -> int:
 
 def _cmd_largest(args: argparse.Namespace) -> int:
     """Name the three largest inputs, for a pass that did not complete."""
-    assert isinstance(sys.stdout, io.TextIOWrapper)
-    sys.stdout.reconfigure(errors="replace")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
     inputs = json.loads((Path(args.inputs) / "inputs.json").read_text(encoding="ascii"))
     print("secret_scan: the largest inputs:")
     for entry in sorted(inputs, key=lambda e: e["size"], reverse=True)[:3]:

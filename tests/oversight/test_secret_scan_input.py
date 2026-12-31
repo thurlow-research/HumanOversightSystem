@@ -376,6 +376,67 @@ def test_parents_of_a_first_commit_are_no_pass(tool, repo):
     _fails(_run(tool, repo, "--diff", "HEAD^@"))
 
 
+def _merged(root: Path, mine: str, theirs: str) -> None:
+    """A clean merge: the first parent adds main.py, the merged side adds side.py."""
+    _git(root, "checkout", "-q", "-b", "side")
+    _add(root, "side.py", theirs)
+    _commit(root)
+    _git(root, "checkout", "-q", "-")
+    _add(root, "main.py", mine)
+    _commit(root)
+    _git(root, "merge", "-q", "--no-ff", "-m", "merge", "side")
+
+
+@pytest.mark.parametrize("ref", ["HEAD^!", "HEAD^@"])
+def test_merge_without_a_named_parent_is_refused(tool, repo, ref):
+    _merged(repo, _CLEAN, _KEY_LINE)
+
+    _fails(_run(tool, repo, "--diff", ref), "does not name one comparison", "X^1..X")
+
+
+@pytest.mark.parametrize("clone", [False, True], ids=["first-commit", "depth-1"])
+def test_commit_without_a_parent_here_is_refused(tool, repo, clone):
+    root = repo
+    if clone:
+        _add(repo, "a.py", _KEY_LINE)
+        _commit(repo)
+        root = repo.parent / "shallow"
+        _git(repo.parent, "clone", "-q", "--depth", "1", f"file://{repo}", str(root))
+
+    _fails(_run(tool, root, "--diff", "HEAD^!"), "names a commit without a parent")
+
+
+def test_option_given_as_a_revision_is_refused(tool, repo, tmp_path):
+    res = _collect(tool, repo, tmp_path / "out", "--diff=--branches=x")
+
+    assert res.returncode == 2, res.stdout
+    assert b"is an option, not a revision" in res.stdout, res.stdout
+    assert b"NOT CHECKED" not in res.stdout
+
+
+def test_second_parent_exclusion_is_accepted(tool, repo):
+    _merged(repo, _KEY_LINE, _CLEAN)
+
+    _found(_run(tool, repo, "--diff", "HEAD^-2"), "main.py", "git object")
+
+
+def test_range_with_two_merge_bases_is_accepted(tool, repo):
+    """a and b each merge the other's first commit (criss-cross)."""
+    heads = {}
+    for branch in ("a", "b"):
+        _git(repo, "checkout", "-q", "-b", branch, "HEAD" if branch == "a" else "a~1")
+        _add(repo, f"{branch}1.py", _CLEAN)
+        heads[branch] = _commit(repo)
+    for branch, other in (("a", "b"), ("b", "a")):
+        _git(repo, "checkout", "-q", branch)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", heads[other])
+    _add(repo, "key.py", _KEY_LINE)
+    _commit(repo)
+    assert len(_git(repo, "merge-base", "--all", "a", "b").split()) == 2
+
+    _found(_run(tool, repo, "--diff", "a...b"), "key.py", "git object")
+
+
 @pytest.mark.parametrize("ref", ["HEAD", ":/base", "HEAD^@"])
 def test_diff_ref_reads_the_working_copy(tool, repo, ref):
     _add(repo, "ok.py", "x = 2\n")
@@ -436,7 +497,10 @@ def test_staged_path_is_read_when_disk_no_longer_shows_it(tool, repo, parent):
     elif parent == "a-file":
         _put(repo, "d", _CLEAN)
 
-    _found(_run(tool, repo, "d/a.py"), "d/a.py", "git object")
+    res = _run(tool, repo, "d/a.py")
+
+    _found(res, "d/a.py", "git object")
+    assert "cannot scan" not in res.stdout, _out(res)
 
 
 def test_path_through_a_linked_folder_reads_the_index_entry(tool, repo):
@@ -544,7 +608,7 @@ _SKIPPED = {
     "swagger-a.py": _KEY_LINE,
     "a.ini": f"[s]\n; {_AWS}\n",
     "a.yaml": f"a: 1\n# {_AWS}\n",
-    "in-call.py": f'k = get("{_AWS}")\n',  # the indirect-reference filter would drop it
+    "in-call.py": f'k = get("{_AWS}")\n',  # the normal pass drops a call's argument
 }
 
 
@@ -564,6 +628,16 @@ def test_key_in_a_file_the_normal_pass_skips_is_found(skipped_run, name):
 
 def test_password_that_only_the_normal_pass_knows_is_found(skipped_run):
     _found(skipped_run, "typed-only.py")
+
+
+def test_non_ascii_url_password_in_a_skipped_file_is_found(tool, repo):
+    password = _WORD[:4] + "é" + _WORD[4:]
+    _put(repo, "a.svg", f"<a href='https://user:{password}@example.invalid/'/>\n")
+
+    res = _run(tool, repo, "a.svg")
+
+    _found(res, "a.svg")
+    assert password not in _out(res)
 
 
 def test_lock_file_hashes_are_not_reported(tool, repo):
@@ -708,7 +782,7 @@ _BAD_GIT = {
 
 @pytest.mark.parametrize("broken", ["damaged", *_BAD_GIT])
 def test_bad_git_output_is_a_failure(tool, repo, tmp_path, broken):
-    _add(repo, "a.py", _KEY_LINE)
+    _add(repo, "a.py", _CLEAN * 4)  # no key: only the bad output can fail the gate
     extra = {}
     if broken == "damaged":
         sha = _git(repo, "rev-parse", ":a.py")
@@ -811,6 +885,12 @@ def test_link_that_could_switch_off_its_scan_is_refused(tool, repo, target, wher
         res = _run(tool, repo, "--staged")
 
     _fails(res, "cannot scan lnk: the link target holds 'pragma:'", _UNREAD)
+
+
+def test_link_text_split_by_a_line_feed_is_found(tool, repo):
+    (repo / "lnk").symlink_to("pass" + f'word =\n"{_WORD}"')
+
+    _found(_run(tool, repo, "lnk"), "lnk", "link target")
 
 
 def test_file_behind_a_linked_folder_outside_the_repository_is_scanned(tool, repo):
@@ -1065,6 +1145,16 @@ def test_one_copy_does_not_excuse_the_other(tool, repo, exempt):
     _found(res, _SUMMARY, "" if exempt == "index" else "git object", line=2)
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u0085"], ids=["u2028", "u0085"])
+def test_line_separator_does_not_move_the_head_sha_exemption(tool, repo, separator):
+    sha = _git(repo, "rev-parse", "HEAD")
+    secret = "0123456789abcdef" * 2 + "0" * 8
+    body = f'{{\n  "note": "a{separator}b",\n  "head_sha": "{sha}",\n  "k": "{secret}"\n}}\n'
+    _put(repo, _SUMMARY, body)
+
+    _found(_run(tool, repo, _SUMMARY), _SUMMARY, line=4)
+
+
 _STAMP = "scripts/framework/validation-stamps/phase1-a.stamp"
 
 
@@ -1227,6 +1317,43 @@ def test_pass_that_times_out_names_the_input(tool, repo, tmp_path):
     _fails(res, "ok.py", "timed out", "GATE_TIMEOUT")
 
 
+@pytest.mark.parametrize("name", ["GATE_TIMEOUT", "GATE_RETRIES"])
+@pytest.mark.parametrize(
+    "value", ["5m", "x[$(touch {marker})]", "1234567"], ids=["unit", "command", "too-long"]
+)
+def test_limit_that_is_not_a_small_number_fails(tool, repo, tmp_path, name, value):
+    marker = tmp_path / "ran"
+    value = value.replace("{marker}", str(marker))
+
+    res = _run(tool, repo, "ok.py", **{name: value})
+
+    _fails(res, f"GATE FAIL: {name} must be a whole number", "nothing was scanned")
+    assert value not in _out(res)
+    assert not marker.exists(), "the command in the value ran"
+
+
+def test_limits_with_a_leading_zero_are_read_in_base_10(tool, repo, tmp_path):
+    log = tmp_path / "limits"
+    real = shutil.which("timeout")
+    _stub(tmp_path / "bin", "timeout", f'echo "$1" >> "{log}"\nexec "{real}" "$@"')
+
+    # 010 is 8 when read as octal, and 08 is not an octal number at all.
+    path = _on_path(tmp_path / "bin")
+    res = _run(tool, repo, "ok.py", PATH=path, GATE_TIMEOUT="010", GATE_RETRIES="08")
+
+    _passes(res, 1)
+    assert log.read_text().split() == ["10", "10", "10"]
+
+
+def test_killed_scanner_is_not_called_a_time_out(tool, repo, tmp_path):
+    ds = _ds_stub(tmp_path / "bin", "raw", "kill -9 $$")
+
+    res = _run(tool, repo, "ok.py", HOS_DETECT_SECRETS_BIN=ds)
+
+    _fails(res, "detect-secrets did not complete")
+    assert "timed out" not in res.stdout, _out(res)
+
+
 @pytest.mark.parametrize("size, passes", [(1_200_000, True), (900_000, False)])
 def test_large_input_gets_more_time(tool, repo, tmp_path, size, passes):
     _put(repo, "big.py", "a" * size + "\n")
@@ -1295,6 +1422,8 @@ def test_failing_helper_fails_the_gate(tool, repo, tmp_path, helper, body):
     _fails(res)
     if "sleep" in body:
         assert "timed out" in res.stdout and "GATE_TIMEOUT" in res.stdout, _out(res)
+    if "kill" in body:
+        assert "did not complete" in res.stdout and "timed out" not in res.stdout, _out(res)
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
@@ -1425,7 +1554,8 @@ def test_fallback_names_each_hit_once_without_the_line(tool, repo, fallback):
     _git(repo, "add", "two.py")
     _put(repo, "two.py", f"private_key = 2 # {marker}\n")
     _put(repo, "both.py", f"{'private_key'.upper()} {'aws_secret'.upper()} # {marker}\n")
-    names = ["ns-only.py", "n-only.py", "plain.py", "both.py"]
+    _put(repo, "upper.py", "PRIVATE_" + "KEY\n")
+    names = ["ns-only.py", "n-only.py", "plain.py", "both.py", "upper.py"]
 
     res = _run(tool, repo, *names, "two.py", **fallback)
 
@@ -1435,6 +1565,16 @@ def test_fallback_names_each_hit_once_without_the_line(tool, repo, fallback):
     assert len(_lines_naming(res, "two.py (git object)")) == 1, _out(res)
     assert len(_lines_naming(res, "two.py")) == 2, _out(res)
     assert marker not in _out(res)
+
+
+def test_fallback_places_a_hit_in_a_non_ascii_file(tool, repo, fallback):
+    _put(repo, "accent.py", "é private_key\n")
+
+    res = _run(tool, repo, "accent.py", **fallback)
+
+    _fails(res, _FOUND)
+    assert _UNREAD not in res.stdout, _out(res)
+    assert len(_lines_naming(res, "accent.py")) == 1, _out(res)
 
 
 @pytest.mark.parametrize("kind", _REFUSED)

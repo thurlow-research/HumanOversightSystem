@@ -81,6 +81,16 @@ _abort() {
 
 GATE_TIMEOUT="${GATE_TIMEOUT:-60}"
 GATE_RETRIES="${GATE_RETRIES:-2}"
+# Checked before any use: both reach arithmetic, which would run a command
+# hidden in the value. The value is not printed.
+for _name in GATE_TIMEOUT GATE_RETRIES; do
+    if [[ ! "${!_name}" =~ ^[0-9]{1,6}$ ]]; then
+        echo "GATE FAIL: $_name must be a whole number with one to six digits; nothing was scanned"
+        _finish 1
+    fi
+done
+GATE_TIMEOUT=$((10#$GATE_TIMEOUT))
+GATE_RETRIES=$((10#$GATE_RETRIES))
 PARSE_PY="${OVERSIGHT_PYTHON:-python3}"
 SCAN_FILTER="$_GATES_DIR/../secret_scan_logic.py"
 
@@ -137,7 +147,7 @@ with_timeout "$GATE_TIMEOUT" "$PARSE_PY" -I "$_GATES_DIR/secret_scan_input.py" \
 case "$rc" in
     0) ;;
     1) UNREAD=1 ;;
-    124|137) _abort "secret_scan: collecting the input timed out after ${GATE_TIMEOUT} s — raise GATE_TIMEOUT" ;;
+    124) _abort "secret_scan: collecting the input timed out after ${GATE_TIMEOUT} s — raise GATE_TIMEOUT" ;;
     *) _abort "secret_scan: collecting the input did not complete (status $rc)" ;;
 esac
 
@@ -192,7 +202,7 @@ _scan_pass() {
     DS_LAST_RC=0
     if ! run_with_retry "detect-secrets" "$GATE_RETRIES" "true" _run_detect_secrets; then
         "$PARSE_PY" -I "$SCAN_FILTER" largest --inputs "$_DIR" || true
-        if [[ "$DS_LAST_RC" -eq 124 || "$DS_LAST_RC" -eq 137 ]]; then
+        if [[ "$DS_LAST_RC" -eq 124 ]]; then
             _abort "GATE FAIL: detect-secrets timed out after ${LIMIT} s — raise GATE_TIMEOUT"
         fi
         if [[ "$DS_LAST_RC" -eq 2 ]]; then
@@ -245,7 +255,7 @@ else
         if [[ $rc -ge 2 ]]; then UNREAD=1; fi
         while IFS= read -r hit; do
             if [[ "$hit" == "raw/marker.txt" ]]; then continue; fi
-            if [[ ! "$hit" =~ ^raw/([0-9]+)s?\.txt$ ]]; then UNREAD=1; continue; fi
+            if [[ ! "$hit" =~ ^raw/([0-9]+)[su]?\.txt$ ]]; then UNREAD=1; continue; fi
             n="${BASH_REMATCH[1]}"
             if [[ "$n" -ge "$COUNT" ]]; then UNREAD=1; continue; fi
             case "$SEEN" in *" $n "*) continue ;; esac

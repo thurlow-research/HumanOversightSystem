@@ -110,6 +110,54 @@ not you. bash 3.2 parse of secret_scan.sh; python:3.9-slim compile of both .py f
 scripts/framework/regen_all.sh --check. Reply in under 200 words, with self-flags.
 ```
 
+## Round 3 brief
+
+After the second round. The coder did items 1 to 6, the unit-test agent items a to f.
+
+```
+Issue #2747 slice S2, round 3. Head f7e955df3. Shared rules: .claudetmp/2747s2/brief.txt. Rulings 22 to 26 in
+.claudetmp/2747s2/rulings.md decide items 1 to 3. Smallest change; add nothing else.
+
+CODER edits only these:
+1. scripts/oversight/gates/secret_scan_input.py, collect_diff, before raw_diff, in this order (each refusal is Failed):
+   - arg starts with "-":            '<arg>' is an option, not a revision
+   - ids = git("rev-parse", "--revs-only", arg, "--").split(); N = ids that start with ^, P = the rest
+   - P = 0 and N = 0:                keep "names no revision"
+   - arg ends with "^!" and N = 0:   '<arg>' names a commit without a parent in this clone. Fetch more history, or name
+                                     both ends, for example A..B
+   - accept only (P=1, N=0), (P=1, N=1), (P=2, N>=1); else: '<arg>' does not name one comparison. For a merge, name one
+     parent, for example X^1..X
+   - also_worktree = N == 0. Keep the strict record pattern as a second guard. One comment: a combined diff leaves out
+     every path that equals one parent, so an empty list would not mean "nothing changed".
+2. add(): write the Nu copy to raw/ too (drop the condition). secret_scan.sh: the fallback accepts N, Ns and Nu names.
+3. scripts/oversight/gates/secret_scan.sh, directly after the two default assignments: GATE_TIMEOUT and GATE_RETRIES must
+   match ^[0-9]{1,6}$, else print "GATE FAIL: <name> must be a whole number with one to six digits; nothing was scanned"
+   (never the value) and _finish 1; then read both in base 10. Before any other use, also in with_timeout.
+4. secret_scan.sh: only status 124 means "timed out"; 137 goes to the "did not complete" messages.
+5. scripts/oversight/secret_scan_logic.py: the two asserts on sys.stdout become "if isinstance(...)".
+6. docs/OVERSIGHT-RUNBOOK.md: the --all line becomes: --all does not see a staged file that was deleted from disk; use
+   --staged. Add one line: --diff refuses a merge given as X^!; name one parent, X^1..X.
+
+UNIT-TEST edits only tests/oversight/test_secret_scan_input.py:
+a. for 1: HEAD^! on a clean merge (each side changes its own file, the key comes in with the merged side), on a first
+   commit and in a depth-1 clone; HEAD^@ of a merge; --branches=x given to the collector: fail, no NOT CHECKED. HEAD^-2 and
+   a criss-cross A...B: the key is found.
+b. for 2: an .svg with a non-ASCII URL password; the fallback with a non-ASCII file.
+c. for 3: 5m, an injection value (check that its command did not run) for both variables: fail, the value is not
+   printed; 010 is accepted as 10.
+d. for 4: a scanner killed by SIGKILL is not called a time-out.
+e. summary.json with U+2028 or U+0085 before the line after head_sha, a 40-hex secret on that line: reported.
+f. round 2 leftovers: in test_bad_git_output_is_a_failure stage _CLEAN * 4, not a key; in
+   test_staged_path_is_read_when_disk_no_longer_shows_it also assert "cannot scan" is not in stdout; the fallback finds
+   "PRIVATE_" + "KEY" alone in upper case; a link whose text is a keyword, " =", a line feed and a quoted word is found.
+   Fix the wrong comment at in-call.py in _SKIPPED.
+Keep the file near 100 seconds.
+
+CHECK: coder: the nine test files of brief.txt; bash 3.2 parse and a short run of item 3 there; python:3.9-slim compile;
+black, flake8, mypy; regen_all.sh --check. unit-test: the file on the coder's code; black, flake8, mypy, the gate itself.
+Reply in under 150 words.
+```
+
 ## Architect rulings
 
 These depart from revision 6 of the design, or add to it. The document gets them in the S3 PR.
@@ -145,3 +193,11 @@ Revision 7 of the design records only the four corrections made in S1. The rulin
 19. **Names that begin with `-`.** The selector accepts them from git, because no name reaches a tool. `run_gates.sh` still refuses them for the whole run, with exit 3.
 20. **`--empty-changeset`** still gives `NOT CHECKED` and exit 0, without the collector. Every other selector takes "nothing to scan" from the collector's total.
 21. **A suspended gate.** A failure of the secret scan always fails the run, unless the runner sees the gate as suspended, as today.
+
+### Changes after the second review of S2
+
+22. **Which `--diff` arguments are accepted.** The collector decides from `git rev-parse --revs-only <arg> --`, before the diff. P is the number of ids without `^`, N the number with it. It accepts P=1, N=0 (compared with the working copy), P=1, N=1, and P=2 with N of 1 or more (`A...B`). Everything else is exit 2, also `X^@` of a merge and `X^!` of a merge. The `::` record check stays as a second guard.
+23. **Two more refusals before the count is used.** An argument that begins with `-` is an option, not a revision. An argument that ends in `^!` with N=0 names a first commit, or a commit whose parents a shallow clone lacks: git then compares with the working copy, so the commit itself was never read and the gate said `NOT CHECKED`.
+24. **`changeset.sh` (medium, follow-up).** Its own list has the same gap for the other gates. This gate doesn't use that list, and it fails the run for these arguments, so S2 leaves the library alone.
+25. **`Nu` goes to both folders.** The plain-text pass scans the original UTF-8 text too, so a URL password with a non-ASCII letter is found in files that the normal pass skips. The fallback accepts `Nu` names. The report already removes duplicates.
+26. **`GATE_TIMEOUT` and `GATE_RETRIES`** must be one to six digits, read as base 10. Anything else, such as `5m`, fails the gate with exit 1. Unset or empty still means the default, and `GATE_TIMEOUT=0` still means no limit. `security_scan.sh`, `dependency_audit.sh` and `with_timeout` have the same gap (follow-up).

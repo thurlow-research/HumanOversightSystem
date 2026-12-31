@@ -321,8 +321,7 @@ class Collector:
             stem = ("%d%s" % (number, extra)).encode("ascii")
             if not stamp:
                 self.write("typed", stem + suffix, copy)
-            if extra != "u":
-                self.write("raw", stem + b".txt", b"x " + copy)
+            self.write("raw", stem + b".txt", b"x " + copy)
         entry = {"path": os.fsdecode(path), "source": source, "size": size}
         self.seen[key] = entry
         self.inputs.append(entry)
@@ -356,11 +355,29 @@ def collect_diff(collector: Collector, staged: bool, arg: str | None) -> None:
         records = raw_diff(["--cached"], [])
     else:
         assert arg is not None
-        revisions = git("rev-parse", "--revs-only", arg, "--").split()
-        if not revisions:
-            raise Failed("'%s' names no revision" % printable(os.fsencode(arg)))
-        # One line: git compares with the working copy. More: a range.
-        also_worktree = len(revisions) == 1
+        name = printable(os.fsencode(arg))
+        if arg.startswith("-"):
+            raise Failed("'%s' is an option, not a revision" % name)
+        ids = git("rev-parse", "--revs-only", arg, "--").split()
+        excluded = sum(oid.startswith(b"^") for oid in ids)
+        included = len(ids) - excluded
+        if not ids:
+            raise Failed("'%s' names no revision" % name)
+        if arg.endswith("^!") and not excluded:
+            raise Failed(
+                "'%s' names a commit without a parent in this clone. Fetch more history, "
+                "or name both ends, for example A..B" % name
+            )
+        # A combined diff leaves out every path that equals one parent, so an
+        # empty list would not mean "nothing changed".
+        one = (included, excluded) in ((1, 0), (1, 1))
+        if not one and not (included == 2 and excluded >= 1):
+            raise Failed(
+                "'%s' does not name one comparison. For a merge, name one parent, "
+                "for example X^1..X" % name
+            )
+        # Nothing excluded: git compares with the working copy.
+        also_worktree = excluded == 0
         records = raw_diff([], [arg])
         if also_worktree:
             records += raw_diff(["--cached"], [arg])
