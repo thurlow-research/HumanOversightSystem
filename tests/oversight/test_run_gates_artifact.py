@@ -59,6 +59,11 @@ def _artifact(cwd: Path) -> list:
     return json.loads((cwd / _ARTIFACT).read_text())
 
 
+def _expected(record: dict, outcome: str, forwarded: int) -> tuple:
+    """secret_scan is given the runner's own arguments and resolves them itself (#2747)."""
+    return ("self-resolved", None) if record["gate"] == "secret_scan" else (outcome, forwarded)
+
+
 # ── TC-A1 — a resolution failure overwrites stale evidence ─────────────────
 
 
@@ -89,10 +94,11 @@ def test_empty_changeset_full_run(tmp_path):
     records = _artifact(tmp_path)
     assert records, "expected at least one gate record"
     for record in records:
-        assert record["outcome"] == "not-checked", record
+        outcome, forwarded = _expected(record, "not-checked", 0)
+        assert record["outcome"] == outcome, record
         assert record["exit_code"] == 0, record
         assert record["changeset_mode"] == "diff"
-        assert record["files_forwarded"] == 0
+        assert record["files_forwarded"] == forwarded
 
 
 # ── TC-A3 — a real changeset: changeset_mode/files_forwarded on every record ─
@@ -113,5 +119,6 @@ def test_real_changeset_records_changeset_fields(tmp_path):
     assert records, "expected at least one gate record"
     for record in records:
         assert record["changeset_mode"] == "diff", record
-        assert record["files_forwarded"] == 2, record
-        assert record["outcome"] == "checked", record
+        outcome, forwarded = _expected(record, "checked", 2)
+        assert record["files_forwarded"] == forwarded, record
+        assert record["outcome"] == outcome, record

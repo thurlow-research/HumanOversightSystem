@@ -11,10 +11,11 @@ the identical gate. Every MEDIUM+ PR was blocked by it.
 
 WHY THIS IS FINDING-LEVEL, NOT A WHOLE-FILE SKIP
 ------------------------------------------------
-`secret_scan.sh` already skips `scripts/framework/validation-stamps/*.stamp`
-whole-file for the same underlying reason (#1572, a 64-hex content fingerprint).
-That is proportionate there: a stamp is a handful of short, fixed fields, so
-skipping it forgoes almost no coverage.
+`secret_scan.sh` already leaves `scripts/framework/validation-stamps/*.stamp`
+out of its normal pass for the same underlying reason (#1572, a 64-hex content
+fingerprint; the plain-text pass still reads them). That is proportionate there:
+a stamp is a handful of short, fixed fields, so skipping it forgoes almost no
+coverage.
 
 A validator summary is not that. It runs to ~2,000 lines and embeds file paths
 and code-evidence snippets lifted from the changeset — somewhere a real
@@ -56,6 +57,12 @@ this is not a commit" from "git could not be asked", and the CLI prints the
 second with its remedy, so a suppression that stops working announces that it
 has.
 
+TWO FORMS
+---------
+`filter` reads one detect-secrets baseline on stdin. `filter --inputs <dir>` is
+what `secret_scan.sh` runs: the results of both passes over the copies that
+`gates/secret_scan_input.py` made, judged copy by copy, then deduplicated.
+
 PURITY
 ------
 `partition_findings` performs no I/O — the caller supplies a `line_reader`. Only
@@ -66,10 +73,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import io
 import json
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
 
@@ -210,7 +219,7 @@ class Suppression(NamedTuple):
 
 SUPPRESSIONS: tuple[Suppression, ...] = (
     Suppression(
-        path_re=re.compile(r"^signoffs/validators/step[0-9]+/summary\.json$"),
+        path_re=re.compile(r"^signoffs/validators/step[0-9]+/summary\.json\Z"),
         finding_type="Hex High Entropy String",
         exempt_lines=top_level_sha_lines,
         reason=(
@@ -491,6 +500,8 @@ def _cmd_filter(_args: argparse.Namespace) -> int:
     failure into `|| echo "0"`, i.e. an unreadable scan reported zero secrets
     and the gate passed. An unreadable scan is now a gate failure.
     """
+    if _args.inputs is not None:
+        return _cmd_filter_inputs(_args.inputs)
     raw = sys.stdin.read()
     try:
         baseline = json.loads(raw)
@@ -508,7 +519,18 @@ def _cmd_filter(_args: argparse.Namespace) -> int:
 
     verifier = GitShaVerifier()
     kept, suppressed = partition_findings(results, _file_text_reader, sha_verifier=verifier)
+    hidden = [
+        (f"{i.finding.path}:{i.finding.line_number}", i.finding.type, i.reason) for i in suppressed
+    ]
+    return _report(verifier, hidden, [(f"{f.path}:{f.line_number}", f.type) for f in kept])
 
+
+def _report(
+    verifier: GitShaVerifier,
+    suppressed: list[tuple[str, str, str]],
+    kept: list[tuple[str, str]],
+) -> int:
+    """Print the outcome. `suppressed` and `kept` hold (place, type, ...) rows."""
     # Print the environment diagnostic FIRST, ahead of the findings it explains.
     # Without it the gate fails on a required artifact naming only the artifact,
     # and the actual cause — a depth-1 CI checkout — is invisible.
@@ -526,20 +548,111 @@ def _cmd_filter(_args: argparse.Namespace) -> int:
     # are visible on a passing run too, not only when something else fails.
     if suppressed:
         print(f"  {len(suppressed)} finding(s) suppressed by a known-benign-shape rule:")
-        for item in suppressed:
-            print(
-                f"    {item.finding.path}:{item.finding.line_number} — "
-                f"{item.finding.type} — {item.reason}"
-            )
+        for place, finding_type, reason in suppressed:
+            print(f"    {place} — {finding_type} — {reason}")
 
     if kept:
         print(f"GATE FAIL: {len(kept)} potential secret(s) detected:")
-        for finding in kept:
-            print(f"  {finding.path}:{finding.line_number} — {finding.type}")
+        for place, finding_type in kept:
+            print(f"  {place} — {finding_type}")
         return 1
 
     tail = f" ({len(suppressed)} suppressed)" if suppressed else ""
     print(f"OK: no secrets detected{tail}")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# --inputs <dir>: the two passes of secret_scan.sh (#2747).                   #
+# --------------------------------------------------------------------------- #
+
+_PASSES = ("typed", "raw")
+# A copy the collector wrote: the input's number (N), then "s" for the second NUL
+# copy (Ns) or "u" for the copy as given (Nu).
+_COPY_NAME = re.compile(r"(typed|raw)/([0-9]+)[su]?(?:\.[A-Za-z0-9_]{1,16})?")
+
+
+def _printable(name: str) -> str:
+    """A name from the PR, safe to print: control characters become "?"."""
+    return "".join(
+        "?" if unicodedata.category(c)[0] == "C" or c in "\u2028\u2029" else c for c in name
+    )
+
+
+def _place(entry: dict, line: int) -> str:
+    source = "" if entry["source"] == "working copy" else f" ({entry['source']})"
+    return f"{_printable(entry['path'])}{source}:{line}"
+
+
+def _filter_inputs(folder: Path, verifier: GitShaVerifier) -> int:
+    """Judge both passes' results. Raises when they cannot be trusted."""
+    inputs = json.loads((folder / "inputs.json").read_text(encoding="ascii"))
+    kept: dict[tuple, tuple[str, str]] = {}
+    suppressed: dict[tuple, tuple[str, str, str]] = {}
+
+    for scan in _PASSES:
+        results = json.loads((folder / f"{scan}.json").read_text(encoding="utf-8"))["results"]
+        marker = f"{scan}/marker.txt"
+        # An empty result with exit 0 proves nothing; the marker does.
+        if not results.get(marker):
+            raise ValueError(f"the {scan} pass did not report its marker file")
+        for key, findings in sorted(results.items()):
+            if key == marker:
+                continue
+            match = _COPY_NAME.fullmatch(key)
+            if not match or match.group(1) != scan or int(match.group(2)) >= len(inputs):
+                raise ValueError(f"the {scan} pass reported an unknown file")
+            entry = inputs[int(match.group(2))]
+            text = (folder / key).read_bytes().decode("utf-8", "replace")
+            if scan == "raw":
+                text = text[2:]  # the "x " that the collector put in front
+
+            def reader(_path: str, text: str = text) -> str | None:
+                return text
+
+            # One copy at a time: the text of one must not excuse another.
+            found, hidden = partition_findings(
+                {entry["path"]: findings},
+                reader,
+                sha_verifier=verifier,
+            )
+            for finding in found:
+                row = (entry["path"], entry["source"], finding.line_number, finding.type)
+                kept[row] = (_place(entry, finding.line_number), finding.type)
+            for item in hidden:
+                line, kind = item.finding.line_number, item.finding.type
+                row = (entry["path"], entry["source"], line, kind)
+                suppressed[row] = (_place(entry, line), kind, item.reason)
+
+    return _report(
+        verifier,
+        [value for row, value in suppressed.items() if row not in kept],
+        list(kept.values()),
+    )
+
+
+def _cmd_filter_inputs(folder: str) -> int:
+    """Exit 0 = clean, 1 = findings remain, 2 = the results cannot be used."""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
+    try:
+        return _filter_inputs(Path(folder), GitShaVerifier())
+    except Exception as exc:  # anything unexpected is not a pass
+        print(
+            f"GATE FAIL: could not use the scan results ({type(exc).__name__}: "
+            f"{_printable(str(exc))}) — refusing to report a pass"
+        )
+        return 2
+
+
+def _cmd_largest(args: argparse.Namespace) -> int:
+    """Name the three largest inputs, for a pass that did not complete."""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
+    inputs = json.loads((Path(args.inputs) / "inputs.json").read_text(encoding="ascii"))
+    print("secret_scan: the largest inputs:")
+    for entry in sorted(inputs, key=lambda e: e["size"], reverse=True)[:3]:
+        print(f"  {_printable(entry['path'])} — {entry['size']} bytes")
     return 0
 
 
@@ -553,7 +666,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Read a detect-secrets baseline on stdin; print kept and suppressed "
         "findings. Exit 0=clean, 1=findings remain, 2=unparseable.",
     )
+    p_filter.add_argument(
+        "--inputs",
+        help="Read <dir>/typed.json, raw.json and inputs.json instead of stdin.",
+    )
     p_filter.set_defaults(func=_cmd_filter)
+    p_largest = sub.add_parser("largest", help="Name the largest inputs in <dir>/inputs.json.")
+    p_largest.add_argument("--inputs", required=True)
+    p_largest.set_defaults(func=_cmd_largest)
     args = parser.parse_args(argv)
     return args.func(args)
 

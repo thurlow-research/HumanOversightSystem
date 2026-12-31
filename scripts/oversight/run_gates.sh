@@ -22,13 +22,17 @@
 # one argument parser and one changeset-resolution library, so a selector
 # means the same thing everywhere it is accepted.
 #
+# secret_scan.sh is the exception to the forwarded file list: it gets the
+# runner's original arguments and makes its own list (#2747), so it also reads
+# git objects and links that the list for the other gates leaves out.
+#
 # The changeset resolves to exactly one of three distinguishable states:
 #   1. no selector at all       -> each gate falls back to its own
 #                                  full-project scan (#976's contract).
 #   2. a selector resolving to
-#      zero files                -> every gate SKIPs / NOT CHECKs; this is
+#      zero files                -> every other gate SKIPs / NOT CHECKs; this is
 #                                    reported as "GATE NOT RUN", never as a
-#                                    pass.
+#                                    pass (secret_scan can still fail the run).
 #   3. resolution failed         -> nothing runs; the runner exits non-zero
 #                                    before any gate is invoked.
 #
@@ -42,6 +46,7 @@
 #   .claudetmp/oversight/validators/gate-results.json
 #       Array of objects: {"gate","exit_code","suspended","script","ts",
 #                           "changeset_mode","files_forwarded","outcome"}
+#       (secret_scan: files_forwarded null, outcome "self-resolved")
 #       A resolution failure (exit 2/3) writes `[]`, which
 #       gate_compliance.load_gate_results/pr_readiness._check_gates already
 #       treat as "no evidence" -> COMPLIANCE FAIL, so a bad changeset
@@ -199,7 +204,15 @@ for script in "${GATE_SCRIPTS[@]}"; do
 
     # Run the gate; capture exit code without aborting the runner.
     gate_rc=0
-    bash "$script" ${GATE_ARGS[@]+"${GATE_ARGS[@]}"} || gate_rc=$?
+    files_forwarded="$FILES_FORWARDED_JSON"
+    outcome="$GATE_OUTCOME"
+    if [[ "$gate_name" == "secret_scan" ]]; then
+        files_forwarded="null"
+        outcome="self-resolved"
+        bash "$script" ${1+"$@"} || gate_rc=$?
+    else
+        bash "$script" ${GATE_ARGS[@]+"${GATE_ARGS[@]}"} || gate_rc=$?
+    fi
 
     # A failed non-suspended gate causes the overall runner to fail.
     if [[ $gate_rc -ne 0 && "$suspended" == "false" ]]; then
@@ -214,7 +227,7 @@ for script in "${GATE_SCRIPTS[@]}"; do
     escaped_script="$(_escape_json_string "$script")"
     record=$(printf '{"gate":"%s","exit_code":%d,"suspended":%s,"script":"%s","ts":"%s","changeset_mode":"%s","files_forwarded":%s,"outcome":"%s"}' \
         "$gate_name" "$gate_rc" "$suspended" "$escaped_script" "$ts" \
-        "$HOS_CHANGESET_MODE" "$FILES_FORWARDED_JSON" "$GATE_OUTCOME")
+        "$HOS_CHANGESET_MODE" "$files_forwarded" "$outcome")
 
     if [[ $FIRST -eq 1 ]]; then
         RESULTS_JSON="${RESULTS_JSON}${record}"
@@ -234,7 +247,7 @@ if [[ $OVERALL_RC -eq 0 ]]; then
     if [[ "$HOS_CHANGESET_STATUS" == "empty" ]]; then
         # Case 2 (TD-D8): a legitimately empty changeset is exit 0 but is
         # explicitly not a pass — "GATE PASS" must never appear here.
-        echo "GATE NOT RUN: ${HOS_CHANGESET_SOURCE} resolved to 0 scannable files — nothing was checked (this is not a pass)"
+        echo "GATE NOT RUN: ${HOS_CHANGESET_SOURCE} resolved to 0 scannable files for the other gates; secret_scan made its own list, see above"
     else
         echo "GATE PASS: all non-suspended gates passed"
     fi

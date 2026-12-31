@@ -1021,9 +1021,6 @@ def test_secret_scan_still_flags_real_secret_alongside_stamp(tmp_path):
     assert "creds.py" in res.stdout
 
 
-_LEFT_OUT = "left out {} supplied path(s): directory links or empty directories"
-
-
 def _tree_with(root: Path, *secret_files: str) -> None:
     """A git repo with a clean ok.py and a secret in each of `secret_files`."""
     # Built at run time so that our own scan does not flag this file.
@@ -1053,44 +1050,43 @@ def test_a_left_out_directory_does_not_hide_a_secret_in_a_non_ascii_name(tmp_pat
 
     assert res.returncode == 1, res.stdout + res.stderr
     assert "GATE FAIL: potential secrets detected" in res.stdout
-    assert _LEFT_OUT.format(1) in res.stdout
+    assert "\u00e9.py:1" in res.stdout
 
 
-def test_only_a_directory_link_and_an_empty_directory_is_not_checked(tmp_path):
+def test_only_an_empty_directory_is_not_checked(tmp_path):
     _tree_with(tmp_path)
     _link_and_empty(tmp_path)
 
-    res = _run(_SECRET, tmp_path, "link", "empty")
+    res = _run(_SECRET, tmp_path, "empty")
 
     assert res.returncode == 0, res.stdout + res.stderr
     assert "NOT CHECKED" in res.stdout
-    assert "2 supplied path(s) are directories; nothing was scanned" in res.stdout
+    assert "left out empty: empty directory" in res.stdout
     assert "GATE PASS" not in res.stdout
 
 
 @pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
-def test_a_mixed_list_scans_the_rest_and_counts_what_was_left_out(tmp_path):
+def test_a_mixed_list_scans_the_rest_and_the_text_of_a_link(tmp_path):
     _tree_with(tmp_path)
     _link_and_empty(tmp_path)
 
     res = _run(_SECRET, tmp_path, "ok.py", "link", "empty")
 
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "GATE PASS" in res.stdout
-    assert _LEFT_OUT.format(2) in res.stdout
+    assert "GATE PASS: no secrets detected in 2 input(s)" in res.stdout
+    assert "left out empty: empty directory" in res.stdout
 
 
 @pytest.mark.skipif(not _DETECT_SECRETS, reason="detect-secrets not installed")
-@pytest.mark.parametrize("name", ["c.py", ".hidden.py", "deep/c.py", ".venv/lib.py"])
 @pytest.mark.parametrize("args", [("pkg",), ("ok.py", "pkg")])
-def test_a_secret_under_an_ordinary_directory_argument_fails(tmp_path, args, name):
-    _tree_with(tmp_path, f"pkg/{name}")
+def test_an_ordinary_directory_argument_is_refused(tmp_path, args):
+    _tree_with(tmp_path, "pkg/c.py")
 
     res = _run(_SECRET, tmp_path, *args)
 
     assert res.returncode == 1, res.stdout + res.stderr
-    assert "GATE FAIL: potential secrets detected" in res.stdout
-    assert "left out" not in res.stdout
+    assert "pkg: is a directory; pass its files, or use --all" in res.stdout
+    assert "GATE PASS" not in res.stdout
 
 
 def test_a_directory_holding_only_a_newline_name_is_not_empty(tmp_path):
