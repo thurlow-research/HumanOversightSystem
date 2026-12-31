@@ -184,6 +184,7 @@ excluded.
 
 - `scripts/oversight/gates/astro_check.sh` — Astro project sanity gate (blocking on errors).
 - `scripts/oversight/gates/bash_check.sh` — shell-portability invariant gate (blocking).
+- `scripts/oversight/gates/bash_check_scan.py` — Line scanner for bash_check.sh: print the Bash-4-only constructs in one file.
 - `scripts/oversight/gates/check_suspension.sh` — shared helper for gate suspension checks.
 - `scripts/oversight/gates/collection_integrity.sh` — test-suite collection-integrity gate (blocking on errors).
 - `scripts/oversight/gates/dependency_audit.sh` — repo-scoped dependency vulnerability gate (pip-audit, blocking on findings).

@@ -98,6 +98,30 @@ echo "$var" | tr '[:upper:]' '[:lower:]'
 
 ---
 
+## What the gate checks and what it misses
+
+`bash_check.sh` checks every line of every `.sh` file it is given or finds. The only exempt line is one whose first non-blank character is `#`, and only if the line before it does not end in an odd number of backslashes.
+
+**Heredoc text and strings are checked too.** If a hit is only text (help output, a prompt, an embedded script in another language), reword it or move the embedded code to its own file. There is no ignore marker.
+
+The gate is a line check, not a parser. It does **not** find:
+
+- `local -A` or `typeset -A`
+- `declare -A` after another command on the same line (`cmd; declare -A`)
+- a name split across lines
+- `${1^^}` or `${a[@]^^}` (and the `,,` forms)
+- code on a `#` line inside a heredoc, or inside a string or expansion that spans lines
+- `${x^}` and `${x,}`
+- `declare` with `-A` after another option (`declare -g -A`)
+- `mapfile` or `readarray` directly after an expansion (`$1mapfile`)
+- a name in a brace expansion (`{mapfile,-t,a}`)
+- `.bash` files, files with an upper-case suffix (`.SH`) and scripts without an extension
+- with `--all` or no selector, links named `*.sh`, the top-level folders `.git`, `.venv` and `node_modules`, and `scripts/oversight/.venv` (a path given as an argument or in a diff that is or passes through a link is checked only if it ends at a file tracked in this repository, and is a finding otherwise)
+
+A passing gate does not show that these are absent.
+
+---
+
 ## Empty-array expansion under `set -u`
 
 **Problem:** on Bash 3.2 with `set -u`, expanding an empty array aborts:

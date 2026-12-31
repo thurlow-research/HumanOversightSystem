@@ -192,7 +192,7 @@ for f in "${FILES[@]}"; do PKG+=$'\n\n===== '"$f"$' =====\n'"$(cat "$f")"; done
 
 LENS="You are reviewing the SCRIPTS of an AI agent pipeline framework (the Human Oversight System) — installers, gates, validators, review/release orchestration. These scripts ARE the framework's executable behavior; a bug here is as dangerous as a bug in an agent definition. Find real, high-confidence defects. Lens:
 1. BASH CORRECTNESS — set -euo pipefail interactions, quoting, empty-array expansion under set -u (bash 3.2), eval over user/remote paths, swallowed exit codes (cmd || true that hides a real failure).
-2. PORTABILITY — macOS bash 3.2 vs Linux; BSD vs GNU sed/mktemp/tar/shasum/stat; banned bash-4 idioms (mapfile, \${var,,}); mktemp suffix predictability.
+2. PORTABILITY — macOS bash 3.2 vs Linux; BSD vs GNU sed/mktemp/tar/shasum/stat; banned bash-4 idioms (the built-in that reads lines into an array, case-changing parameter expansions); mktemp suffix predictability.
 3. FETCH-EXECUTE SECURITY — remote tarball extraction, predictable temp paths (stale/planted-file extraction), missing integrity checks, sudo scope.
 4. FAIL-OPEN / GATE INTEGRITY — a phase that no-ops but counts as PASS; a gate that swallows a non-zero exit; a 'validated release' that isn't actually validated.
 5. PYTHON VALIDATORS/GATES — the same, plus the validator output-schema contract (does it emit the score/weight/error fields the aggregator expects?).
