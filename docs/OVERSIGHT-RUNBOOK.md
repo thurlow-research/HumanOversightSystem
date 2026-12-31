@@ -355,6 +355,7 @@ bash scripts/oversight/gates/dependency_audit.sh
 - `--staged`, `--diff` and `--step` scan the git objects, so a later change on disk does not hide a staged or committed key. `--diff <ref>` with one revision also scans the working copy and the staged copy. `--staged` no longer drops files by extension.
 - A range or `--step` checks the end state only. A key added and then removed inside the range stays in history and is not found. `--diff <ref>` lists only what git reports.
 - Explicit paths and `--all` scan both the working copy and the staged copy. A link is scanned as its target text. `--all` still reads only links and `.py .txt .yaml .yml .json .env .cfg .ini .sh` files.
+- `--all` fails if it cannot list a folder: make the folder readable, move it out of the checkout, or pass the changed files or `--diff`. It reads files that are on disk, so a staged file deleted from disk is only seen by `--staged`.
 - A folder argument fails, unless the folder is empty or a submodule. Merge conflicts and files that cannot be read fail too.
 - A second, plain-text pass looks for keys with a known format in files the normal pass skips (`.svg`, `.lock`, paths containing `swagger`, comments in YAML and INI files, validation stamps).
 - Possible keys are no longer checked online, so a revoked key is still reported.

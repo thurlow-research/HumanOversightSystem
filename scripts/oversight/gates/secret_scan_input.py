@@ -235,12 +235,13 @@ class Collector:
     def objects(self, wanted: list) -> set:
         """Read [(mode, id, path)] from git. Returns the paths that were read."""
         blobs = []
+        read: set = set()
         for mode, oid, path in wanted:
             if mode == SUBMODULE:
                 self.leave_out(path, "submodule")
+                read.add(path)  # handled, also when its folder is gone
             else:
                 blobs.append((mode, oid, path))
-        read: set = set()
         if not blobs:
             return read
         ids = os.path.join(self.out, b"ids")
@@ -249,6 +250,7 @@ class Collector:
         with open(ids, "rb") as handle:
             proc = git_popen(["cat-file", "--batch"], stdin=handle, stdout=subprocess.PIPE)
         with proc:
+            assert proc.stdout is not None
             for mode, oid, path in blobs:
                 header = proc.stdout.readline()
                 if header == ("%s missing\n" % oid).encode("ascii"):
@@ -285,11 +287,20 @@ class Collector:
         size = len(data)
         if kind == "link":
             data = data.replace(b"\n", b" ").replace(b"\r", b" ")
-        data = data.translate(_CLEAN).replace(b"\r\0\n", b"\r\n")
+        given = data.replace(b"\r\0\n", b"\r\n")
+        data = given.translate(_CLEAN)
         copies = [("", data)]
         if b"\0" in data:
             joined = re.sub(rb"\0+", lambda m: b"" if len(m.group()) == 1 else b" ", data)
             copies = [("", joined), ("s", data.replace(b"\0", b" "))]
+        # Cleaning can turn the first letter of a password, or a YAML key, into
+        # spaces; this copy keeps what main finds.
+        if data != given:
+            try:
+                given.decode("utf-8")
+                copies.append(("u", given))
+            except UnicodeDecodeError:
+                pass
         # The text of a link must not switch off its own scan.
         if kind == "link" and any(b"pragma:" in copy.lower() for _, copy in copies):
             self.refuse(path, "the link target holds 'pragma:'")
@@ -310,7 +321,8 @@ class Collector:
             stem = ("%d%s" % (number, extra)).encode("ascii")
             if not stamp:
                 self.write("typed", stem + suffix, copy)
-            self.write("raw", stem + b".txt", b"x " + copy)
+            if extra != "u":
+                self.write("raw", stem + b".txt", b"x " + copy)
         entry = {"path": os.fsdecode(path), "source": source, "size": size}
         self.seen[key] = entry
         self.inputs.append(entry)
@@ -343,6 +355,7 @@ def collect_diff(collector: Collector, staged: bool, arg: str | None) -> None:
         also_worktree = False
         records = raw_diff(["--cached"], [])
     else:
+        assert arg is not None
         revisions = git("rev-parse", "--revs-only", arg, "--").split()
         if not revisions:
             raise Failed("'%s' names no revision" % printable(os.fsencode(arg)))
@@ -352,7 +365,8 @@ def collect_diff(collector: Collector, staged: bool, arg: str | None) -> None:
         if also_worktree:
             records += raw_diff(["--cached"], [arg])
 
-    wanted, worktree = [], {}
+    wanted: list = []
+    worktree: dict = {}
     for mode, oid, status, path in records:
         if status == "U":
             collector.refuse(path, "merge conflict")
@@ -367,6 +381,7 @@ def collect_diff(collector: Collector, staged: bool, arg: str | None) -> None:
             worktree[path] = worktree.get(path, False) or mode == SUBMODULE
     read = collector.objects(list(dict.fromkeys(wanted)))
 
+    assert collector.top is not None
     for path, submodule in worktree.items():
         if collector.conflicted(path):
             collector.refuse(path, "merge conflict")
@@ -414,11 +429,14 @@ def main(argv: list | None = None) -> int:
             collect_diff(collector, args.staged, args.diff)
         else:
             with open(args.paths_from, "rb") as handle:
-                paths = handle.read().split(b"\0")[:-1]
+                paths = handle.read().split(b"\0")
+            if paths.pop() != b"":
+                raise Failed("the list of paths is cut short")
             collect_paths(collector, paths)
         collector.finish()
     except Exception as exc:  # anything unexpected means: not collected
-        say("could not collect the input: " + printable(os.fsencode(str(exc))))
+        detail = printable(os.fsencode(str(exc)))
+        say("could not collect the input: %s: %s" % (type(exc).__name__, detail))
         return 2
     return 1 if collector.refused else 0
 

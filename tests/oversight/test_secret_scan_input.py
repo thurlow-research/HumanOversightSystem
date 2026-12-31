@@ -25,11 +25,12 @@ import pytest
 _REPO = Path(__file__).resolve().parents[2]
 _OVERSIGHT = _REPO / "scripts" / "oversight"
 _VENV_BIN = _OVERSIGHT / ".venv" / "bin"
-_DS = shutil.which("detect-secrets", path=f"{_VENV_BIN}{os.pathsep}{os.environ.get('PATH', '')}")
+_DS_PATH = f"{_VENV_BIN}{os.pathsep}{os.environ.get('PATH', '')}"
+_DS = shutil.which("detect-secrets", path=_DS_PATH) or ""  # "" skips the module
 _PY = str(_VENV_BIN / "python3") if (_VENV_BIN / "python3").exists() else sys.executable
 
 pytestmark = pytest.mark.skipif(
-    not sys.platform.startswith("linux") or _DS is None, reason="needs Linux and detect-secrets"
+    not sys.platform.startswith("linux") or not _DS, reason="needs Linux and detect-secrets"
 )
 not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root can read every file")
 
@@ -38,7 +39,8 @@ _AWS = "AKIA" + "Z7QF3MXN5RTPLK2W"
 _GITLAB = "glpat-" + "Ab3dEf6hIj9kLm2nOp5q"
 _ARTIFACTORY = "AKC" + "p5Xw9Qz2Lm7Rt4Vn8Ys1"
 _WORD = "hunter2" + "Zq9xLm4"
-_KEYS = (_AWS, _GITLAB, _ARTIFACTORY, _WORD)
+_RANDOM = "q8Zr2LmXv7Tn4Kp" + "Wc9Bd3HjF6sYg1Ae5"  # no keyword, no known format
+_KEYS = (_AWS, _GITLAB, _ARTIFACTORY, _WORD, _RANDOM)
 _KEY_LINE = f'k = "{_AWS}"\n'
 _PASSWORD_LINE = f'password = "{_WORD}"\n'  # only the normal pass can find this
 _CLEAN = "x = 1\n"
@@ -139,7 +141,7 @@ def _run(
         res = subprocess.run(
             ["bash", str(tool / script), *args],
             cwd=cwd,
-            env=_env(cwd, TMPDIR=tmp, **extra),
+            env=_env(cwd, **{"TMPDIR": tmp, **extra}),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=90,
@@ -300,6 +302,20 @@ def test_staged_passes_when_only_the_working_copy_has_a_key(tool, repo):
     _passes(_run(tool, repo, "--staged"), 1)
 
 
+def test_staged_rename_is_scanned(tool, repo):
+    _add(repo, "a.py", _KEY_LINE)
+    _commit(repo)
+    _git(repo, "mv", "a.py", "b.py")
+
+    _found(_run(tool, repo, "--staged"), "b.py", "git object")
+
+
+def test_staged_merge_conflict_is_refused(tool, repo):
+    _refused(repo, "conflict")
+
+    _fails(_run(tool, repo, "--staged"), "cannot scan bad: merge conflict", _UNREAD)
+
+
 def test_staged_in_a_sha256_repository(tool, tmp_path):
     root = _new_repo(tmp_path / "s256", "--object-format=sha256")
     _add(root, "a.py", _KEY_LINE)
@@ -313,7 +329,7 @@ def test_staged_in_a_sha256_repository(tool, tmp_path):
 
 def _step_event(tool: Path, root: Path, step: int, sha: str) -> None:
     script = 'source "$1" && audit_write_event "$2" "$3"'
-    event = json.dumps({"event": "step-head", "step": step, "head_sha": sha}, separators=",:")
+    event = json.dumps({"event": "step-head", "step": step, "head_sha": sha}, separators=(",", ":"))
     lib = str(tool / "lib" / "audit_log.sh")
     cmd = ["bash", "-c", script, "_", lib, event, str(root)]
     subprocess.run(cmd, env=_env(root), check=True, capture_output=True, timeout=30)
@@ -410,15 +426,25 @@ def test_working_tree_encoding_with_staged(tool, repo):
     _found(_run(tool, repo, "--staged"), "d/a.txt", "git object")
 
 
-@pytest.mark.parametrize("parent", ["gone", "a-link"])
+@pytest.mark.parametrize("parent", ["gone", "a-link", "a-file"])
 def test_staged_path_is_read_when_disk_no_longer_shows_it(tool, repo, parent):
     _add(repo, "d/a.py", _KEY_LINE)
     shutil.rmtree(repo / "d")
     if parent == "a-link":
         _put(repo, "other/a.py", _CLEAN)
         (repo / "d").symlink_to("other")
+    elif parent == "a-file":
+        _put(repo, "d", _CLEAN)
 
     _found(_run(tool, repo, "d/a.py"), "d/a.py", "git object")
+
+
+def test_path_through_a_linked_folder_reads_the_index_entry(tool, repo):
+    _add(repo, "d/a.py", _KEY_LINE)
+    _put(repo, "d/a.py", _CLEAN)
+    (repo / "alias").symlink_to("d")
+
+    _found(_run(tool, repo, "alias/a.py"), "d/a.py", "git object")
 
 
 def test_path_neither_on_disk_nor_in_the_index_is_left_out(tool, repo):
@@ -428,7 +454,7 @@ def test_path_neither_on_disk_nor_in_the_index_is_left_out(tool, repo):
     beside = _run(tool, repo, "ok.py", _put(repo, "b.py", _CLEAN))
 
     _not_checked(alone)
-    assert "ok.py" in alone.stdout
+    assert "left out ok.py: neither on disk nor in the index" in alone.stdout
     _passes(beside, 1)
     assert "ok.py" in beside.stdout
 
@@ -518,6 +544,7 @@ _SKIPPED = {
     "swagger-a.py": _KEY_LINE,
     "a.ini": f"[s]\n; {_AWS}\n",
     "a.yaml": f"a: 1\n# {_AWS}\n",
+    "in-call.py": f'k = get("{_AWS}")\n',  # the indirect-reference filter would drop it
 }
 
 
@@ -547,6 +574,49 @@ def test_lock_file_hashes_are_not_reported(tool, repo):
     _passes(_run(tool, repo, "package-lock.json"), 1)
 
 
+def _accented() -> list[str]:
+    """Passwords with a non-ASCII letter: first, in the middle and last."""
+    return ["é" + _WORD, "ü" + _WORD, _WORD[:4] + "é" + _WORD[4:], _WORD + "é"]
+
+
+# YAML that stops parsing once its non-ASCII bytes are turned into spaces.
+_MARKED_YAML = {
+    "emoji.yaml": f"\N{GRINNING FACE}: {_RANDOM}\nb: 1\n",
+    "bom.yaml": f"\ufeffa: {_RANDOM}\nb: 1\n",
+}
+# Python would otherwise read the copies as UTF-8 even in the C locale.
+_ASCII_LOCALE = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+
+
+@pytest.fixture(scope="module")
+def accented_run(tool, tmp_path_factory):
+    """One run, in a locale that is not UTF-8."""
+    root = _new_repo(tmp_path_factory.mktemp("accented") / "repo")
+    word = "pass" + "word"
+    values = [*_accented(), _WORD]
+    notes = ["", "", "", "", "  # contrase\u00f1a"]
+    py = [f'{word} = "{v}"{n}\n' for v, n in zip(values, notes)]
+    yaml = [f'{word}_{i}: "{v}"{n}\n' for i, (v, n) in enumerate(zip(values, notes))]
+    for name, lines in (("a.py", py), ("a.yaml", yaml)):
+        _put(root, name, "".join(lines) + f"# é{_GITLAB}\n")
+    for name, content in _MARKED_YAML.items():
+        _put(root, name, content)
+    return _run(tool, root, "a.py", "a.yaml", *_MARKED_YAML, **_ASCII_LOCALE)
+
+
+@pytest.mark.parametrize(
+    "line", [1, 2, 3, 4, 5, 6], ids=["e-first", "u-first", "mid", "end", "neighbour", "key"]
+)
+@pytest.mark.parametrize("name", ["a.py", "a.yaml"])
+def test_non_ascii_text_does_not_hide_a_secret(accented_run, name, line):
+    _found(accented_run, name, line=line)
+
+
+@pytest.mark.parametrize("name", list(_MARKED_YAML))
+def test_non_ascii_bytes_do_not_break_yaml_parsing(accented_run, name):
+    _found(accented_run, name)
+
+
 # ── Git settings and git output ──────────────────────────────────────────────
 
 
@@ -569,6 +639,8 @@ def test_graft_does_not_hide_a_key(tool, repo):
     assert _git(repo, "diff", "--name-only", f"{other}...{keyed}") == ""
 
     _found(_run(tool, repo, "--diff", f"{other}...{keyed}"), "a.py", "git object")
+    listed = _select(tool, repo, "--diff", f"{other}...{keyed}")
+    assert "a.py" in listed.stdout.split(), listed.stderr
 
 
 def test_file_monitor_does_not_hide_a_key(tool, repo):
@@ -580,6 +652,8 @@ def test_file_monitor_does_not_hide_a_key(tool, repo):
     assert _git(repo, "diff", "--name-only", "HEAD") == "", "the monitor was not believed"
 
     _found(_run(tool, repo, "--diff", "HEAD"), "ok.py")
+    listed = _select(tool, repo, "--diff", "HEAD")
+    assert "ok.py" in listed.stdout.split(), listed.stderr
 
 
 @pytest.mark.parametrize("setting", ["literal-pathspecs", "color"])
@@ -622,7 +696,17 @@ def test_relative_diffs_still_list_files_outside_the_folder(tool, repo, tmp_path
     assert _run(tool, repo / "sub", "--staged").returncode == 3
 
 
-@pytest.mark.parametrize("broken", ["damaged", "short-reply"])
+# What `git` does instead: {git} is the real call.
+_BAD_GIT = {
+    "short-header": ("cat-file", "{git} | head -c 30; exit 0"),
+    "short-body": ("cat-file", "{git} | head -c 55; exit 0"),
+    "failed-after-all": ("cat-file", "{git}; exit 1"),
+    "diff-junk": ("--raw", "{git}; printf junk; exit 0"),
+    "index-junk": ("ls-files", "{git}; printf 'junk\\0'; exit 0"),
+}
+
+
+@pytest.mark.parametrize("broken", ["damaged", *_BAD_GIT])
 def test_bad_git_output_is_a_failure(tool, repo, tmp_path, broken):
     _add(repo, "a.py", _KEY_LINE)
     extra = {}
@@ -632,11 +716,20 @@ def test_bad_git_output_is_a_failure(tool, repo, tmp_path, broken):
         path.chmod(0o600)
         path.write_bytes(path.read_bytes()[:12])
     else:
-        real = shutil.which("git")
-        then = f'"{real}" "$@" | head -c 30; exit 0'
-        extra = {"PATH": _git_stub(tmp_path / "bin", "cat-file", then)}
+        when, then = _BAD_GIT[broken]
+        real = f'"{shutil.which("git")}" "$@"'
+        extra = {"PATH": _git_stub(tmp_path / "bin", when, then.replace("{git}", real))}
 
     _fails(_run(tool, repo, "--staged", **extra))
+
+
+def test_path_list_cut_short_is_not_collected(tool, repo, tmp_path):
+    paths = tmp_path / "list"
+    paths.write_bytes(b"ok.py\0ok.py")
+
+    res = _collect(tool, repo, tmp_path / "out", "--paths-from", str(paths))
+
+    assert res.returncode == 2, res.stdout
 
 
 def test_many_large_objects_do_not_hang_the_collector(tool, repo, tmp_path):
@@ -657,6 +750,8 @@ def test_many_files_with_all(tool, repo):
     for name in names:
         (repo / name).write_bytes(b"")
     _put(repo, names[-1], _KEY_LINE)
+    for left_out in (".venv", "scripts/oversight/.venv"):
+        _put(repo, f"{left_out}/dep.py", _KEY_LINE)
 
     def _small_argument_limit():  # ARG_MAX is a quarter of the stack limit
         resource.setrlimit(resource.RLIMIT_STACK, (512 * 1024, 512 * 1024))
@@ -667,6 +762,7 @@ def test_many_files_with_all(tool, repo):
     res = _run(tool, repo, "--all", preexec=_small_argument_limit)
 
     _found(res, names[-1])
+    assert ".venv/" not in res.stdout, _out(res)
 
 
 # ── Links ────────────────────────────────────────────────────────────────────
@@ -700,6 +796,8 @@ def test_key_in_a_link_target_is_found(tool, repo, kind, mode):
         ("x pragma: allowlist secret", "git"),
         ("x PRAGMA: allowlist secret", "git"),
         ("x pra\0gma: allowlist secret", "git"),
+        ("x épragma: allowlist secret", "disk"),
+        ("x épragma: allowlist secret", "git"),
     ],
 )
 def test_link_that_could_switch_off_its_scan_is_refused(tool, repo, target, where):
@@ -712,7 +810,7 @@ def test_link_that_could_switch_off_its_scan_is_refused(tool, repo, target, wher
         _git(repo, "update-index", "--add", "--cacheinfo", f"120000,{sha},lnk")
         res = _run(tool, repo, "--staged")
 
-    _fails(res, "lnk", _UNREAD)
+    _fails(res, "cannot scan lnk: the link target holds 'pragma:'", _UNREAD)
 
 
 def test_file_behind_a_linked_folder_outside_the_repository_is_scanned(tool, repo):
@@ -777,15 +875,40 @@ def _refused(root: Path, kind: str) -> list[str]:
 
 _REFUSED = ["folder", "conflict", pytest.param("unreadable", marks=not_root), "pipe"]
 _REFUSED += ["missing-object"]
+_REASON = {
+    "folder": "is a directory; pass its files, or use --all",
+    "conflict": "merge conflict",
+    "unreadable": "cannot be read (Permission denied)",
+    "pipe": "not a regular file, so it was not read",
+    "missing-object": "is missing",
+}
 
 
 @pytest.mark.parametrize("kind", _REFUSED)
 def test_refused_input_fails_and_is_named(tool, repo, kind):
     res = _run(tool, repo, *_refused(repo, kind))
 
+    _fails(res, "cannot scan bad: ", _REASON[kind], _UNREAD)
+
+
+def test_refused_name_is_printed_without_control_characters(tool, repo):
+    os.mkfifo(repo / "p\x1bq")
+
+    res = _run(tool, repo, "p\x1bq")
+
+    _fails(res, "cannot scan p?q: ", _UNREAD)
+    assert "\x1b" not in res.stdout
+
+
+def test_no_scan_and_no_ok_line_when_every_input_is_refused(tool, repo, tmp_path):
+    log = tmp_path / "ran"
+    ds = _ds_stub(tmp_path / "bin", "*", f'echo ran >> "{log}"')
+
+    res = _run(tool, repo, *_refused(repo, "folder"), HOS_DETECT_SECRETS_BIN=ds)
+
     _fails(res, "bad", _UNREAD)
-    if kind == "folder":
-        assert "is a directory; pass its files, or use --all" in res.stdout
+    assert not log.exists(), "detect-secrets ran over no input"
+    assert not [x for x in res.stdout.splitlines() if x.startswith("OK")], _out(res)
 
 
 @pytest.mark.parametrize("kind", ["folder", "pipe", "missing-object"])
@@ -810,7 +933,23 @@ def test_left_out_path_is_named_and_alone_is_not_checked(tool, repo, kind):
     res = _run(tool, repo, "mod")
 
     _not_checked(res)
-    assert "mod" in res.stdout
+    reason = "submodule" if kind == "submodule" else "empty directory"
+    assert f"left out mod: {reason}" in res.stdout, _out(res)
+
+
+def test_moved_submodule_without_its_folder_is_left_out(tool, repo):
+    _new_repo(repo / "mod")
+    _git(repo, "add", "mod")
+    _commit(repo)
+    _commit(repo / "mod", "next")
+    _git(repo, "add", "mod")
+    _discard(repo / "mod")
+
+    res = _run(tool, repo, "--diff", "HEAD")
+
+    _not_checked(res)
+    assert "left out mod: submodule" in res.stdout, _out(res)
+    assert "cannot scan" not in res.stdout, _out(res)
 
 
 def test_submodule_does_not_hide_a_key_in_a_non_ascii_name(tool, repo):
@@ -1085,7 +1224,7 @@ def test_pass_that_times_out_names_the_input(tool, repo, tmp_path):
 
     res = _run(tool, repo, "ok.py", HOS_DETECT_SECRETS_BIN=ds, GATE_TIMEOUT="2")
 
-    _fails(res, "ok.py")
+    _fails(res, "ok.py", "timed out", "GATE_TIMEOUT")
 
 
 @pytest.mark.parametrize("size, passes", [(1_200_000, True), (900_000, False)])
@@ -1137,14 +1276,25 @@ def test_git_failure_is_a_failure(tool, repo, tmp_path, when):
         ("gates/secret_scan_input.py", "import time; time.sleep(20)"),
         ("gates/secret_scan_input.py", "raise SystemExit(3)"),
         ("secret_scan_logic.py", "raise SystemExit(3)"),
+        (
+            "gates/secret_scan_input.py",
+            "import pathlib, sys\n"
+            "out = sys.argv[sys.argv.index('--out') + 1]\n"
+            "pathlib.Path(out, 'totals').write_text('0 0\\n')\n"
+            "raise SystemExit(3)",
+        ),
     ],
-    ids=["crash", "killed", "timeout", "collector-status", "report-status"],
+    ids=["crash", "killed", "timeout", "collector-status", "report-status", "status-and-totals"],
 )
 def test_failing_helper_fails_the_gate(tool, repo, tmp_path, helper, body):
     broken = _copy_tool(tmp_path / "tool")
     (broken / helper).write_text(body + "\n")
 
-    _fails(_run(broken, repo, "ok.py", GATE_TIMEOUT="2"))
+    res = _run(broken, repo, "ok.py", GATE_TIMEOUT="2")
+
+    _fails(res)
+    if "sleep" in body:
+        assert "timed out" in res.stdout and "GATE_TIMEOUT" in res.stdout, _out(res)
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
@@ -1225,6 +1375,24 @@ def test_no_exit_outside_the_trap_block():
     assert [x for x in code if command.search(x)] == []
 
 
+def test_refused_temporary_folder_fails(tool, repo, tmp_path):
+    missing = str(tmp_path / "no-such-folder")
+
+    res = _run(tool, repo, "ok.py", TMPDIR=missing)
+
+    _fails(res, "GATE FAIL", missing)
+
+
+@not_root
+def test_folder_that_cannot_be_listed_says_what_to_do(tool, repo):
+    _put(repo, "locked/a.py", _CLEAN)
+    (repo / "locked").chmod(0)
+
+    res = _run(tool, repo, "--all")
+
+    _fails(res, "could not list every file", "readable", "--diff")
+
+
 # ── Without detect-secrets ───────────────────────────────────────────────────
 
 
@@ -1256,11 +1424,13 @@ def test_fallback_names_each_hit_once_without_the_line(tool, repo, fallback):
     _put(repo, "two.py", f"private_key # {marker}\n")
     _git(repo, "add", "two.py")
     _put(repo, "two.py", f"private_key = 2 # {marker}\n")
+    _put(repo, "both.py", f"{'private_key'.upper()} {'aws_secret'.upper()} # {marker}\n")
+    names = ["ns-only.py", "n-only.py", "plain.py", "both.py"]
 
-    res = _run(tool, repo, "ns-only.py", "n-only.py", "plain.py", "two.py", **fallback)
+    res = _run(tool, repo, *names, "two.py", **fallback)
 
     _fails(res, _FOUND)
-    for name in ("ns-only.py", "n-only.py", "plain.py"):
+    for name in names:
         assert len(_lines_naming(res, name)) == 1, _out(res)
     assert len(_lines_naming(res, "two.py (git object)")) == 1, _out(res)
     assert len(_lines_naming(res, "two.py")) == 2, _out(res)
@@ -1276,8 +1446,8 @@ def test_fallback_refused_input_fails(tool, repo, fallback, kind):
 
 @pytest.mark.parametrize(
     "then",
-    ["exit 2", "echo raw/stray.bin; exit 0"],
-    ids=["grep-error", "unknown-name"],
+    ["exit 2", "echo raw/stray.bin; exit 0", "echo raw/999.txt; exit 0"],
+    ids=["grep-error", "unknown-name", "unknown-number"],
 )
 def test_fallback_grep_that_cannot_be_trusted_fails(tool, repo, tmp_path, fallback, then):
     grep = shutil.which("grep")

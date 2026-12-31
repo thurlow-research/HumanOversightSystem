@@ -89,7 +89,8 @@ FOUND=0
 UNREAD=0
 
 # ── Step 1: collect ──────────────────────────────────────────────────────────
-_DIR=$(mktemp -d "${TMPDIR:-/tmp}/secret_scan_XXXXXX")
+_DIR=$(mktemp -d "${TMPDIR:-/tmp}/secret_scan_XXXXXX") \
+    || _abort "GATE FAIL: could not make a temporary folder in ${TMPDIR:-/tmp}"
 _TMP_CLEANUP+=("$_DIR")
 
 # INV-SELECTOR: switch on the selector, never on the file count (#1759).
@@ -112,16 +113,18 @@ case "$HOS_CHANGESET_MODE" in
         fi
         echo "secret_scan: a project scan reads only links and .py .txt .yaml .yml .json .env .cfg .ini .sh files"
         COLLECT_ARGS=(--paths-from "$_DIR/paths")
+        # A folder that cannot be listed is never skipped.
+        _LIST_FAILED="GATE FAIL: could not list every file (see the error above). Make the folder readable, move it out of the checkout, or pass the changed files or --diff."
         # Through a file, so that a failure of find is seen. -prune, so that
         # find never enters a folder that is left out.
         find . -type d \( -path ./.venv -o -path ./scripts/oversight/.venv -o -path ./.git \) -prune \
             -o -type f \( -name "*.py" -o -name "*.txt" -o -name "*.yaml" -o -name "*.yml" \
                -o -name "*.json" -o -name "*.env" -o -name "*.cfg" -o -name "*.ini" \
                -o -name "*.sh" \) -print0 > "$_DIR/paths" \
-            || _abort "GATE FAIL: could not list every file — see the error above"
+            || _abort "$_LIST_FAILED"
         find . -type d \( -path ./.venv -o -path ./scripts/oversight/.venv -o -path ./.git \
             -o -path ./node_modules \) -prune -o -type l -print0 >> "$_DIR/paths" \
-            || _abort "GATE FAIL: could not list every file — see the error above"
+            || _abort "$_LIST_FAILED"
         ;;
     *)
         _abort "secret_scan: unknown selector '$HOS_CHANGESET_MODE'"
@@ -134,6 +137,7 @@ with_timeout "$GATE_TIMEOUT" "$PARSE_PY" -I "$_GATES_DIR/secret_scan_input.py" \
 case "$rc" in
     0) ;;
     1) UNREAD=1 ;;
+    124|137) _abort "secret_scan: collecting the input timed out after ${GATE_TIMEOUT} s — raise GATE_TIMEOUT" ;;
     *) _abort "secret_scan: collecting the input did not complete (status $rc)" ;;
 esac
 
@@ -175,7 +179,8 @@ if [[ "$GATE_TIMEOUT" -gt 0 ]]; then LIMIT=$((GATE_TIMEOUT + 20 * MIB)); fi
 # error) apart from genuine flakiness (AC-4 defence-in-depth, Ruling H).
 _run_detect_secrets() {
     DS_LAST_RC=0
-    (cd "$_DIR" && with_timeout "$LIMIT" "$DETECT_SECRETS" scan --all-files --no-verify "${DS_ARGS[@]}") \
+    # PYTHONUTF8: the copies are read as UTF-8 whatever the locale says.
+    (cd "$_DIR" && export PYTHONUTF8=1 && with_timeout "$LIMIT" "$DETECT_SECRETS" scan --all-files --no-verify "${DS_ARGS[@]}") \
         > "$_DIR/$DS_OUT" 2>/dev/null || DS_LAST_RC=$?
     return $DS_LAST_RC
 }
@@ -186,7 +191,10 @@ _scan_pass() {
     DS_ARGS=("$@")
     DS_LAST_RC=0
     if ! run_with_retry "detect-secrets" "$GATE_RETRIES" "true" _run_detect_secrets; then
-        PYTHONSAFEPATH=1 "$PARSE_PY" "$SCAN_FILTER" largest --inputs "$_DIR" || true
+        "$PARSE_PY" -I "$SCAN_FILTER" largest --inputs "$_DIR" || true
+        if [[ "$DS_LAST_RC" -eq 124 || "$DS_LAST_RC" -eq 137 ]]; then
+            _abort "GATE FAIL: detect-secrets timed out after ${LIMIT} s — raise GATE_TIMEOUT"
+        fi
         if [[ "$DS_LAST_RC" -eq 2 ]]; then
             _abort "GATE FAIL: detect-secrets rejected its arguments (exit 2 — a usage error, not tool flakiness). Nothing was scanned; do not retry."
         fi
@@ -194,7 +202,9 @@ _scan_pass() {
     fi
 }
 
-if [[ -n "$DETECT_SECRETS" ]]; then
+if [[ $COUNT -eq 0 ]]; then
+    : # Everything was refused: there is nothing to scan.
+elif [[ -n "$DETECT_SECRETS" ]]; then
     echo "=== detect-secrets ==="
     _scan_pass typed.json typed
     # Known key formats only, with nothing skipped by name or content.
@@ -206,7 +216,7 @@ if [[ -n "$DETECT_SECRETS" ]]; then
     # ── Step 3: report ───────────────────────────────────────────────────────
     # From the caller's folder: the head_sha rule asks git about the commit.
     rc=0
-    PYTHONSAFEPATH=1 "$PARSE_PY" "$SCAN_FILTER" filter --inputs "$_DIR" || rc=$?
+    "$PARSE_PY" -I "$SCAN_FILTER" filter --inputs "$_DIR" || rc=$?
     case "$rc" in
         0) ;;
         1) FOUND=1 ;;

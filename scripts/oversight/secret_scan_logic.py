@@ -73,6 +73,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import io
 import json
 import re
 import subprocess
@@ -218,7 +219,7 @@ class Suppression(NamedTuple):
 
 SUPPRESSIONS: tuple[Suppression, ...] = (
     Suppression(
-        path_re=re.compile(r"^signoffs/validators/step[0-9]+/summary\.json$"),
+        path_re=re.compile(r"^signoffs/validators/step[0-9]+/summary\.json\Z"),
         finding_type="Hex High Entropy String",
         exempt_lines=top_level_sha_lines,
         reason=(
@@ -566,8 +567,9 @@ def _report(
 # --------------------------------------------------------------------------- #
 
 _PASSES = ("typed", "raw")
-# A copy the collector wrote: the input's number, "s" for the second NUL copy.
-_COPY_NAME = re.compile(r"(typed|raw)/([0-9]+)s?(?:\.[A-Za-z0-9_]{1,16})?")
+# A copy the collector wrote: the input's number (N), then "s" for the second NUL
+# copy (Ns) or "u" for the copy as given (Nu).
+_COPY_NAME = re.compile(r"(typed|raw)/([0-9]+)[su]?(?:\.[A-Za-z0-9_]{1,16})?")
 
 
 def _printable(name: str) -> str:
@@ -604,10 +606,14 @@ def _filter_inputs(folder: Path, verifier: GitShaVerifier) -> int:
             text = (folder / key).read_bytes().decode("utf-8", "replace")
             if scan == "raw":
                 text = text[2:]  # the "x " that the collector put in front
+
+            def reader(_path: str, text: str = text) -> str | None:
+                return text
+
             # One copy at a time: the text of one must not excuse another.
             found, hidden = partition_findings(
                 {entry["path"]: findings},
-                lambda _path, text=text: text,
+                reader,
                 sha_verifier=verifier,
             )
             for finding in found:
@@ -627,6 +633,7 @@ def _filter_inputs(folder: Path, verifier: GitShaVerifier) -> int:
 
 def _cmd_filter_inputs(folder: str) -> int:
     """Exit 0 = clean, 1 = findings remain, 2 = the results cannot be used."""
+    assert isinstance(sys.stdout, io.TextIOWrapper)
     sys.stdout.reconfigure(errors="replace")
     try:
         return _filter_inputs(Path(folder), GitShaVerifier())
@@ -640,6 +647,7 @@ def _cmd_filter_inputs(folder: str) -> int:
 
 def _cmd_largest(args: argparse.Namespace) -> int:
     """Name the three largest inputs, for a pass that did not complete."""
+    assert isinstance(sys.stdout, io.TextIOWrapper)
     sys.stdout.reconfigure(errors="replace")
     inputs = json.loads((Path(args.inputs) / "inputs.json").read_text(encoding="ascii"))
     print("secret_scan: the largest inputs:")

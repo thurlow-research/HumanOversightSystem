@@ -13,8 +13,10 @@
 
 ## Prompt
 
-The architect first ruled on seven open points and corrected the design document (revision 7). Then the worker
-(top-level session) dispatched the `coder` (files 1 to 7) and `unit-test` (files 8 to 10) subagents with this brief:
+The architect first ruled on seven open points (see "Architect rulings" at the end). Then the worker (top-level
+session) dispatched the `coder` (files 1 to 7) and `unit-test` (files 8 to 10) subagents with this brief. The brief calls
+the design "revision 7": at that time the S2 rulings were in the document. They were taken out again, because design
+changes go in their own PR; the document keeps only the four corrections for S1.
 
 ```
 Issue #2747 part 2, slice S2 (secret scan). Branch worker-2747-secret-scan-input-s2-261231012001-3847941 is checked
@@ -65,3 +67,81 @@ time so our own scan does not flag the file. Scratch goes in mktemp -d and is re
 environment use env -i and fake values: this session holds real tokens. At most 4 processes at once, each with its own
 TMPDIR and HOS_TMP_DIR; keep every command under about two minutes. Finish everything before you reply.
 ```
+
+## Round 2 brief
+
+After the first round of internal and outside reviews.
+
+```
+Issue #2747 slice S2, round 2. Same branch, head ecbf2a6a1 plus uncommitted work of others (design document, tests).
+Shared rules: .claudetmp/2747s2/brief.txt. Edit ONLY the files named here. Smallest change; add nothing else.
+
+1. scripts/oversight/gates/secret_scan_input.py
+   a. add(): keep the text as given (architect ruling). After the link line-break step:
+          given = data.replace(b"\r\0\n", b"\r\n")
+          data = given.translate(_CLEAN)
+      then the copies as now, and before the pragma: check:
+          if data != given and <given decodes strictly as UTF-8>: copies.append(("u", given))
+      Write the Nu copy to typed/ only. One comment: cleaning can turn the first letter of a password, or a YAML key,
+      into spaces; this copy keeps what main finds.
+   b. objects(): a submodule that was left out counts as handled, so --diff <ref> with its folder deleted does not also
+      refuse it (code review, agy).
+   c. --paths-from: a non-empty list that does not end in NUL is a Failed.
+   d. the last except names the exception type, so a MemoryError has a message.
+   e. mypy: clean, as scripts/oversight/gates/type_check.sh runs it. No type: ignore if an assert or annotation does it.
+2. scripts/oversight/secret_scan_logic.py: copy names N, Ns and Nu; mypy clean. path_re: \Z in place of $.
+3. scripts/oversight/gates/secret_scan.sh
+   a. _run_detect_secrets sets PYTHONUTF8=1 for detect-secrets, in its subshell (architect ruling).
+   b. filter and largest run with -I in place of PYTHONSAFEPATH=1, as the collector does.
+   c. If nothing was collected but something was refused, scan nothing and go to the final failure block.
+   d. Status 124 (or 137) from the collector or a pass: say "timed out after <N> s" and name GATE_TIMEOUT.
+   e. If mktemp fails: a GATE FAIL line that names ${TMPDIR:-/tmp}.
+   f. When the --all file list fails: the message says what to do (make the folder readable, move it out of the checkout,
+      or pass the changed files or --diff). Never skip the folder.
+4. docs/OVERSIGHT-RUNBOOK.md: one line for 3f; and --all reads files that are on disk, so a staged file deleted from disk
+   is only seen by --staged.
+5. Not in this slice: background-and-wait for signals, retries after a time-out, the UUID filter, the \x27 in the grep
+   patterns, staged-only files with --all. They go into a follow-up issue.
+
+CHECK, side by side: the three changed test files (tests/oversight/test_secret_scan_input.py, test_scan_gates_empty_args.py,
+test_run_gates_artifact.py) and the six unchanged ones named in brief.txt; three a.yaml cases of
+test_non_ascii_text_does_not_hide_a_secret repeat a YAML key, which is a mistake in the test: the unit-test agent fixes it,
+not you. bash 3.2 parse of secret_scan.sh; python:3.9-slim compile of both .py files; black, flake8, mypy;
+scripts/framework/regen_all.sh --check. Reply in under 200 words, with self-flags.
+```
+
+## Architect rulings
+
+These depart from revision 6 of the design, or add to it. The document gets them in the S3 PR.
+
+Revision 7 of the design records only the four corrections made in S1. The rulings below apply to S2. They go into the design in the S3 PR.
+
+### Collecting and scanning (design section 2.3)
+
+1. **NUL copies.** An input with NULs gets two cleaned copies. Copy `N` deletes a single NUL and replaces a run of two or more with one space. Copy `Ns` replaces every NUL with a space.
+2. **Mixed NULs stay open** (Codex: medium; ours: low). Not found: UTF-32 text, a key with two or more NULs in a row inside it, and a few mixes for keys that need a word boundary. `main` doesn't find them either.
+3. **UTF-16 line ends.** Carriage return, NUL, line feed becomes carriage return, line feed. Otherwise the line numbers of the two copies differ and a finding is reported twice.
+4. **EXIT trap.** This gate keeps one, unlike the shell gates, because its folder holds copies of secrets. The trap sets the exit code, which is 1 unless the gate chose another with `_finish`. No `exit` stands outside the trap block.
+5. **Time limit.** Each pass gets `GATE_TIMEOUT` plus 20 s for each whole MiB, rounded down. An input under 1 MiB gets no extra time.
+6. **Submodules.** Only the new mode in the diff, or the mode in the index, makes an entry a submodule. A file or link that has replaced a submodule is scanned.
+7. **Path of an input.** It is relative to the top of the repository, with the parent folder resolved. Outside the repository it is the path as given, without `./`. The stamp rule, the known-benign rule and the output all use it.
+8. **Stamps.** Only a regular file whose path matches `scripts/framework/validation-stamps/[^/]+\.stamp` in full counts as a stamp. The plain-text pass still scans it.
+9. **Source of a link.** If a link's working copy and git copy are the same, it is scanned once and reported as `link target`.
+10. **`pragma:` in a link.** The check covers every copy of the link's text, not only the first.
+11. **Links in a parent folder.** Only the last part of a path is never followed. A file behind a linked parent folder is read and scanned, also outside the checkout. Codex rates this medium (CWE-59). It is accepted: the gate prints only the name, line number and kind of finding, never the content, and refusing or skipping the file would leave it unscanned.
+
+### Changes after the first review of S2
+
+12. **Non-ASCII text (a regression, fixed).** Cleaning turned `é` at the start of a password into spaces, and the keyword detector then ignored the value. It also broke YAML files with a non-ASCII key or a byte order mark, which hid unquoted random strings. If cleaning changed the input and the input is valid UTF-8, the normal pass now also scans a third copy, `Nu`, with the original bytes. The cleaned copies stay, so nothing found before is lost.
+13. **UTF-8 is fixed for detect-secrets.** Both passes run with `PYTHONUTF8=1`. Under another locale, detect-secrets can skip a file that it can't decode, without saying so.
+14. **Open, low:** a password that begins with a non-ASCII letter, in a file that is not valid UTF-8 (Latin-1, UTF-16, or one bad byte). `main` skips such files completely; now every other secret in them is found.
+15. **Filters that drop a known key by its value (medium, follow-up; `main` is the same).** npm tokens and passwords in URLs are dropped if they contain a UUID or no ASCII letter. Passwords in URLs are also dropped if they are part of a simple sequence such as `abcdef`, or have the form `<...>` or `{...}`.
+16. **`--all` and no selector (Codex: medium, follow-up; `main` is the same).** The list comes from `find`, so a staged file that is missing on disk isn't scanned. `--staged` scans it.
+17. **Signals and time-outs (low, follow-up; `main` retries too).** Bash runs its trap only when the running command ends. After SIGTERM and then SIGKILL, the folder with the copies stays in `TMPDIR` until the reaper removes it. A time-out is retried, so a pass can take up to three times its limit.
+
+### Selector and runner (design section 2.4)
+
+18. **Broken links** count as being on disk: the selector tests `-L` as well as `-e` before it asks git.
+19. **Names that begin with `-`.** The selector accepts them from git, because no name reaches a tool. `run_gates.sh` still refuses them for the whole run, with exit 3.
+20. **`--empty-changeset`** still gives `NOT CHECKED` and exit 0, without the collector. Every other selector takes "nothing to scan" from the collector's total.
+21. **A suspended gate.** A failure of the secret scan always fails the run, unless the runner sees the gate as suspended, as today.

@@ -1,6 +1,6 @@
 # Technical design: gates must not pass on input they did not read (#2747, part 2)
 
-**Status:** revision 7, approved by the architect (section 7). S1 has merged; revision 7 records where S1 differs from revision 6 and corrects the S2 text. Two decisions are left for the human: allowlist comments, on the S4 code PR (section 2.5), and keys added and removed inside a range, on the S2 code PR (section 3).
+**Status:** revision 7, approved by the architect (section 7). S1 has merged; revision 7 records the four points where S1 differs from revision 6, and nothing else. Two decisions are left for the human: allowlist comments, on the S4 code PR (section 2.5), and keys added and removed inside a range, on the S2 code PR (section 3).
 **Trigger:** design review after two overseer bounces (#2209 ruling, 2026-12-26): PR #2754 at `1524a9f50` and PR #2756 at `32881e43f` ("r2" below).
 **Question:** "What in our design should we reconsider?"
 **Redesign count for this slice:** 1 of 2.
@@ -125,24 +125,6 @@ python3 -I secret_scan_input.py --out <dir> --paths-from <file>         # NUL-se
 
 `<dir>` holds copies of secrets. The gate makes it with `mktemp -d` and adds it to the cleanup list **before** it starts the collector.
 
-It must be gone after every way out, so this gate keeps an EXIT trap, unlike the shell gates (section 2.2). The trap itself sets the exit code, which is 1 unless the gate chose another:
-
-```
-_TMP_CLEANUP=()
-_RC=1
-_cleanup_tmp() {
-    if [[ ${#_TMP_CLEANUP[@]} -gt 0 ]]; then rm -rf "${_TMP_CLEANUP[@]}" || _RC=1; fi
-    exit "$_RC"
-}
-_finish() { _RC="$1"; exit "$1"; }
-trap _cleanup_tmp EXIT
-trap '_finish 129' HUP
-trap '_finish 130' INT
-trap '_finish 143' TERM
-```
-
-**Every deliberate exit uses `_finish <code>`,** also for a suspended gate, `--help` and bad arguments, and never inside a subshell. A plain `exit 0`, an unbound variable, a `set -e` exit or the end of the script gives 1 (tested on bash 3.2 and 5.2).
-
 **Which bytes**
 
 | Selector | List | Bytes |
@@ -152,7 +134,7 @@ trap '_finish 143' TERM
 | `--diff` with one revision, **also** | `git diff --cached --raw <arg>` | the git object, **and** the working copy of every path in either list. An id alone isn't enough: git prints one for a changed file marked `assume-unchanged` (tested). If the working copy doesn't exist, skip it only if an object was read for that path; otherwise refuse |
 | explicit paths, `--all`, no selector | the paths given | the working copy, **and** the index entry for that path. If only one of them exists, that one. If neither does, leave the path out and name it. (The selector has already refused a path that git never knew) |
 
-- Where both copies of a path are read, scan one if kind and bytes are the same, and call it the working copy (for a link, `link target`).
+- Where both copies of a path are read, scan one if kind and bytes are the same, and call it the working copy.
 - **One revision or a range?** Don't look for `..`: `HEAD^!` and `HEAD^-` are ranges too. Count the lines of `git rev-parse --revs-only <arg> --`. One line means that git compares with the working copy, more means a range, and none is exit 2 (`HEAD^@` on a first commit). This agreed with `git diff` for all 14 valid forms tried. A wrong answer can't drop an object, because every id that git names is always read.
 - **A range is a check of its end state,** also for `--step`. A key that was added and then removed inside the range stays in history and isn't found (tested; `main` is the same). This doesn't break rule 1: a diff names the content at its two ends, and we read all of that. The usage text must say it.
 - The full command is `git diff [--cached] --raw -z --no-abbrev --no-renames --no-relative --diff-filter=d <args> --`. Mode, object id and path come from this one call, so the list and the ids can't disagree.
@@ -162,7 +144,6 @@ trap '_finish 143' TERM
 - **Paths from git are relative to the top.** Resolve them against `git rev-parse --show-toplevel`. The gates already refuse `--diff`, `--step` and `--staged` from a subfolder (exit 3); keep that. `diff.relative` drops files only in a subfolder (tested), so `--no-relative` is a second guard.
 - No call that builds the list uses a path pattern, so `GIT_LITERAL_PATHSPECS` and the like have no effect. Settings for colour, renames, quoting, external diff tools and submodules didn't change the output (tested).
 - For explicit paths, read the whole index once with `git -C <top> ls-files -s -z`. Look each path up in two forms, relative to the top: with its parent folder resolved, and as text only. So `./a`, `d/../a`, absolute paths and runs from a subfolder all match, also if a parent folder was replaced by a link. If the forms name two entries, read both. This is what catches `working-tree-encoding` in CI, which passes paths. CI needs no change.
-- **The path of an input** is relative to the top of the repository: as git writes it for an object, and with the parent folder resolved for a working copy. If that lies outside the repository, or there is none, use the path as given, without a leading `./`. The stamp rule, the known-benign rules and the output all use this path, so `./a`, absolute paths and `--all` behave alike.
 - Outside a git repository, scan the working copy only, and print one line that says so. "Outside" means that `git rev-parse` fails **and** there is no `.git` in the current folder or above it, and no `GIT_DIR`. In every other case a git failure is exit 2. A repository owned by someone else also makes `git rev-parse` fail with 128.
 - Pass the rest of the environment to git unchanged. A pre-commit hook depends on `GIT_INDEX_FILE`.
 - Run the collector under `with_timeout "$GATE_TIMEOUT"`, without a retry. In a partial clone, git may fetch.
@@ -172,9 +153,9 @@ trap '_finish 143' TERM
 | Entry | Action |
 |---|---|
 | Regular file | Scan its bytes. |
-| Link, also a broken one | Scan the target text. Never follow it. This is about the last part of the path only: a link in a parent folder is followed, and the file behind it is scanned, also outside the repository, because this gate never prints what it reads. In the target text, replace line feeds and carriage returns with spaces. |
-| Link whose cleaned text contains `pragma:`, in any case | **Refuse,** from the working copy and from a git object. Otherwise the text could switch off its own scan. A link in git can hold a NUL inside that word (tested), so check every cleaned copy. |
-| Submodule: a folder on disk or a git object, where the **new** mode in the diff, or the mode in the index, is `160000` | Leave out and name it. Its content belongs to another repository. If a file or a link has replaced it, scan that: the old mode doesn't count, and neither does the index for what is on disk. |
+| Link, also a broken one | Scan the target text. Never follow it. In that text, replace line feeds and carriage returns with spaces. |
+| Link whose cleaned text contains `pragma:`, in any case | **Refuse,** from the working copy and from a git object. Otherwise the text could switch off its own scan. A link in git can hold a NUL inside that word (tested), so check after cleaning. |
+| Submodule (mode `160000` in the diff or the index) | Leave out and name it. Its content belongs to another repository. |
 | Empty directory | Leave out and name it. |
 | Any other directory | **Refuse:** `is a directory; pass its files, or use --all`. |
 | Merge conflict (status `U`, or an index entry whose stage isn't 0) | **Refuse.** |
@@ -182,16 +163,9 @@ trap '_finish 143' TERM
 
 **What it writes in `<dir>`**
 
-For all inputs, with no encoding test, replace every byte except tab, line feed, carriage return, NUL and printable ASCII with a space. Then change each carriage return, NUL, line feed to carriage return, line feed. Otherwise a UTF-16 line end would count as two lines in the second copy (tested).
+For all inputs, with no encoding test, replace every byte except tab, line feed, carriage return, NUL and printable ASCII with a space. Then delete the NULs, so that UTF-16 reads as text.
 
-Then deal with the NULs. An input without NULs gets one copy, `N`. An input with NULs gets two in both folders, and both are scanned:
-
-| Copy | NULs | Covers |
-|---|---|---|
-| `N` | delete a single one; replace a run of two or more with one space | UTF-16, also with U+0000 between strings, which gives a run of three; one NUL inside a key |
-| `Ns` | replace each one with a space | ASCII text with NULs between strings, also when the file holds UTF-16 too |
-
-Tested with GitLab, AWS and Artifactory keys in both byte orders. Artifactory needs the space, because its keys are found only at a word boundary. Neither rule touches a line feed or a carriage return beyond the change above, so line numbers are the same in both copies. What this leaves open is in section 3. Everything else is read the same way by both passes: detect-secrets splits lines at line feeds and carriage returns only.
+Deleting a NUL can also join a key to the text beside it, and some formats are found only at a word boundary. So an input that holds a NUL gets a **second copy** in both folders, named `Ns`, with each NUL replaced by a space. Both copies are scanned (tested with GitLab and Artifactory keys). Everything else is read the same way by both passes: detect-secrets splits lines at line feeds and carriage returns only.
 
 | File | Content | Purpose |
 |---|---|---|
@@ -200,11 +174,11 @@ Tested with GitLab, AWS and Artifactory keys in both byte orders. Artifactory ne
 | `typed/marker.txt`, `raw/marker.txt` | a made-up AWS key id, built at run time | proof that each pass read its folder |
 | `inputs.json` | for each `N`: path, source (`working copy`, `git object`, `link target`, `link target in git`), size; from S4 also `excused` | reporting |
 | `names.txt` | the printable name for each `N`, with its source as in step 3, one per line | the shell fallback |
-| `totals` | the number of inputs, and the size of the larger folder in whole MiB, rounded **down** | "nothing to scan" and the time limit |
+| `totals` | the number of inputs, and the size of the larger folder in MiB, rounded up | "nothing to scan" and the time limit |
 
 - The suffix is the one `os.path.splitext` gives for the last part of the name, if it matches `\.[A-Za-z0-9_]{1,16}$`. Otherwise there is none. A link always gets `.txt`.
 - Give `package-lock.json`, `packages.lock.json`, `Brewfile.lock.json`, `Package.resolved` and `Cartfile.resolved` the suffix `.lock`. The normal pass then skips them, as it does today. Their hashes would otherwise be reported.
-- A validation stamp gets no `typed` copy: a regular file whose path, relative to the top, matches `scripts/framework/validation-stamps/[^/]+\.stamp` in full. It is scanned in the plain-text pass. Today it isn't scanned at all.
+- A validation stamp (`scripts/framework/validation-stamps/*.stamp`) gets no `typed` copy. It is scanned in the plain-text pass. Today it isn't scanned at all.
 - Names from the PR are never used as file names. This removes problems with `-`, quotes, line breaks and paths outside the current folder.
 
 **Exit codes:** 0 = everything was collected. 1 = something was refused; each is printed, and the rest is still written. 2 = it could not run. **The gate fails on every status except 0**, also on a timeout (124) or a signal (137). `NOT CHECKED` needs exit 0 and a total of 0. The same holds for each helper: a status that isn't listed is a failure.
@@ -224,7 +198,7 @@ detect-secrets scan --all-files --no-verify \
 - The second run looks only for keys with a known format. It covers everything the first one skips.
 - `--no-verify` applies to both. The gate no longer sends possible keys to AWS, and a revoked key is still reported.
 - Keep `run_with_retry`, `HOS_DETECT_SECRETS_BIN` (made absolute, as in r2, because the current folder changes) and the "exit 2 is a usage error" message.
-- The time limit for each pass is `GATE_TIMEOUT` plus 20 s per MiB in `totals`, so an input under 1 MiB gets no extra time. `GATE_TIMEOUT=0` still means no limit. A fixed limit would newly fail large images and archives, which the plain-text pass reads and today's gate skips.
+- The time limit for each pass is `GATE_TIMEOUT` plus 20 s per MiB in `totals`. `GATE_TIMEOUT=0` still means no limit. A fixed limit would newly fail large images and archives, which the plain-text pass reads and today's gate skips.
 - If a run doesn't complete, also print the three largest inputs from `inputs.json`.
 
 **Without detect-secrets:** run the existing `grep` patterns with `grep -rlaiE` over `raw/`, and print names from `names.txt`. `N.txt` and `Ns.txt` both stand for line `N`; report it once. Ignore `marker.txt`. Any other name fails the gate, and so does a `grep` exit of 2 or more, which is also what a missing folder gives. It never prints the matching line.
@@ -273,14 +247,12 @@ secret_scan_logic.py filter                    # stdin, unchanged
 
 - Add `hos_changeset_selector <label> [arg ...]`. It has the same grammar, messages and exit codes as `hos_changeset_parse`. Both functions must share one parser.
   - For `--staged`, `--diff` and `--step` it runs today's `git diff --name-only` calls. So it resolves the ref or range: a bad one gives exit 3, git's message on stderr and nothing on stdout. It sets `MODE`, `REF` and `STATUS=ok`, and `HOS_CHANGESET_FILES` to the listed names. It drops nothing that is missing on disk.
-  - For explicit paths it still ends with exit 3 for a path that is neither on disk nor known to git. It keeps every other path, also if it is missing on disk, and prints no "excluded" line. A broken link is on disk: test with `-L` as well as `-e` before asking git.
-  - It doesn't refuse a name from git that begins with `-`, because no name reaches a tool. `run_gates.sh` still refuses one for the whole run (exit 3), as today.
-  - `--empty-changeset` still gives `STATUS=empty`, `NOT CHECKED` and exit 0, without the collector.
+  - For explicit paths it still ends with exit 3 for a path that is neither on disk nor known to git. It keeps every other path, also if it is missing on disk or a broken link, and prints no "excluded" line.
   - The summary line stays `changeset = N file(s) from <source>`. The names from git serve only for that count; the collector makes its own list.
-- Only `secret_scan.sh` calls it. Except for `--empty-changeset`, it takes "nothing to scan" from `totals`.
+- Only `secret_scan.sh` calls it. It takes "nothing to scan" from `totals`.
 - `run_gates.sh` passes `secret_scan` the original arguments (`"$@"`) instead of a file list. Other gates get what they get today.
 - In `gate-results.json`, `secret_scan`'s record has `files_forwarded: null` and `outcome: "self-resolved"`. Nothing in the repo reads either field.
-- A failure of `secret_scan` always fails the run, unless the runner sees it as suspended, as today: exit 1 and `GATE FAIL`, also if the list for the other gates is empty. Only if no gate failed, the last line for an empty list becomes `GATE NOT RUN: <source> resolved to 0 scannable files for the other gates; secret_scan made its own list, see above`.
+- A failure of `secret_scan` always fails the run: exit 1 and `GATE FAIL`, also if the list for the other gates is empty. Only if no gate failed, the last line for an empty list becomes `GATE NOT RUN: <source> resolved to 0 scannable files for the other gates; secret_scan made its own list, see above`.
 - Drop r2's `HOS_CHANGESET_BROKEN_LINKS` and `LINK_SCAN_ARGS`.
 
 **For the other gates with `--staged`**
@@ -373,7 +345,6 @@ They run tools on real files, so they keep reading the working copy. Refuse if i
 - **A range or `--step` doesn't see a key that was added and removed inside it** (Codex: high; ours: medium). Not made worse here. `main` has the same limit, and CI passes file names. Reading every commit is a separate follow-up on #2747. S2's PR body must state it at Codex's high: under the amendment on #2654 only the human can leave it open, by approving S2, whose files are protected.
 - **`--diff <ref>` lists only what git reports** (low). A changed working copy isn't listed if git was told not to look at it (`assume-unchanged`, `core.ignoreStat`) and its index entry equals `<ref>`. Say so in the usage text.
 - **UTF-16 text in which a non-Latin character touches a key** (low). For example, hiragana directly before an Artifactory key: the character leaves a letter or digit beside the key. A space or quote between them is enough to find it.
-- **Unusual mixes of NULs** (Codex: medium; ours: low). Not found: UTF-32 text; a key with two or more NULs in a row inside it; and, for keys found only at a word boundary, a key with a NUL inside it and another beside it, or a UTF-16 key one NUL after ASCII text. No fixed set of copies covers every mix, and refusing such files would refuse ordinary images and archives. `main` doesn't find these either. Apart from UTF-32, someone has to build the mix on purpose, or a binary file has to hold it by chance.
 - **`--step` and ranges in the other gates** read the working copy (low, section 2.4).
 - **Encoded or compressed content is not decoded** (low). This holds for any text scanner.
 - **`allowlist` comments** (Codex: high; ours: medium). They hide a key from both passes until S4, and a password or random string after it. See section 2.5. In the plain-text pass, the `nextline` form no longer works on line 1.
@@ -432,20 +403,19 @@ Use real gates in scratch repositories. Build test keys at run time, so that our
 | Path forms | `working-tree-encoding` file given as `./a`, `d/../a`, an absolute path, and from a subfolder: all fail. A path that is staged but missing on disk, or whose parent was replaced by a link: fails. A path that is neither: left out and named. |
 | Object ids | `--staged` in a sha256 repository. |
 | Outside git | No repository: scanned, with the notice. `git rev-parse` fails but `.git` exists: exit 1. |
-| Encoding | `working-tree-encoding` with explicit paths and with `--staged`; Latin-1; UTF-16; a NUL inside a key; a NUL, control byte or `é` directly beside a GitLab or Artifactory key; a UTF-16 key between U+0000 characters, in both byte orders; a file with both an ASCII key between NULs and a UTF-16 key; lone carriage returns; one 5 MB line. All fail and name the file, in both passes where the type allows. |
+| Encoding | `working-tree-encoding` with explicit paths and with `--staged`; Latin-1; UTF-16; a NUL inside a key; a NUL, control byte or `é` directly beside a GitLab or Artifactory key; lone carriage returns; one 5 MB line. All fail and name the file, in both passes where the type allows. |
 | Git settings | None of these hides a key: `git replace`, a graft, a file monitor that reports nothing, `GIT_LITERAL_PATHSPECS=1`, `color.ui=always`. With `diff.relative=true`, the collector and the shared listing, called from a subfolder, still list a file outside it; the gate itself gives exit 3 there. |
 | Git output | A damaged object, a short reply and 1,000 large objects: refused, refused, and no hang. |
-| Links | To a file, to a folder, broken; explicit, `--diff`, `--staged`, `--all`. A target with `pragma:` or `PRAGMA:` is refused, from disk and from git, also with a NUL inside the word. An explicit file behind a linked folder is scanned, also outside the repository. A link whose two copies are the same is reported once, as `link target`. A link and a file with the same bytes are both scanned. A link with a key as the only change: `run_gates.sh` exits 1 and ends with `GATE FAIL`, not `GATE NOT RUN`. |
+| Links | To a file, to a folder, broken; explicit, `--diff`, `--staged`, `--all`. A target with `pragma:` or `PRAGMA:` is refused, from disk and from git, also with a NUL inside the word. A link and a file with the same bytes are both scanned. A link with a key as the only change: `run_gates.sh` exits 1 and ends with `GATE FAIL`, not `GATE NOT RUN`. |
 | Skipped by detect-secrets | `.svg`, `.lock`, `package-lock.json`, `.bin`, a `swagger` name, an INI comment, a YAML comment: all fail. A clean `package-lock.json` with real-looking hashes passes. |
 | Refusals | Folder, merge conflict, unreadable file, pipe, missing object: exit 1 and named. A refusal next to a finding prints both, also for a missing object. |
-| Submodule | A non-empty submodule folder beside a key in a non-ASCII name: left out, and the key is found. A submodule replaced by a file or by a link with a key, staged and only on disk: fails. |
+| Submodule | A non-empty submodule folder beside a key in a non-ASCII name: left out, and the key is found. |
 | Names | Line break, quote, leading `-`, two files with the same name in different folders: right name in the output, no control characters. |
 | Known-benign rule | The `head_sha` exemption still works through `--inputs`, and reads the scanned copy. The hidden finding shows the real path. If the index copy qualifies and the working copy holds another value on that line, it fails; also the other way round. A rule sees line 1 of a `raw` copy without the `x `. |
-| Duplicates | A file whose staged and working copies differ but hold the same key on the same line, and a link whose two targets do: reported once for each source, also by the fallback. One input that holds a NUL and a key that both passes find: reported once. The same after UTF-16 line ends (CR LF) in a file whose ASCII key both copies show: once, with the right line number. |
-| Stamps | A clean stamp passes, also as `./...`, as an absolute path and with `--all`. A stamp with a key fails. |
+| Duplicates | A file whose staged and working copies differ but hold the same key on the same line, and a link whose two targets do: reported once for each source, also by the fallback. One input that holds a NUL and a key that both passes find: reported once. |
+| Stamps | A clean stamp passes. A stamp with a key fails. |
 | Tool failures | git fails, detect-secrets exits 2, times out, prints bad JSON, or returns an empty result with exit 0 (no marker); the collector crashes, is killed or times out: exit 1, never `NOT CHECKED`. `<dir>` is gone after each of these and after SIGTERM. |
-| Way out | On bash 3.2 (`docker run --rm -i bash:3.2`), with the trap block taken from the gate: an unbound variable, a `set -e` failure, a plain `exit 0` and the end of the script all give 1, `_finish 0`, `2` and `3` give their code, and the folder is gone each time. In the gate, no `exit` stands outside the trap block. |
-| Time limit | A stub that needs longer than `GATE_TIMEOUT` passes when the input is large and fails when it is under 1 MiB. |
+| Time limit | A stub that needs longer than `GATE_TIMEOUT` passes when the input is large and fails when it is small. |
 | Network | Both runs get `--no-verify`. |
 | Many files | `--all` with a list longer than the argument limit completes. |
 | Fallback | Same unread-input cases without detect-secrets. A clean run passes. A hit in `Ns.txt` names the right file, once. A `grep` error fails. The matching line is never printed. |
@@ -592,14 +562,11 @@ The exceptions list is read from git, and entries match the recorded id of the o
 
 ### Round 7, 2026-12-31
 
-**Verdict: APPROVED**, for revision 7. A correction of the current design, made in the S2 PR as the human-proxy ordered on #2747 (2026-12-30, 06:03Z). It is still redesign 1 of 2. S3 and S4 are unchanged; S3 must correct its own staged-link rule in its PR.
+**Verdict: APPROVED**, for revision 7. It records four corrections that S1 made and that are already merged. It is still redesign 1 of 2.
 
 | Point | Ruling |
 |---|---|
-| Four changes made in S1 | Recorded as merged: links must end at a tracked file and a `#` line after a backslash is code (2.1); no EXIT trap and NULs removed in `portability_check` (2.2) |
-| Mixed NULs (Codex: medium) | Two copies stay, but `N` now keeps a run of NULs as a space. The rest is open, low (3) |
-| Line numbers | Our own error: `Ns` counted a UTF-16 line end twice. Corrected |
-| EXIT trap | Kept in the secret scan only, with an exit code that starts at 1 |
-| Time limit (agy: medium) | Accepted: round down |
-| Submodules, stamps, equal links, links in a parent folder | Clarified in 2.3 |
-| The selector against the merged code | Broken links, names that begin with `-`, `--empty-changeset` and a suspended gate are now stated (2.4) |
+| Links in the shell gates | A link, or a path through one, must end at a file in this repository's index (2.1) |
+| A `#` line after a trailing backslash | It is code, and is checked (2.1) |
+| EXIT trap | None in the two shell gates (2.2) |
+| NULs | `portability_check` deletes them before matching (2.2) |
