@@ -15,8 +15,8 @@
 
 The architect first ruled on seven open points (see "Architect rulings" at the end). Then the worker (top-level
 session) dispatched the `coder` (files 1 to 7) and `unit-test` (files 8 to 10) subagents with this brief. The brief calls
-the design "revision 7": at that time the S2 rulings were in the document. They were taken out again, because design
-changes go in their own PR; the document keeps only the four corrections for S1.
+the design "revision 7": at that time the S1 corrections and the S2 rulings were in the document. Both were taken out
+again, because design changes go in their own PR. The document is unchanged here.
 
 ```
 Issue #2747 part 2, slice S2 (secret scan). Branch worker-2747-secret-scan-input-s2-261231012001-3847941 is checked
@@ -190,9 +190,9 @@ Reply in under 120 words.
 
 ## Architect rulings
 
-These depart from revision 6 of the design, or add to it. The document gets them in the S3 PR.
+These depart from revision 6 of the design, or add to it. The document gets them in a PR of its own.
 
-Revision 7 of the design records only the four corrections made in S1. The rulings below apply to S2. They go into the design in the S3 PR.
+The rulings below apply to S2. The design document gets them, and the four corrections made in S1, in a PR of its own.
 
 ### Collecting and scanning (design section 2.3)
 

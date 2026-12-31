@@ -1,6 +1,6 @@
 # Technical design: gates must not pass on input they did not read (#2747, part 2)
 
-**Status:** revision 7, approved by the architect (section 7). S1 has merged; revision 7 records the four points where S1 differs from revision 6, and nothing else. Two decisions are left for the human: allowlist comments, on the S4 code PR (section 2.5), and keys added and removed inside a range, on the S2 code PR (section 3).
+**Status:** revision 6, approved by the architect after six rounds of review (section 7). Two decisions are left for the human: allowlist comments, on the S4 code PR (section 2.5), and keys added and removed inside a range, on the S2 code PR (section 3).
 **Trigger:** design review after two overseer bounces (#2209 ruling, 2026-12-26): PR #2754 at `1524a9f50` and PR #2756 at `32881e43f` ("r2" below).
 **Question:** "What in our design should we reconsider?"
 **Redesign count for this slice:** 1 of 2.
@@ -62,7 +62,7 @@ All of this was run on 2026-12-28 with git 2.53.0 and detect-secrets 1.5.0, in s
 **Behaviour**
 
 - Check every line of every `.sh` file for the same constructs as today.
-- **Only one exemption stays:** a line whose first non-blank character is `#`. If the line before it ends in an odd number of backslashes, it is code, not a comment, and is checked.
+- **Only one exemption stays:** a line whose first non-blank character is `#`.
 - Heredoc text, strings and trailing comments are checked like any other line.
 - A file that can't be opened or read is a finding.
 - The pass line counts only files that were read.
@@ -71,8 +71,7 @@ All of this was run on 2026-12-28 with git 2.53.0 and detect-secrets 1.5.0, in s
 
 | Argument | Action |
 |---|---|
-| Readable regular file that is not reached through a link | Check it. |
-| Readable regular file that is a link, or whose path passes through one | Check it if the file it ends at is in this repository's index. Otherwise **refuse**: these gates print matching lines, so a link could show a file from outside the repository. For an absolute path outside the current folder, only the last part is tested for being a link. |
+| Readable regular file, or a link to one | Check it. |
 | Empty folder; link to a folder; submodule | Leave out and name it. If every argument is left out, print `NOT CHECKED` and exit 0, without `GATE PASS`. |
 | Any other folder | **Refuse:** `is a directory; pass its files, or use --all`. |
 | Anything else: pipe, socket, device, broken link, unreadable file, folder that can't be listed | **Refuse.** Opening a pipe would hang. |
@@ -84,7 +83,7 @@ A folder counts as a submodule only if `git --literal-pathspecs -c core.quotePat
 - Keep from r2: `UNSAFE_DECL_A`, `check_line`, and the printable file name.
 - `UNSAFE_UPPER` and `UNSAFE_LOWER`: use `main`'s patterns. r2 skipped `\${x^^}`, but `bash -c "\${x^^}"` runs it, and `main` catches it.
 - `UNSAFE_MAPFILE`: `(?<![#\w/])(?:mapfile|readarray)(?![\w/.,:=-])`. It lists the characters that make it a different word, not the ones that end it. r2's list missed `mapfile\` before a line break and `mapfile$IFS-t`, which runs.
-- **Split lines as bash does.** Read bytes, delete NULs, split on line feeds only, then decode as UTF-8 with `errors="replace"`. A comment line starts with spaces or tabs and then `#`; no other blank counts, and the line before it must not end in an odd number of backslashes. Otherwise a carriage return or form feed before a `#` hides code that bash runs (both tested).
+- **Split lines as bash does.** Read bytes, delete NULs, split on line feeds only, then decode as UTF-8 with `errors="replace"`. A comment line starts with spaces or tabs and then `#`; no other blank counts. Otherwise a carriage return or form feed before a `#` hides code that bash runs (both tested).
 - **Drop everything about heredocs:** `HEREDOC_START`, `COMMENT_START`, `QUOTED`, `blank_strings`, `heredoc_marker`, and the `end`/`unchecked` loop. The main loop becomes: read a line, check it, print it.
 
 **In `bash_check.sh`,** keep from r2: `_show`, the `find` that writes a NUL-separated list and fails the gate if `find` fails, and the check of the scanner's exit status. Drop the line `[[ -f "$f" ]] || continue`, which skips silently.
@@ -106,8 +105,7 @@ Text in heredocs and strings is checked too. If a hit is only text, reword it or
 Keep r2's version, with these changes:
 
 - Sort the arguments as in section 2.1. r2 ignored folders silently and hung on a pipe.
-- Delete NULs from each line before matching, so that UTF-16 text or a NUL inside a path hides nothing.
-- **No EXIT trap,** here and in `bash_check.sh`. On bash 3.2 with `set -u`, an unbound variable makes the shell exit 0 if an EXIT trap is set, so an internal error would look like a pass. The only temporary file is the `--all` list. The gate deletes it after reading it, and in the traps for HUP, INT and TERM. An unexpected `set -e` exit can leave it; it holds only names.
+- Remove temporary files with the same `trap` block that `secret_scan.sh` uses. Do the same in `bash_check.sh`.
 
 ### 2.3 `secret_scan`
 
@@ -383,12 +381,9 @@ Use real gates in scratch repositories. Build test keys at run time, so that our
 | Later code hidden by a false heredoc | One test, one parameter per line from #2754 F1 and gaps 12 and 22-26, plus r2's list. Each is followed by `mapfile` and the marker line. All must be reported, with the right line number. |
 | Real heredoc text | `mapfile` and `${x^^}` in a body: reported. r2's tests that expected a skip are reversed. |
 | Word end | `mapfile\` and a line break, `mapfile$IFS-t`, `bash -c "\${x^^}"`: reported. `mapfile/readarray` in text: not reported. |
-| Comment lines | `# no mapfile`: not reported. A `#` line after a line that ends in one backslash: reported; after two: not. A carriage return or form feed before `# ; mapfile`, and a NUL inside `mapfile`: reported. |
+| Comment lines | `# no mapfile`: not reported. A carriage return or form feed before `# ; mapfile`, and a NUL inside `mapfile`: reported. |
 | Unread input | Unreadable file, folder that can't be listed, pipe named `x.sh`, link to a pipe (with a time limit): exit 1 and named, both gates. Scanner crash: exit 1. A failed `find`: exit 1. |
 | Folders | Both gates. Ordinary folder, `.` and a folder named `x.sh`: exit 1 and named. Empty folder, submodule and link to a folder: left out and named; alone, `NOT CHECKED` and no `GATE PASS`. Another repository that isn't a submodule, and a folder outside any repository: exit 1. |
-| Links | Both gates. A link, or a path through a linked folder, that ends at a tracked file: checked. One that ends at an untracked file or outside the repository: exit 1 and named, and its content isn't printed. |
-| NULs | `portability_check`: a path in UTF-16 text and one with a NUL inside: reported. |
-| Internal error | An error in a gate on bash 3.2 never gives exit 0. |
 | No false findings here | The scanner over this repo's `.sh` files reports only the two known files. |
 
 ### S2
@@ -559,14 +554,3 @@ The exceptions list is read from git, and entries match the recorded id of the o
 | Duplicate findings | Accepted: the source is part of the key. A link's text in git now has its own source name, or its two copies would still merge |
 | Exceptions file | Accepted: only a regular file is read. A folder shows up through the entries below it |
 | Status line | Corrected: two decisions for the human |
-
-### Round 7, 2026-12-31
-
-**Verdict: APPROVED**, for revision 7. It records four corrections that S1 made and that are already merged. It is still redesign 1 of 2.
-
-| Point | Ruling |
-|---|---|
-| Links in the shell gates | A link, or a path through one, must end at a file in this repository's index (2.1) |
-| A `#` line after a trailing backslash | It is code, and is checked (2.1) |
-| EXIT trap | None in the two shell gates (2.2) |
-| NULs | `portability_check` deletes them before matching (2.2) |
