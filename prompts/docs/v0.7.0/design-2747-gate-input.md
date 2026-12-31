@@ -81,3 +81,7 @@ REPLY in under 350 words: the rulings you made for b and c, each loosening, anyt
 ```
 
 16. **`code-reviewer`, `security-reviewer`, `reliability-reviewer`,** on revision 7: does the text match the merged code, can a coder build S3 and S4 from it without guessing, and can a gate built from it still pass on input it did not read? Then agy and Codex on the full range.
+
+    Result of the first pass: the three reviewers each asked for one correction (a new file in a folder without search permission is missing from the list that is looked up); agy asked for changes, one high (a link loop above a file counted as "deleted"); Codex approved.
+17. **`architect`, round 8.** Rule on all points in one pass, by class: which paths does the selector name that no list contains, and which lookup errors really mean that a file isn't there? Adopt the smallest text, or reject with a reason in section 7. Result: approved; the lookup covers the whole index, and only "no such file" and "not a folder" count as absent.
+18. **The three reviewers, round 2,** on the correction and on the whole range, then agy and Codex again.
