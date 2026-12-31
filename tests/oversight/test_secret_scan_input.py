@@ -691,6 +691,22 @@ def test_non_ascii_bytes_do_not_break_yaml_parsing(accented_run, name):
     _found(accented_run, name)
 
 
+# Split so that our own scan does not skip a line of this file.
+_ALLOW = "allow" + "list secret"
+
+
+@pytest.mark.parametrize(
+    "comment", ["# pragma:\0" + _ALLOW, "#\0pragma: " + _ALLOW], ids=["after-colon", "after-hash"]
+)
+def test_nul_does_not_make_an_allowlist_comment(tool, repo, comment):
+    _put(repo, "a.py", f'k = "{_AWS}"  {comment}\n')
+
+    res = _run(tool, repo, "a.py")
+
+    _found(res, "a.py")
+    assert res.stdout.count("a.py:1 — ") == 1, _out(res)
+
+
 # ── Git settings and git output ──────────────────────────────────────────────
 
 

@@ -294,9 +294,9 @@ class Collector:
         if b"\0" in data:
             joined = re.sub(rb"\0+", lambda m: b"" if len(m.group()) == 1 else b" ", data)
             copies = [("", joined), ("s", data.replace(b"\0", b" "))]
-        # Cleaning can turn the first letter of a password, or a YAML key, into
-        # spaces; this copy keeps what main finds.
-        if data != given:
+        # Cleaning can hide a password's first letter or a YAML key, and can make
+        # text with a NUL a valid allowlist comment; this copy keeps what main finds.
+        if data != given or b"\0" in given:
             try:
                 given.decode("utf-8")
                 copies.append(("u", given))

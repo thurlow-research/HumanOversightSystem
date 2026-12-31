@@ -188,6 +188,19 @@ black, flake8, mypy; scripts/framework/regen_all.sh --check; the gate itself on 
 Reply in under 120 words.
 ```
 
+## Round 6: sent back by the human-proxy, one small fix
+
+Order: https://github.com/thurlow-research/HumanOversightSystem/pull/2773 (comment of 2026-12-31T05:05:20Z, option B).
+
+```
+Issue #2747 slice S2, PR #2773. Make exactly this change and nothing else.
+1. scripts/oversight/gates/secret_scan_input.py, Collector.add: also write the "u" copy when the input holds a NUL and is
+   valid UTF-8: if data != given or b"\0" in given. Correct the comment above it.
+2. tests/oversight/test_secret_scan_input.py: a key with a NUL directly after pragma: (and one directly before it) fails
+   the gate, and the file is named once. The test must fail without the fix.
+CHECK: the whole test file; black, flake8, mypy; the new test without the fix in a scratch copy. No commit.
+```
+
 ## Architect rulings
 
 These depart from revision 6 of the design, or add to it. The document gets them in a PR of its own.
@@ -210,7 +223,7 @@ The rulings below apply to S2. The design document gets them, and the four corre
 
 ### Changes after the first review of S2
 
-12. **Non-ASCII text (a regression, fixed).** Cleaning turned `é` at the start of a password into spaces, and the keyword detector then ignored the value. It also broke YAML files with a non-ASCII key or a byte order mark, which hid unquoted random strings. If cleaning changed the input and the input is valid UTF-8, the normal pass now also scans a third copy, `Nu`, with the original bytes. The cleaned copies stay, so nothing found before is lost.
+12. **Non-ASCII text (a regression, fixed).** Cleaning turned `é` at the start of a password into spaces, and the keyword detector then ignored the value. It also broke YAML files with a non-ASCII key or a byte order mark, which hid unquoted random strings. If cleaning changed the input and the input is valid UTF-8, the normal pass now also scans a third copy, `Nu`, with the original bytes. The cleaned copies stay, so nothing found before is lost. `Nu` is also written when the input holds a NUL: removing a NUL directly after `pragma:` made an invalid allowlist comment valid and hid a key that `main` finds (found by the overseer in PR #2773, fixed there). The plain comment stays open until slice S4.
 13. **UTF-8 is fixed for detect-secrets.** Both passes run with `PYTHONUTF8=1`. Under another locale, detect-secrets can skip a file that it can't decode, without saying so.
 14. **Open, low:** a password that begins with a non-ASCII letter, in a file that is not valid UTF-8 (Latin-1, UTF-16, or one bad byte). `main` skips such files completely; now every other secret in them is found.
 15. **Filters that drop a known key by its value (medium, follow-up; `main` is the same).** npm tokens and passwords in URLs are dropped if they contain a UUID or no ASCII letter. Passwords in URLs are also dropped if they are part of a simple sequence such as `abcdef`, or have the form `<...>` or `{...}`.
