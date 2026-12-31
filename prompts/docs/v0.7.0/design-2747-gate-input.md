@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2747-gate-input.md` (new) |
+| **Changed files** | `docs/v0.7.0/TECHNICAL-DESIGN-2747-gate-input.md` (new in PR #2758, revision 7 on 2026-12-31) |
 | **Description** | Design review after two overseer bounces (PRs #2754 and #2756). Answer: redesign, in four code slices (S4 needs a human decision on its own PR) |
-| **Date** | 2026-12-28 |
+| **Date** | 2026-12-28, 2026-12-31 (revision 7) |
 | **Model** | claude-opus-5-6 |
 | **Risk level** | HIGH (design for a blocking security gate; documents only in this PR) |
 | **Human review status** | PR approval pending |
@@ -84,4 +84,6 @@ REPLY in under 350 words: the rulings you made for b and c, each loosening, anyt
 
     Result of the first pass: the three reviewers each asked for one correction (a new file in a folder without search permission is missing from the list that is looked up); agy asked for changes, one high (a link loop above a file counted as "deleted"); Codex approved.
 17. **`architect`, round 8.** Rule on all points in one pass, by class: which paths does the selector name that no list contains, and which lookup errors really mean that a file isn't there? Adopt the smallest text, or reject with a reason in section 7. Result: approved; the lookup covers the whole index, and only "no such file" and "not a folder" count as absent.
-18. **The three reviewers, round 2,** on the correction and on the whole range, then agy and Codex again.
+18. **The three reviewers, round 2,** on the correction and on the whole range, then agy and Codex again. Result: all three approved; agy and Codex asked for changes, with mediums and lows only.
+19. **`architect`, round 9,** the last one. Small corrections only, no new mechanism: one rule for submodules and their parent folders; do the lint and type gates read a submodule named `pkg.py` (test it with the real gates, and choose the smallest consistent answer); NUL and carriage return in comments of the exceptions list, and paths that aren't UTF-8. Result: approved. The gates do read such a submodule, so the shared list leaves submodules out and names them.
+20. **The three reviewers, round 3,** on these corrections, and one last run of agy and Codex on the full range. What they still raise is disclosed in the PR.
