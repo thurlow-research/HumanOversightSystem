@@ -124,9 +124,10 @@ def raw_diff(options: list, revisions: list) -> list:
 def read_index(top: bytes) -> dict:
     """{path: [(mode, id, stage)]} for the whole index."""
     index: dict = {}
-    for record in git("-C", os.fsdecode(top), "ls-files", "-s", "-z").split(b"\0"):
-        if not record:
-            continue
+    records = git("-C", os.fsdecode(top), "ls-files", "-s", "-z").split(b"\0")
+    if records.pop() != b"":
+        raise Failed("git ls-files printed output that cannot be read")
+    for record in records:
         match = _INDEX_RECORD.fullmatch(record)
         if not match:
             raise Failed("git ls-files printed a record that cannot be read")

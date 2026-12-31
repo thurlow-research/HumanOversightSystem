@@ -158,6 +158,36 @@ black, flake8, mypy; regen_all.sh --check. unit-test: the file on the coder's co
 Reply in under 150 words.
 ```
 
+## Round 4 brief
+
+After the third round. One coder did all of it.
+
+```
+Issue #2747 slice S2, round 4, the last small one. Head e0c09950e. Shared rules: .claudetmp/2747s2/brief.txt. You also edit
+the test file this time. Smallest change; add nothing else.
+1. scripts/oversight/gates/secret_scan.sh
+   a. The number check lists its digits: ^[0123456789]{1,6}$. In a UTF-8 locale [0-9] also matches characters such as the
+      superscript two; the arithmetic then fails and the gate printed GATE PASS with nothing scanned (security review).
+   b. Close the class behind it: the last block passed by default. SCANNED=0 before step 2; set it to 1 only as the last
+      statement of the detect-secrets branch (after the report's case) and of the fallback branch (after the loop). In the
+      last block, SCANNED not 1 counts as UNREAD=1. An error that makes bash drop a whole block can then never pass.
+   c. hos_changeset_selector secret_scan ${1+"$@"}, as run_gates.sh does.
+2. scripts/oversight/lib/changeset.sh, _hcs_apply_selector: for c in ${1+"$@"}; do. (agy said both crash on bash 3.2 with
+   set -u; they don't, tested on 3.2.57. The guarded form is the convention here.)
+3. scripts/oversight/gates/secret_scan_input.py, read_index: output that does not end in NUL, or holds an empty record, is a
+   Failed (agy, low), as in raw_diff.
+4. tests/oversight/test_secret_scan_input.py
+   a. add the superscript two (written as an escape) for both variables to the test of bad limits, with LC_ALL=en_US.UTF-8
+      if that locale exists here (else C.UTF-8);
+   b. 1b on its own: a copy of the gate in which the number check is removed and GATE_RETRIES is the superscript two
+      (or a run_with_retry that fails with an arithmetic error): exit 1, no GATE PASS;
+   c. a file in node_modules/locked, with locked unreadable (chmod 0), --all: "could not list every file", @not_root;
+   d. ls-files output cut in the middle of the last path: fails.
+CHECK: the nine test files of brief.txt; undo 1a, 1b and 3 once each in a scratch copy, a test must fail; bash 3.2 parse;
+black, flake8, mypy; scripts/framework/regen_all.sh --check; the gate itself on the staged change. No commit.
+Reply in under 120 words.
+```
+
 ## Architect rulings
 
 These depart from revision 6 of the design, or add to it. The document gets them in the S3 PR.

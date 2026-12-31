@@ -777,6 +777,7 @@ _BAD_GIT = {
     "failed-after-all": ("cat-file", "{git}; exit 1"),
     "diff-junk": ("--raw", "{git}; printf junk; exit 0"),
     "index-junk": ("ls-files", "{git}; printf 'junk\\0'; exit 0"),
+    "index-cut": ("ls-files", "{git} | head -c -3; exit 0"),
 }
 
 
@@ -1317,19 +1318,38 @@ def test_pass_that_times_out_names_the_input(tool, repo, tmp_path):
     _fails(res, "ok.py", "timed out", "GATE_TIMEOUT")
 
 
+_LOCALES = subprocess.run(["locale", "-a"], capture_output=True, text=True, check=False).stdout
+_UTF8_LOCALE = "en_US.UTF-8" if "en_US.utf8" in _LOCALES.split() else "C.UTF-8"
+
+
 @pytest.mark.parametrize("name", ["GATE_TIMEOUT", "GATE_RETRIES"])
 @pytest.mark.parametrize(
-    "value", ["5m", "x[$(touch {marker})]", "1234567"], ids=["unit", "command", "too-long"]
+    "value",
+    ["5m", "x[$(touch {marker})]", "1234567", "\u00b2"],
+    ids=["unit", "command", "too-long", "superscript"],
 )
 def test_limit_that_is_not_a_small_number_fails(tool, repo, tmp_path, name, value):
     marker = tmp_path / "ran"
     value = value.replace("{marker}", str(marker))
 
-    res = _run(tool, repo, "ok.py", **{name: value})
+    res = _run(tool, repo, "ok.py", LC_ALL=_UTF8_LOCALE, **{name: value})
 
     _fails(res, f"GATE FAIL: {name} must be a whole number", "nothing was scanned")
     assert value not in _out(res)
     assert not marker.exists(), "the command in the value ran"
+
+
+def test_a_dropped_block_cannot_pass(tool, repo, tmp_path):
+    broken = _copy_tool(tmp_path / "tool")
+    gate = broken / "gates" / "secret_scan.sh"
+    check = "for _name in GATE_TIMEOUT GATE_RETRIES; do"
+    text = gate.read_text()
+    assert check in text
+    gate.write_text(text.replace(check, "for _name in; do"))
+
+    res = _run(broken, repo, "ok.py", LC_ALL=_UTF8_LOCALE, GATE_RETRIES="\u00b2")
+
+    _fails(res, _UNREAD)
 
 
 def test_limits_with_a_leading_zero_are_read_in_base_10(tool, repo, tmp_path):
@@ -1520,6 +1540,16 @@ def test_folder_that_cannot_be_listed_says_what_to_do(tool, repo):
     res = _run(tool, repo, "--all")
 
     _fails(res, "could not list every file", "readable", "--diff")
+
+
+@not_root
+def test_folder_in_node_modules_that_cannot_be_listed_fails(tool, repo):
+    _put(repo, "node_modules/locked/a.py", _CLEAN)
+    (repo / "node_modules" / "locked").chmod(0)
+
+    res = _run(tool, repo, "--all")
+
+    _fails(res, "could not list every file")
 
 
 # ── Without detect-secrets ───────────────────────────────────────────────────

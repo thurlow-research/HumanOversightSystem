@@ -54,7 +54,7 @@ source "$_GATES_DIR/../ensure_venv.sh"
 # shellcheck source=scripts/oversight/lib/changeset.sh
 source "$_GATES_DIR/../lib/changeset.sh"
 
-hos_changeset_selector secret_scan "$@" || _finish "$HOS_CHANGESET_EXIT"
+hos_changeset_selector secret_scan ${1+"$@"} || _finish "$HOS_CHANGESET_EXIT"
 hos_changeset_summary secret_scan
 
 # The runner's "nothing to check" token. Every other selector takes "nothing to
@@ -84,7 +84,7 @@ GATE_RETRIES="${GATE_RETRIES:-2}"
 # Checked before any use: both reach arithmetic, which would run a command
 # hidden in the value. The value is not printed.
 for _name in GATE_TIMEOUT GATE_RETRIES; do
-    if [[ ! "${!_name}" =~ ^[0-9]{1,6}$ ]]; then
+    if [[ ! "${!_name}" =~ ^[0123456789]{1,6}$ ]]; then
         echo "GATE FAIL: $_name must be a whole number with one to six digits; nothing was scanned"
         _finish 1
     fi
@@ -180,6 +180,10 @@ case "$DETECT_SECRETS" in
     */*) DETECT_SECRETS="$PWD/$DETECT_SECRETS" ;;
 esac
 
+# A block that bash drops after an error must not pass: each branch below sets
+# SCANNED=1 as its last statement.
+SCANNED=0
+
 # ── Step 2: scan twice ───────────────────────────────────────────────────────
 # The limit grows with the input: the plain-text pass reads large files too.
 LIMIT=0
@@ -232,6 +236,7 @@ elif [[ -n "$DETECT_SECRETS" ]]; then
         1) FOUND=1 ;;
         *) UNREAD=1 ;;
     esac
+    SCANNED=1
 else
     # Fallback: grep for common secret patterns
     echo "=== fallback secret grep (detect-secrets not installed) ==="
@@ -267,9 +272,11 @@ else
     if [[ $FOUND -eq 0 && $UNREAD -eq 0 ]]; then
         echo "OK (fallback patterns — install detect-secrets for full coverage)"
     fi
+    SCANNED=1
 fi
 
 echo ""
+if [[ "$SCANNED" != 1 ]]; then UNREAD=1; fi
 if [[ $UNREAD -ne 0 || $FOUND -ne 0 ]]; then
     # "Could not be read" is not "a secret was found". Saying only "potential
     # secrets detected" would send someone hunting for a credential that was

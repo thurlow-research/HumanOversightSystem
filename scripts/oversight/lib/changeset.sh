@@ -245,7 +245,7 @@ _hcs_apply_rex() {
 _hcs_apply_selector() {
     local label="$1" ref="$2"; shift 2
     local missing=() c
-    for c in "$@"; do
+    for c in ${1+"$@"}; do
         HOS_CHANGESET_FILES+=("$c")
         # Git-listed names are kept as they are; only a typed path can be wrong.
         if [[ -z "$ref" && ! -e "$c" && ! -L "$c" ]]; then
