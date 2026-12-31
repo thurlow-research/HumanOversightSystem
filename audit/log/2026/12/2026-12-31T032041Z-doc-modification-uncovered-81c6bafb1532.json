@@ -1,0 +1,1 @@
+{"event":"doc-modification-uncovered","evidence":"seen at 93d5ea80a5e5984bf8e17f0efeddf543a6c3d9a5; the document was taken out of the diff before the PR","file":"docs/v0.7.0/TECHNICAL-DESIGN-2747-gate-input.md","section":"section 5, Comment lines row","step":"2747-secret-scan-input","timestamp":"2026-12-31T03:20:41Z"}
