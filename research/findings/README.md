@@ -72,7 +72,7 @@ Claims we believe but cannot yet support with data live in `../CANDIDATE-FINDING
 - `the-distrust-check-exempted-its-most-important-target.md` — a release-gate self-review found a gaming-hole shipped through prior releases.
 - `nondeterministic-review-gate-converges-on-zero-new.md` — "pass" is zero-NEW, never zero; every run surfaces a genuine finding.
 - `operationalizing-a-nondeterministic-reviewer-as-a-gate.md` — the full convergence architecture that makes a last-line LLM gate shippable.
-- `a-fixed-severity-bar-does-not-end-pr-review-a-rising-one-does.md` — the per-PR version: repeated review keeps finding things at a flat rate, so the blocking bar must rise by round.
+- `raising-the-blocking-bar-cut-late-send-backs-not-findings.md` — the per-PR version: the send-back rate stayed flat over five rounds; after a round-6 rule raised the blocking bar, late send-backs fell from 24 of 28 to 1 of 33, while findings did not fall.
 - `cross-vendor-review-finds-real-bugs.md` — the decorrelation the last-line gate relies on yields real bugs.
 - `gate-on-computed-signal-not-self-reported-verdict.md` — the v0.4.2 pre-release pass caught three fail-opens in the gate set itself; the last-line gate's catch is the fail-open the inner loop's reviewers approved past.
 - `convergence-ledger-must-persist.md` — what makes the last-line convergence gate actually reachable across releases (the ledger must persist).
@@ -118,7 +118,6 @@ These are experiences referenced by the observations that do **not** yet have a 
 | `a-confidently-wrong-error-message-costs-more-than-no-message.md` | diagnostic-surface | A Confidently Wrong Error Message Costs More Than No Message |
 | `a-decision-records-intent-not-enforcement.md` | oversight-mechanism | A Decision Records Intent, Not Enforcement |
 | `a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md` | oversight-mechanism | When code accepts or rejects a model's output, the cheapest model can go first. The verifier guards the cascade against false kills of the original, not against invalid or brittle tests, which need the brittleness screen plus a type check (one invalid cheap-tier kill passed the verifier). Mutant-killing trial round 2 (simulated): gpt-oss:20b → Hydrogen → Sonnet had 28 kills accepted with 6 Claude calls; Sonnet alone 27 with 44. A Haiku tier added calls and no kills. Calls, not tokens; one repo, 30 mutants, one round (#2670, #2678). |
-| `a-fixed-severity-bar-does-not-end-pr-review-a-rising-one-does.md` | oversight-mechanism | Over 81 Seriatim PRs, the send-back rate stayed at 81–84% through five review rounds. When only a second-family-confirmed high could block from round 6, send-backs fell to 3% by construction, while findings per review did not fall. Convergence comes from the decision rule, not the reviewer. Observational; whether quality held is still open (seriatim#383). |
 | `a-gate-must-not-confuse-unreadable-with-unsafe.md` | oversight-mechanism | A gate has four outcomes (approve/request-changes/unparseable/error); collapsing "unparseable" into "fail-closed" discards real independent judgment (a Postgres NULL-sort bug). |
 | `a-guard-that-doesnt-halt-is-not-a-guard.md` | framework-installer | A guard that records an error but doesn't halt is not a guard — it's a comment |
 | `a-proxys-draft-of-the-humans-ruling-is-mistaken-for-the-humans-act.md` | oversight-mechanism | A relay comment quoting the human's paste-ready ruling made the human believe they had posted it; relays must carry no ruling text, and "done" must be verified against the human's own-account comment. (Single incident.) |
@@ -195,6 +194,7 @@ These are experiences referenced by the observations that do **not** yet have a 
 | `oversight-gate-must-declare-its-deps-and-fail-loud.md` | oversight-mechanism | An oversight gate must declare its own deps and fail loud; a transitively-satisfied dep is a silent time-bomb (54 silent crashes). |
 | `post-pr-behavior-gap-in-agent-specs.md` | oversight-mechanism | Agent Specs That Gate Before an Action Often Leave Post-Action Behavior Undefined — the Agent Fills the Gap with the Most Salient Available Action |
 | `prompt-resident-governance-is-unattributable.md` | oversight-mechanism | Governance That Lives in Prompt Text Produces Unattributable Decisions |
+| `raising-the-blocking-bar-cut-late-send-backs-not-findings.md` | oversight-mechanism | Over 81 Seriatim PRs, the send-back rate stayed at 81–84% through five review rounds, though 40 PRs finished within five rounds on a clean review. After a rule that, from round 6, a finding blocks only if a second model family also rates it high, late send-backs fell from 24 of 28 reviews to 1 of 33 (that one was for a red CI check), while findings per review did not fall. Most of the fall follows from the rule itself. Observational; whether quality held is still open (seriatim#383). |
 | `ratchet-principle.md` | oversight-mechanism | Automation may only tighten oversight; reducing it always requires an explicit human decision — the core safety invariant. |
 | `raw-mutation-survivor-counts-overstate-test-gaps.md` | signal-generation | About 80% of 323 mutmut survivors on Seriatim's node package were message wording, equivalent or Windows-only (roughly 5× overstatement), and both never-killed mutants in the trial set proved equivalent (denominator 28, not 30). Filter deterministically before any model sees the list (#2670 R7). |
 | `real-data-not-reviewer-diversity-caught-the-bug.md` | oversight-mechanism | Every lane, cross-vendor included, approved a gate bug that only real data reveals. In a 12-model benchmark (v2), the Claude models, codex and Gemini's default made 0 dangerous calls given the real capture; local models made 6–9 in 24. Generated tests: spec-only caught it in 1 of 30 runs, and with the capture in every commercial run. The answer key, and two of the author's own fix designs, were wrong; the strong reviewers caught it. Qualifies cross-vendor decorrelation: necessary, not sufficient. |
@@ -237,7 +237,7 @@ Rows added on 2026-10-20 use the finding's own title as the description. 10 find
 
 ## Not yet mapped to an observation
 
-73 of 115 findings are not cited under any observation above or under the lens. Most postdate the observation draft. Mapping them is Scott's synthesis call; listed here so the gap is visible.
+73 of 117 findings are not cited under any observation above or under the lens. Most postdate the observation draft. Mapping them is Scott's synthesis call; listed here so the gap is visible.
 
 - `a-confidently-wrong-error-message-costs-more-than-no-message.md`
 - `a-decision-records-intent-not-enforcement.md`

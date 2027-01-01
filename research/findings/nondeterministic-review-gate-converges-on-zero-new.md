@@ -45,7 +45,7 @@ Between them, "zero-new-tracked" is the narrow, honest target: the reviewer keep
 
 ## Update, 2026-12-29: the per-PR version
 
-The same non-convergence was measured across review rounds of single PRs, where the material changes between rounds. See `a-fixed-severity-bar-does-not-end-pr-review-a-rising-one-does.md`: the send-back rate was flat over five rounds, and a blocking bar that rises by round ended the loop.
+The same non-convergence was measured across review rounds of single PRs, where the material changes between rounds. See `raising-the-blocking-bar-cut-late-send-backs-not-findings.md`: the send-back rate was flat over five rounds. After a rule raised the blocking bar at round 6, late send-backs fell from 24 of 28 reviews to 1 of 33, while findings per review did not fall.
 
 ## Provenance
 
