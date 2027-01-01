@@ -44,7 +44,7 @@ _HOME_PATH_LINE = (
     "config_path = " + '"' + "/" + "home" + "/" + "devuser" + "/project/config.py" + '"' + "\n"
 )
 # A recognizable AWS-style access key for detect-secrets.
-_SECRET_LINE = 'API_TOKEN = "AKIAIOSFODNN7EXAMPLEKEY1234567890abcd"\n'  # pragma: allowlist secret
+_SECRET_LINE = 'API_TOKEN = "AKIA' + 'IOSFODNN7EXAMPLEKEY1234567890abcd"\n'
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:

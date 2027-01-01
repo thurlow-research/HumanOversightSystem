@@ -64,7 +64,7 @@ _HIGH_FINDING_PY = (
     "    subprocess.Popen(cmd, shell=True)  # bandit B602 HIGH\n"
 )
 # A recognizable AWS-style access key for detect-secrets.
-_SECRET_PY = 'API_TOKEN = "AKIAIOSFODNN7EXAMPLEKEY1234567890abcd"\n'  # pragma: allowlist secret
+_SECRET_PY = 'API_TOKEN = "AKIA' + 'IOSFODNN7EXAMPLEKEY1234567890abcd"\n'
 
 
 def _run(

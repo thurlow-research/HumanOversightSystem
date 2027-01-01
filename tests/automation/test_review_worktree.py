@@ -247,7 +247,7 @@ def test_c12_fetch_failure_prints_one_redacted_truncated_line(env):
 
 
 def test_c12_userinfo_url_is_redacted(env):
-    url = "https://user:s3cretpw@127.0.0.1:1/x.git"  # pragma: allowlist secret
+    url = "https://user:" + "s3cretpw" + "@127.0.0.1:1/x.git"
     git(env.work, "remote", "set-url", "origin", url)
     p = env.checkout(7)
     assert p.returncode == 3

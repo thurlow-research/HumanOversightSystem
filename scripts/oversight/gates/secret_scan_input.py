@@ -11,10 +11,15 @@ It writes into <dir> (which then holds copies of secrets; the gate removes it):
 typed/ and raw/ (the two passes' folders, each with a marker), inputs.json,
 names.txt and totals.
 
-Design: docs/v0.7.0/TECHNICAL-DESIGN-2747-gate-input.md, section 2.3.
+It also reads the exceptions list, contract/secret-scan-exceptions.txt, from
+the index for --staged and otherwise from HEAD, never from disk. inputs.json
+says for each input whether an entry names its path and git blob id.
+
+Design: docs/v0.7.0/TECHNICAL-DESIGN-2747-gate-input.md, sections 2.3 and 2.5.
 
 Exit codes: 0 = everything was collected; 1 = something was refused (each is
-printed, the rest is still written); 2 = it could not run.
+printed, the rest is still written); 2 = it could not run, which includes an
+exceptions list that cannot be read.
 """
 
 from __future__ import annotations
@@ -39,6 +44,10 @@ _DIFF_RECORD = re.compile(
     rb":[0-7]{6} ([0-7]{6}) (?:[0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([AMTU])"
 )
 _INDEX_RECORD = re.compile(rb"([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-3])\t(.+)", re.DOTALL)
+_TREE_RECORD = re.compile(
+    rb"([0-7]{6}) (?:blob|tree|commit) ([0-9a-f]{40}|[0-9a-f]{64})\t(.+)", re.DOTALL
+)
+EXCEPTIONS = b"contract/secret-scan-exceptions.txt"
 _STAMP = re.compile(rb"scripts/framework/validation-stamps/[^/]+\.stamp")
 _SUFFIX = re.compile(rb"\.[A-Za-z0-9_]{1,16}")
 # Their hashes would be reported; `.lock` keeps them out of the normal pass.
@@ -136,11 +145,71 @@ def read_index(top: bytes) -> dict:
     return index
 
 
+def read_head() -> dict:
+    """{path: [(mode, id, 0)]} for HEAD; empty before the first commit."""
+    proc = git_popen(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], stdout=subprocess.PIPE)
+    proc.communicate()
+    if proc.returncode == 1:
+        return {}
+    if proc.returncode != 0:
+        raise Failed("git rev-parse failed with exit %d" % proc.returncode)
+    records = git("ls-tree", "-r", "-z", "--full-tree", "HEAD").split(b"\0")
+    if records.pop() != b"":
+        raise Failed("git ls-tree printed output that cannot be read")
+    tree: dict = {}
+    for record in records:
+        match = _TREE_RECORD.fullmatch(record)
+        if not match:
+            raise Failed("git ls-tree printed a record that cannot be read")
+        mode, oid, path = match.groups()
+        tree[path] = [(mode.decode(), oid.decode(), 0)]
+    return tree
+
+
+def read_exceptions(index: dict, staged: bool) -> tuple[str, set]:
+    """(object format, {(id, path)}) from the exceptions list (section 2.5).
+
+    A line of the list is never printed: it can hold anything.
+    """
+    files = index if staged else read_head()
+    found = [p for p in files if p == EXCEPTIONS or p.startswith(EXCEPTIONS + b"/")]
+    if not found:
+        return "", set()
+    where = "%s in %s" % (EXCEPTIONS.decode(), "the index" if staged else "HEAD")
+    mode, oid, stage = files[found[0]][0]
+    if found != [EXCEPTIONS] or stage or mode not in ("100644", "100755"):
+        raise Failed(where + " is not a regular file, or has a merge conflict")
+    content = git("cat-file", "blob", oid)
+    answer = git("rev-parse", "--show-object-format")
+    # An older git echoes the option and exits 0, so the answer is checked.
+    if answer not in (b"sha1\n", b"sha256\n"):
+        raise Failed("git names no known object format")
+    object_format = answer[:-1].decode("ascii")
+    if b"\0" in content:
+        raise Failed(where + " holds a NUL")
+    digits = 40 if object_format == "sha1" else 64
+    entry = re.compile(rb"([0-9a-f]{%d}) (.+)" % digits)
+    entries = set()
+    for number, line in enumerate(content.split(b"\n"), 1):
+        match = entry.fullmatch(line)
+        ignored = not line or line.startswith(b"#")
+        if line.endswith(b"\r") or not (ignored or match):
+            raise Failed(
+                "%s: line %d cannot be read; it must be '<git blob id> <path>'" % (where, number)
+            )
+        if match and not ignored:
+            entries.add(match.groups())
+    return object_format, entries
+
+
 class Collector:
-    def __init__(self, out: bytes, top: bytes | None) -> None:
+    def __init__(self, out: bytes, top: bytes | None, staged: bool) -> None:
         self.out = out
         self.top = top
         self.index = read_index(top) if top is not None else {}
+        self.object_format, self.exceptions = "", set()
+        if top is not None:
+            self.object_format, self.exceptions = read_exceptions(self.index, staged)
         self.inputs: list = []
         self.seen: dict = {}
         self.refused: set = set()
@@ -223,12 +292,14 @@ class Collector:
             self.refuse(given, "cannot be read (%s)" % exc.strerror)
             return True
         name = self.relative(self.resolved(path))
+        # Only a file inside the repository can be excused by the list.
+        inside = name is not None
         if name is None:
             as_given = given
             while as_given.startswith(b"./"):
                 as_given = as_given[2:]
             name = as_given
-        self.add(name, kind, data, from_git=False)
+        self.add(name, kind, data, from_git=False, inside=inside)
         return True
 
     # ── Git objects ─────────────────────────────────────────────────────────
@@ -265,7 +336,7 @@ class Collector:
                 if len(data) != size or proc.stdout.read(1) != b"\n":
                     raise Failed("git cat-file gave a short reply for " + printable(path))
                 kind = "link" if mode == LINK else "file"
-                self.add(path, kind, data, from_git=True)
+                self.add(path, kind, data, from_git=True, inside=True)
                 read.add(path)
             if proc.stdout.read(1) != b"" or proc.wait() != 0:
                 raise Failed("git cat-file did not end as expected")
@@ -273,13 +344,25 @@ class Collector:
 
     # ── Writing ─────────────────────────────────────────────────────────────
 
-    def add(self, path: bytes, kind: str, data: bytes, from_git: bool) -> None:
+    def listed(self, path: bytes, data: bytes) -> bool:
+        """Whether the exceptions list names this path with this git blob id."""
+        if not self.exceptions:
+            return False
+        blob = b"blob %d\0" % len(data) + data
+        oid = hashlib.new(self.object_format, blob, usedforsecurity=False).hexdigest()
+        return (oid.encode("ascii"), path) in self.exceptions
+
+    def add(self, path: bytes, kind: str, data: bytes, from_git: bool, inside: bool) -> None:
         if kind == "link":
             source = "link target in git" if from_git else "link target"
         else:
             source = "git object" if from_git else "working copy"
         key = (path, kind, hashlib.sha256(data).digest())
+        # Of the original bytes, before anything below changes them.
+        excused = inside and self.listed(path, data)
         if key in self.seen:
+            # A file outside can share name and bytes: it takes the excuse away.
+            self.seen[key]["excused"] = self.seen[key]["excused"] and excused
             # Both copies are the same: scan one, and call it the working copy.
             if not from_git:
                 self.seen[key]["source"] = source
@@ -323,7 +406,7 @@ class Collector:
             if not stamp:
                 self.write("typed", stem + suffix, copy)
             self.write("raw", stem + b".txt", b"x " + copy)
-        entry = {"path": os.fsdecode(path), "source": source, "size": size}
+        entry = {"path": os.fsdecode(path), "source": source, "size": size, "excused": excused}
         self.seen[key] = entry
         self.inputs.append(entry)
 
@@ -336,7 +419,11 @@ class Collector:
         # A made-up AWS key id, so that each pass proves it read its folder.
         marker = ("AKIA" + "HOSSCANMARKER" + "234").encode("ascii")
         self.write("typed", b"marker.txt", marker + b"\n")
-        self.write("raw", b"marker.txt", b"x " + marker + b"\n")
+        # The comment proves that the raw pass ignores it: detect-secrets accepts a
+        # misspelt --disable-filter in silence. Without the last line it is read as
+        # INI, and the marker is found with the filter on.
+        comment = b"  # pragma: allow" + b"list secret\nx\n"
+        self.write("raw", b"marker.txt", b"x " + marker + comment)
         with open(os.path.join(self.out, b"inputs.json"), "w", encoding="ascii") as handle:
             json.dump(self.inputs, handle)
         with open(os.path.join(self.out, b"names.txt"), "wb") as handle:
@@ -451,7 +538,7 @@ def main(argv: list | None = None) -> int:
             raise Failed("--staged and --diff need a git repository")
         if top is None:
             say("not a git repository; scanning the working copy only")
-        collector = Collector(os.fsencode(args.out), top)
+        collector = Collector(os.fsencode(args.out), top, args.staged)
         if args.paths_from is None:
             collect_diff(collector, args.staged, args.diff)
         else:
