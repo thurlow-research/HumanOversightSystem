@@ -113,8 +113,8 @@ Compared with this work, the rule here adds a bar that rises in steps, instead o
 
 ## What this does not show
 
-- **That quality held.** Raising the bar trades known, tracked defects for finishing. Whether those defects later cause harm is hypothesis H3 of the pre-registered experiment on seriatim#383, to be read out at the end of its deliverable D1. This file reports only the data from before the 2026-12-29 change and tests none of the registered hypotheses.
-- **That the full rising bar works.** Only its round-6 step has been observed. The cutoffs for rounds 1 to 5 took effect on 2026-12-29.
+- **That quality held.** Raising the bar trades known, tracked defects for finishing. Whether those defects later cause harm is open. Hypothesis H3 of the pre-registered experiment on seriatim#383, to be read out at the end of its deliverable D1, covers part of it: it counts closed low findings that come back as medium or higher. **H3 alone can't test the cutoffs for rounds 1 to 5.** They ran alone only from 2026-12-29 to 2027-01-01. Then a two-reviewer trial replaced them for the reviews it covers, and other changes meant to cut rounds started the same day, so their effects can't be separated. Since then, some findings are also dropped without an issue, and H3's count can't see those. The data must be split at both dates, and a real test needs the follow-ups from those three days traced, or a new comparison. This file reports only the data from before the 2026-12-29 change and tests none of the registered hypotheses.
+- **That the full rising bar works.** Only its round-6 step has been observed. The cutoffs for rounds 1 to 5 took effect on 2026-12-29, and ran alone for about three days.
 - **That the round-6 rule alone explains how these PRs ended.** The change was not randomized, and the log shows review verdicts, not why each PR finished.
 - **That it generalizes.** Before the round-6 rule, the late rounds came from only 5 PRs, and 11 of those 28 reviews were of one PR. The project, the PR limit and the mix of work changed during the period too.
 
