@@ -26,6 +26,12 @@
 # runner's original arguments and makes its own list (#2747), so it also reads
 # git objects and links that the list for the other gates leaves out.
 #
+# The other gates read the working copy, so the runner stops before any gate
+# (exit 3) if that is not what the selector names (#2747): with --staged when a
+# staged file differs on disk; and, with any selector that makes a list, when a
+# path can't be looked up or may not be handed to a tool. --step and ranges check
+# today's working copy.
+#
 # The changeset resolves to exactly one of three distinguishable states:
 #   1. no selector at all       -> each gate falls back to its own
 #                                  full-project scan (#976's contract).

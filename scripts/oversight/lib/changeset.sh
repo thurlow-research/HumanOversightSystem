@@ -19,7 +19,14 @@
 # Public surface (§4.2 of the design):
 #   hos_changeset_parse <label> [arg ...]     — parse argv, resolve the
 #                                                changeset, populate the
-#                                                globals below.
+#                                                globals below. FILES holds
+#                                                only what a tool may read
+#                                                (#2747).
+#   hos_changeset_parse_keep "<kinds>" <label> [arg ...]
+#                                              — the same, but paths of the
+#                                                listed path kinds stay in
+#                                                FILES, for a gate that
+#                                                reports them itself.
 #   hos_changeset_selector <label> [arg ...]  — the same grammar, messages and
 #                                                exit codes, for a caller that
 #                                                makes its own file list
@@ -47,6 +54,7 @@
 #   HOS_CHANGESET_RAW_COUNT  paths the selector produced before the existence
 #                             filter
 #   HOS_CHANGESET_DROPPED    paths dropped because they are not on disk
+#                             (broken links and left-out folders not counted)
 #   HOS_CHANGESET_DELETED    paths excluded by --diff-filter=ACMRT
 #                             (diff/step/staged only)
 #   HOS_CHANGESET_REF        raw --diff ref / resolved BASE..HEAD / empty
@@ -88,14 +96,14 @@ _hcs_fatal() {
 _hcs_git_preconditions() {
     local label="$1"
     if ! _HCS_TOPLEVEL="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-        _hcs_fatal "$label" 3 "--diff/--step/--staged require a git repository; none found at $(pwd)"
+        _hcs_fatal "$label" 3 "--diff/--step/--staged require a git repository; none found at $(_hcs_show "$PWD")"
         return 1
     fi
     local top_p cwd_p
     top_p="$(cd "$_HCS_TOPLEVEL" 2>/dev/null && pwd -P)"
     cwd_p="$(pwd -P)"
     if [[ "$top_p" != "$cwd_p" ]]; then
-        _hcs_fatal "$label" 3 "must be run from the repository root ($_HCS_TOPLEVEL); cwd is $(pwd)"
+        _hcs_fatal "$label" 3 "must be run from the repository root ($(_hcs_show "$_HCS_TOPLEVEL")); cwd is $(_hcs_show "$PWD")"
         return 1
     fi
     return 0
@@ -114,6 +122,84 @@ _hcs_join_comma() {
         fi
     done
     printf '%s' "$out"
+}
+
+# A name from the PR, safe to print: control characters become "?".
+_hcs_show() { printf '%s' "${1//[[:cntrl:]]/?}"; }
+
+# _hcs_show_list <path ...> — the first 20 names, safe and joined with ", ",
+# then how many more there are.
+_hcs_show_list() {
+    local shown=() p more=""
+    [[ $# -le 20 ]] || more=" and $(($# - 20)) more"
+    for p in "${@:1:20}"; do
+        shown+=("$(_hcs_show "$p")")
+    done
+    _hcs_join_comma "${shown[@]}"
+    printf '%s' "$more"
+}
+
+# _hcs_mktemp <label> — sets _HCS_TMP to a new temporary file.
+_hcs_mktemp() {
+    if ! _HCS_TMP="$(mktemp)"; then
+        _hcs_fatal "$1" 3 "could not create a temporary file. Check that the temporary folder exists and has space."
+        return 1
+    fi
+}
+
+# _hcs_read0 <file> — sets _HCS_READ to the NUL-terminated items of <file>.
+# False if the file can't be opened or its last item has no NUL.
+_hcs_read0() {
+    local item=""
+    _HCS_READ=()
+    while IFS= read -r -d '' item; do
+        _HCS_READ+=("$item")
+    done <"$1" || return 1
+    [[ -z "$item" ]]
+}
+
+# _hcs_check_paths <label> <failed-msg> <before> <after> <command> [path ...]
+# Runs a changeset_logic.py command that names the paths a gate must not go on
+# with, and gives it the paths on stdin. Only a complete answer counts: status
+# 0 with no output passes; status 1 with NUL-terminated names refuses them;
+# everything else is a failure. Plain python3: $OVERSIGHT_PYTHON is the venv's.
+_hcs_check_paths() {
+    local label="$1" failed="$2" before="$3" after="$4" cmd="$5"; shift 5
+    local in_file out_file rc=0 complete=true
+    _hcs_mktemp "$label" || return 1
+    in_file="$_HCS_TMP"
+    if ! _hcs_mktemp "$label"; then
+        rm -f "$in_file"
+        return 1
+    fi
+    out_file="$_HCS_TMP"
+    if [[ $# -gt 0 ]] && ! printf '%s\0' "$@" >"$in_file"; then
+        rc=2
+    else
+        # shellcheck disable=SC2086  # <command> is a command and its options
+        python3 -I "$_HCS_CLASSIFIER" $cmd <"$in_file" >"$out_file" || rc=$?
+    fi
+    _hcs_read0 "$out_file" || complete=false
+    rm -f "$in_file" "$out_file"
+
+    if $complete && [[ $rc -eq 0 && ${#_HCS_READ[@]} -eq 0 ]]; then
+        return 0
+    fi
+    if $complete && [[ $rc -eq 1 && ${#_HCS_READ[@]} -gt 0 ]]; then
+        _hcs_fatal "$label" 3 "${before}$(_hcs_show_list "${_HCS_READ[@]}")${after}"
+    else
+        _hcs_fatal "$label" 3 "$failed (exit $rc). Check that python3 and git run and that the temporary folder has space."
+    fi
+    return 1
+}
+
+# _hcs_check_lookup <label> <options> [path ...] — refuse a path whose lookup is
+# uncertain, so that it is never taken for deleted.
+_hcs_check_lookup() {
+    local label="$1" options="$2"; shift 2
+    _hcs_check_paths "$label" "could not check whether every path can be looked up" \
+        "cannot look up: " ". Give search permission on the folder, or remove the link." \
+        "unreachable $options" ${1+"$@"}
 }
 
 # _hcs_classify_missing <label> <ref-or-empty> <path ...>
@@ -136,7 +222,20 @@ _hcs_classify_missing() {
         output="$(printf '%s\n' "$hcs_input" | PYTHONSAFEPATH=1 "$python_bin" "$_HCS_CLASSIFIER" classify 2>/dev/null)" || rc=$?
     fi
 
-    if [[ $rc -eq 2 ]]; then
+    # An answer that lacks what its status says is no answer: a crash is status
+    # 1 with no output, and its paths must not vanish from the list.
+    local state path bare answered=0
+    while IFS=$'\t' read -r state path; do
+        case "$state" in
+            deleted|fabricated|shallow|undecidable) answered=$((answered + 1)) ;;
+        esac
+    done <<< "$output"
+    if [[ $rc -eq 1 && $'\n'"$output" != *$'\n'fabricated$'\t'* ]] ||
+        [[ $rc -eq 0 && $answered -lt ${#missing[@]} ]]; then
+        rc=2
+    fi
+
+    if [[ $rc -ne 0 && $rc -ne 1 ]]; then
         # The classifier itself could not run — degrade every path to
         # undecidable. A broken classifier must never become a new way to
         # fail a green PR (TD-D15).
@@ -149,15 +248,21 @@ _hcs_classify_missing() {
     fi
 
     local fabricated_paths=() degraded_count=0
-    local state path
     while IFS=$'\t' read -r state path; do
         [[ -z "$state" ]] && continue
         # The selector keeps these paths, so there is nothing to say about them.
         [[ "${_HCS_SELECT_ONLY:-false}" == true && "$state" != fabricated ]] && continue
+        # Still on disk as a link: it isn't deleted, there is nothing behind it.
+        bare="$path"
+        while [[ "$bare" == ?*/ ]]; do bare="${bare%/}"; done
+        if [[ "$state" != fabricated && -L "$bare" && ! -e "$bare" ]]; then
+            echo "${label}: broken link, nothing to check behind it, excluded: $(_hcs_show "$path")" >&2
+            continue
+        fi
         case "$state" in
             deleted)
                 HOS_CHANGESET_DROPPED=$((HOS_CHANGESET_DROPPED + 1))
-                echo "${label}: path not on disk (deleted), excluded: ${path}" >&2
+                echo "${label}: path not on disk (deleted), excluded: $(_hcs_show "$path")" >&2
                 ;;
             fabricated)
                 fabricated_paths+=("$path")
@@ -165,13 +270,13 @@ _hcs_classify_missing() {
             shallow|undecidable)
                 HOS_CHANGESET_DROPPED=$((HOS_CHANGESET_DROPPED + 1))
                 degraded_count=$((degraded_count + 1))
-                echo "${label}: path not on disk and history is truncated (${state}) — cannot tell a deletion from a typo; excluded: ${path}" >&2
+                echo "${label}: path not on disk and history is truncated (${state}) — cannot tell a deletion from a typo; excluded: $(_hcs_show "$path")" >&2
                 ;;
         esac
     done <<< "$output"
 
     if [[ ${#fabricated_paths[@]} -gt 0 ]]; then
-        _hcs_fatal "$label" 3 "path(s) git has never tracked and which are not on disk: ${fabricated_paths[*]} — refusing to report a result on a file list that names files that do not exist"
+        _hcs_fatal "$label" 3 "path(s) git has never tracked and which are not on disk: $(_hcs_show_list "${fabricated_paths[@]}") — refusing to report a result on a file list that names files that do not exist"
         return 1
     fi
 
@@ -179,6 +284,70 @@ _hcs_classify_missing() {
         echo "${label}: a missing path could not be classified with full confidence — this clone may be shallow (fetch-depth: 1) or its history could not be read. Run 'git fetch --unshallow', or pass --diff/--step so classification uses the ref's tree instead of history." >&2
     fi
 
+    return 0
+}
+
+# _hcs_sort_paths <label> <path ...>
+# The one rule for a path that is on disk: a tool gets it only if it is a
+# readable file, reached through no link or one that ends at a tracked file.
+# Submodules, empty folders and links to folders are left out by name; anything
+# else is refused. Kinds in _HCS_KEEP stay in the list. Adds to
+# HOS_CHANGESET_FILES and sets _HCS_MISSING to the paths that are not on disk.
+_hcs_sort_paths() {
+    local label="$1"; shift
+    local c bare ask kind why refused=()
+    _HCS_MISSING=()
+    for c in ${1+"$@"}; do
+        # An ordinary file costs no process.
+        if [[ -f "$c" && -r "$c" ]] && ! _hcs_crosses_link "$c"; then
+            HOS_CHANGESET_FILES+=("$c")
+            continue
+        fi
+        if [[ ! -e "$c" ]]; then
+            # A final slash makes a file, or a link to one, look missing.
+            bare="$c"
+            while [[ "$bare" == ?*/ ]]; do bare="${bare%/}"; done
+            if [[ -e "$bare" ]]; then
+                refused+=("$c")
+                continue
+            fi
+            _HCS_MISSING+=("$c")
+            continue
+        fi
+        # git records a submodule without "./" and a final slash, and a final
+        # slash makes a link to a folder look like the folder.
+        ask="$c"
+        while :; do
+            case "$ask" in
+                ./*)
+                    ask="${ask#./}"
+                    while [[ "$ask" == /* ]]; do ask="${ask#/}"; done
+                    ;;
+                ?*/) ask="${ask%/}" ;;
+                *) break ;;
+            esac
+        done
+        kind="$(hos_changeset_path_kind "${ask:-.}")"
+        if [[ "$kind" == file || ( -n "$kind" && " $_HCS_KEEP " == *" $kind "* ) ]]; then
+            HOS_CHANGESET_FILES+=("$c")
+            continue
+        fi
+        case "$kind" in
+            skip-submodule) why="submodule" ;;
+            skip-empty-dir) why="empty folder" ;;
+            skip-dir-link) why="link to a folder" ;;
+            *)
+                refused+=("$c")
+                continue
+                ;;
+        esac
+        echo "${label}: left out (${why}): $(_hcs_show "$c")"
+    done
+
+    if [[ ${#refused[@]} -gt 0 ]]; then
+        _hcs_fatal "$label" 3 "cannot check: $(_hcs_show_list "${refused[@]}"). Each is a folder, can't be read, or is reached through a link that does not end at a tracked file. Pass the files themselves."
+        return 1
+    fi
     return 0
 }
 
@@ -192,6 +361,11 @@ _hcs_apply_rex() {
     HOS_CHANGESET_FILES=()
 
     if [[ "${_HCS_SELECT_ONLY:-false}" == true ]]; then
+        # A range reads git objects, but its list can still lack a path. No
+        # link is followed here, because the secret scan never follows one.
+        if [[ "$HOS_CHANGESET_MODE" == diff || "$HOS_CHANGESET_MODE" == step ]]; then
+            _hcs_check_lookup "$label" "--index --no-follow" ${_HCS_LISTED[@]+"${_HCS_LISTED[@]}"} || return 1
+        fi
         _hcs_apply_selector "$label" "$ref" ${candidates[@]+"${candidates[@]}"}
         return $?
     fi
@@ -202,19 +376,34 @@ _hcs_apply_rex() {
     # already rejects such tokens; refuse them here for every selector (#2097).
     local missing=() c
     for c in ${candidates[@]+"${candidates[@]}"}; do
+        if [[ -z "$c" ]]; then
+            _hcs_fatal "$label" 3 "an empty path was given"
+            return 1
+        fi
         if [[ "$c" == -* ]]; then
-            _hcs_fatal "$label" 3 "changeset path '${c}' begins with '-' — refusing to forward an option-shaped name to tools"
+            _hcs_fatal "$label" 3 "changeset path '$(_hcs_show "$c")' begins with '-' — refusing to forward an option-shaped name to tools"
             return 1
         fi
     done
 
-    for c in ${candidates[@]+"${candidates[@]}"}; do
-        if [[ -e "$c" ]]; then
-            HOS_CHANGESET_FILES+=("$c")
-        else
-            missing+=("$c")
-        fi
-    done
+    # Before anything is dropped: is the working copy what the selector names?
+    case "$HOS_CHANGESET_MODE" in
+        staged)
+            _hcs_check_paths "$label" "could not compare the staged version with the working copy" \
+                "cannot check the staged version of: " \
+                ". The working copy differs, or a link does not lead to an unchanged tracked file. Stage or stash the change, or use --diff HEAD to check the working copy (before the first commit, pass the paths)." \
+                staged-differs || return 1
+            ;;
+        diff|step)
+            _hcs_check_lookup "$label" "--index" ${_HCS_LISTED[@]+"${_HCS_LISTED[@]}"} || return 1
+            ;;
+        *)
+            _hcs_check_lookup "$label" "" ${candidates[@]+"${candidates[@]}"} || return 1
+            ;;
+    esac
+
+    _hcs_sort_paths "$label" ${candidates[@]+"${candidates[@]}"} || return 1
+    missing=(${_HCS_MISSING[@]+"${_HCS_MISSING[@]}"})
 
     if [[ ${#missing[@]} -gt 0 ]]; then
         _hcs_classify_missing "$label" "$ref" "${missing[@]}" || return 1
@@ -226,7 +415,7 @@ _hcs_apply_rex() {
     fi
 
     if [[ ${#HOS_CHANGESET_FILES[@]} -eq 0 ]]; then
-        # Every candidate was dropped (deleted/shallow/undecidable), never
+        # Every candidate was left out or dropped, never refused or
         # fabricated (that already returned above). An all-deletions
         # changeset resolved perfectly — the honest answer is case 2, not a
         # resolution failure (Ruling I / RISK-1).
@@ -260,10 +449,12 @@ _hcs_apply_selector() {
 }
 
 # _hcs_git_diff <arg ...> — the listing call, with the settings the secret
-# scan's collector uses: no replace refs, grafts, file monitor or relative paths.
+# scan's collector uses: no replace refs, grafts, file monitor or relative paths,
+# and no rename pairs. A pair is listed by its new name only, so an old name
+# still on disk (git rm --cached) would never be looked up.
 _hcs_git_diff() {
     GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null \
-        git -c core.fsmonitor=false -c advice.graftFileDeprecated=false diff --no-relative "$@"
+        git -c core.fsmonitor=false -c advice.graftFileDeprecated=false diff --no-relative --no-renames "$@"
 }
 
 # _hcs_resolve_via_diff <label> <classify-ref> <diff-arg ...>
@@ -279,29 +470,63 @@ _hcs_resolve_via_diff() {
     # non-ASCII name as "-\303\251.py" — the leading quote hides a leading '-'
     # from the option-shape check and the quoted literal is not on disk (#2097).
     local stderr_file out_file
-    stderr_file="$(mktemp)"
-    out_file="$(mktemp)"
-    local rc=0
-    _hcs_git_diff -z --name-only "${diff_args[@]}" -- >"$out_file" 2>"$stderr_file" || rc=$?
-    if [[ $rc -ne 0 ]]; then
-        local gstderr
-        gstderr="$(cat "$stderr_file" 2>/dev/null)"
-        rm -f "$stderr_file" "$out_file"
-        _hcs_fatal "$label" 3 "cannot resolve '${diff_args[*]}': ${gstderr}"
+    _hcs_mktemp "$label" || return 1
+    stderr_file="$_HCS_TMP"
+    if ! _hcs_mktemp "$label"; then
+        rm -f "$stderr_file"
         return 1
     fi
+    out_file="$_HCS_TMP"
 
-    local unfiltered_files=() _line
-    while IFS= read -r -d '' _line; do
-        [[ -n "$_line" ]] && unfiltered_files+=("$_line")
-    done <"$out_file"
-
-    _hcs_git_diff -z --name-only --diff-filter=ACMRT "${diff_args[@]}" -- >"$out_file" 2>/dev/null || true
-    local candidates=()
-    while IFS= read -r -d '' _line; do
-        [[ -n "$_line" ]] && candidates+=("$_line")
-    done <"$out_file"
+    # Two listings: every path, then those that still have content.
+    local unfiltered_files=() candidates=() listing filter rc
+    for listing in all kept; do
+        filter=""
+        [[ $listing == kept ]] && filter="--diff-filter=ACMRT"
+        rc=0
+        # shellcheck disable=SC2086  # an empty filter is no argument
+        _hcs_git_diff -z --name-only $filter "${diff_args[@]}" -- >"$out_file" 2>"$stderr_file" || rc=$?
+        if [[ $rc -ne 0 ]]; then
+            local gstderr
+            gstderr="$(cat "$stderr_file" 2>/dev/null)"
+            rm -f "$stderr_file" "$out_file"
+            # Line by line, so that git's own line breaks are kept.
+            local line safe_err=""
+            while IFS= read -r line; do
+                safe_err+="$(_hcs_show "$line")"$'\n'
+            done <<<"$gstderr"
+            [[ -n "$gstderr" ]] ||
+                safe_err="git failed (exit $rc). Check that the temporary folder has space."
+            _hcs_fatal "$label" 3 "cannot resolve '$(_hcs_show "${diff_args[*]}")': ${safe_err%$'\n'}"
+            return 1
+        fi
+        if ! _hcs_read0 "$out_file"; then
+            rm -f "$stderr_file" "$out_file"
+            _hcs_fatal "$label" 3 "cannot resolve '$(_hcs_show "${diff_args[*]}")': git's list of files could not be read in full"
+            return 1
+        fi
+        if [[ $listing == all ]]; then
+            unfiltered_files=(${_HCS_READ[@]+"${_HCS_READ[@]}"})
+        else
+            candidates=(${_HCS_READ[@]+"${_HCS_READ[@]}"})
+        fi
+    done
     rm -f "$stderr_file" "$out_file"
+    _HCS_LISTED=(${unfiltered_files[@]+"${unfiltered_files[@]}"})
+
+    # A combined diff (X^! of a merge) leaves paths out. The selector's caller,
+    # the secret scan, checks this itself.
+    if [[ "$HOS_CHANGESET_MODE" == diff && "${_HCS_SELECT_ONLY:-false}" != true ]]; then
+        rc=0
+        python3 -I "$_HCS_CLASSIFIER" diff-argument -- "${diff_args[0]}" || rc=$?
+        if [[ $rc -eq 2 ]]; then
+            _hcs_fatal "$label" 3 "cannot use '--diff $(_hcs_show "${diff_args[0]}")'"
+            return 1
+        elif [[ $rc -ne 0 ]]; then
+            _hcs_fatal "$label" 3 "could not check '--diff $(_hcs_show "${diff_args[0]}")' (exit $rc). Check that python3 and git run and that the temporary folder has space."
+            return 1
+        fi
+    fi
 
     HOS_CHANGESET_DELETED=$(( ${#unfiltered_files[@]} - ${#candidates[@]} ))
 
@@ -310,13 +535,23 @@ _hcs_resolve_via_diff() {
 
 # ── Public surface ────────────────────────────────────────────────────────────
 
+# Each public function sets both internal switches, so the environment can't.
 hos_changeset_parse() {
     _HCS_SELECT_ONLY=false
+    _HCS_KEEP=""
+    _hcs_parse "$@"
+}
+
+hos_changeset_parse_keep() {
+    _HCS_SELECT_ONLY=false
+    _HCS_KEEP="$1"
+    shift
     _hcs_parse "$@"
 }
 
 hos_changeset_selector() {
     _HCS_SELECT_ONLY=true
+    _HCS_KEEP=""
     _hcs_parse "$@"
 }
 
@@ -338,6 +573,10 @@ Usage: ${label} [--diff <ref> | --step <n> | --staged | --all | <path> ...] [--h
 
 A range or --step checks the end state only: something added and then removed
 inside it is not seen. --diff <ref> lists only what git reports.
+
+In the gates other than secret_scan: --staged is refused if the working copy is
+not what is staged; --step and ranges check today's working copy; --diff refuses
+X^! of a merge (name one parent, X^1..X).
 
 Selectors are mutually exclusive: --diff, --staged, --all, --empty-changeset
 and explicit paths cannot be combined with each other.
@@ -546,12 +785,12 @@ _hcs_parse() {
                 shift 2
                 ;;
             -*)
-                _hcs_fatal "$label" 2 "unknown option '$1' — refusing to treat it as a filename"
+                _hcs_fatal "$label" 2 "unknown option '$(_hcs_show "$1")' — refusing to treat it as a filename"
                 return 1
                 ;;
             *)
                 if [[ -n "$selector" && "$selector" != "explicit" ]]; then
-                    _hcs_fatal "$label" 2 "'$1' and '$(_hcs_selector_name "$selector")' are mutually exclusive selectors"
+                    _hcs_fatal "$label" 2 "'$(_hcs_show "$1")' and '$(_hcs_selector_name "$selector")' are mutually exclusive selectors"
                     return 1
                 fi
                 selector="explicit"
@@ -592,7 +831,7 @@ _hcs_parse() {
         diff)
             HOS_CHANGESET_MODE="diff"
             HOS_CHANGESET_REF="$diff_ref"
-            HOS_CHANGESET_SOURCE="--diff ${diff_ref}"
+            HOS_CHANGESET_SOURCE="--diff $(_hcs_show "$diff_ref")"
             _hcs_git_preconditions "$label" || return 1
             _hcs_resolve_via_diff "$label" "$diff_ref" "$diff_ref" || return 1
             ;;
@@ -606,12 +845,12 @@ _hcs_parse() {
             fi
             local base="${range%%..*}"
             if [[ -z "$base" ]]; then
-                _hcs_fatal "$label" 3 "step ${step_val} has no base commit (range '${range}') — cannot scope a changeset; pass --diff <ref>"
+                _hcs_fatal "$label" 3 "step ${step_val} has no base commit (range '$(_hcs_show "$range")') — cannot scope a changeset; pass --diff <ref>"
                 return 1
             fi
             HOS_CHANGESET_MODE="step"
             HOS_CHANGESET_REF="$range"
-            HOS_CHANGESET_SOURCE="--step ${step_val} (${range})"
+            HOS_CHANGESET_SOURCE="--step ${step_val} ($(_hcs_show "$range"))"
             _hcs_resolve_via_diff "$label" "$range" "$range" || return 1
             ;;
         staged)

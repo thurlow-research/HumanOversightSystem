@@ -153,7 +153,7 @@ excluded.
 - `scripts/oversight/agents_static_logic.py` — pure classification logic for check_agents_static.sh.
 - `scripts/oversight/audit_conditional_proceed.sh` — retroactive audit of CONDITIONAL_PROCEED PRs (#370).
 - `scripts/oversight/change_classifier.py` — deterministic, independent classification of a diff.
-- `scripts/oversight/changeset_logic.py` — the missing-path classifier (#1759, Ruling I / TD-D15).
+- `scripts/oversight/changeset_logic.py` — the Python half of lib/changeset.sh.
 - `scripts/oversight/check_pr_reviewed.sh` — PR-review idempotency precheck (#1524).
 - `scripts/oversight/chunk_logic.py` — plan, record and verify chunked cross-vendor review (#2014, slice S1a).
 - `scripts/oversight/codeowners.py` — CODEOWNERS-derived HUMAN_REQUIRED gate (SPEC-303b).

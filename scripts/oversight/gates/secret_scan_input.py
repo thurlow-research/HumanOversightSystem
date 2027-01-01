@@ -349,6 +349,35 @@ class Collector:
             handle.write("%d %d\n" % (len(self.inputs), max(self.sizes.values()) >> 20))
 
 
+def check_diff_argument(arg: str) -> int:
+    """Refuse a --diff argument that names no single comparison (section 2.3).
+
+    Returns the number of excluded revisions.
+    """
+    name = printable(os.fsencode(arg))
+    if arg.startswith("-"):
+        raise Failed("'%s' is an option, not a revision" % name)
+    ids = git("rev-parse", "--revs-only", arg, "--").split()
+    excluded = sum(oid.startswith(b"^") for oid in ids)
+    included = len(ids) - excluded
+    if not ids:
+        raise Failed("'%s' names no revision" % name)
+    if arg.endswith("^!") and not excluded:
+        raise Failed(
+            "'%s' names a commit without a parent in this clone. Fetch more history, "
+            "or name both ends, for example A..B" % name
+        )
+    # A combined diff leaves out every path that equals one parent, so an
+    # empty list would not mean "nothing changed".
+    one = (included, excluded) in ((1, 0), (1, 1))
+    if not one and not (included == 2 and excluded >= 1):
+        raise Failed(
+            "'%s' does not name one comparison. For a merge, name one parent, "
+            "for example X^1..X" % name
+        )
+    return excluded
+
+
 def collect_diff(collector: Collector, staged: bool, arg: str | None) -> None:
     """--staged, --diff and --step: what git names, plus the working copy."""
     if staged:
@@ -356,27 +385,7 @@ def collect_diff(collector: Collector, staged: bool, arg: str | None) -> None:
         records = raw_diff(["--cached"], [])
     else:
         assert arg is not None
-        name = printable(os.fsencode(arg))
-        if arg.startswith("-"):
-            raise Failed("'%s' is an option, not a revision" % name)
-        ids = git("rev-parse", "--revs-only", arg, "--").split()
-        excluded = sum(oid.startswith(b"^") for oid in ids)
-        included = len(ids) - excluded
-        if not ids:
-            raise Failed("'%s' names no revision" % name)
-        if arg.endswith("^!") and not excluded:
-            raise Failed(
-                "'%s' names a commit without a parent in this clone. Fetch more history, "
-                "or name both ends, for example A..B" % name
-            )
-        # A combined diff leaves out every path that equals one parent, so an
-        # empty list would not mean "nothing changed".
-        one = (included, excluded) in ((1, 0), (1, 1))
-        if not one and not (included == 2 and excluded >= 1):
-            raise Failed(
-                "'%s' does not name one comparison. For a merge, name one parent, "
-                "for example X^1..X" % name
-            )
+        excluded = check_diff_argument(arg)
         # Nothing excluded: git compares with the working copy.
         also_worktree = excluded == 0
         records = raw_diff([], [arg])

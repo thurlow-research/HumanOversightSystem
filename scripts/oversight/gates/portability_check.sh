@@ -54,7 +54,9 @@ trap 'rm -f "$_list"; exit 143' TERM
 # A name from the PR, safe to print: control characters become "?".
 _show() { printf '%s' "${1//[[:cntrl:]]/?}"; }
 
-hos_changeset_parse portability_check "$@" || exit $HOS_CHANGESET_EXIT
+# Paths this gate reports as findings itself stay in the list.
+hos_changeset_parse_keep "refuse-link refuse-dir refuse-unreadable" \
+    portability_check "$@" || exit $HOS_CHANGESET_EXIT
 hos_changeset_summary portability_check
 
 FILES=()
