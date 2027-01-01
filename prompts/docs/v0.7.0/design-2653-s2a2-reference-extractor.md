@@ -40,3 +40,4 @@ A docs PR carries this design. The code comes later, in its own PR.
 - Review round 1 (2027-01-01): the architect's texts, and the findings of a code review, of outside reviewers and of a blind implementation were applied. They add the rules T6 and DEVNULL and 29 catalogue rows.
 - §18 lists the forms that the extractor does not see.
 - Review round 2 (2027-01-01): the architect's two texts (T2 with plain text before the slash, and the looser row for `Path(a, b)`) and small exact edits were applied. They add 13 catalogue rows.
+- Final text edits (2027-01-01): small exact wording changes from a second blind implementation, with `su` and `runuser` as shell names and four more catalogue rows.

@@ -1,6 +1,6 @@
 # TD-2542-S2a-2: The reference extractor (`_ir_core.py`) and its fixture catalogue
 
-**Status:** Draft; the architect's changes of rounds 1 and 2 are applied. **Date:** 2027-01-01. **Author:** technical-design (autonomous worker cycle).
+**Status:** Draft; the architect's changes and the final text edits are applied. **Date:** 2027-01-01. **Author:** technical-design (autonomous worker cycle).
 **Issue:** #2653, slice S2a-2 of #2542. **Tree read at:** `a1f2c12b5`.
 **Binding inputs:** `docs/v0.7.0/ADR-2542-consumer-install-completeness.md` §10 and §11 (the 2027-01-01 bullet of §10 sets this slice's scope), and `docs/v0.7.0/TD-2542-S2a-1-completeness-check.md`, whose code is on `main`. The ADR wins over this document. Where this document and merged code differ on something S2a-1 built, the merged code wins.
 **Section numbers** follow the combined S2a design at `6798c6ab2`, so gaps are deliberate. This document states every S2a-2 rule in full. Nothing in the combined text adds to it.
@@ -64,7 +64,7 @@ Files 1 to 5 are protected by `tests/framework/install_refs/**`. No file ships, 
 | `special_params` | `$ BASHPID RANDOM SECONDS EPOCHSECONDS` | words |
 | `tagged_files` | adds `tests/framework/install_refs/_ir_core.py` | words |
 | `rule_tags` | adds each §8.8 ID with count 1 | pairs |
-| `floor_inner`, `floor_ci`, `floor_slow` | the exact collected counts. Expected from this design: inner 472, ci and slow 576 | integers |
+| `floor_inner`, `floor_ci`, `floor_slow` | the exact collected counts. Expected from this design: inner 476, ci and slow 580 | integers |
 | `required_ids` | adds every §10.7 test, every `test_catalogue[…]` row that §13 cites, and every new `test_mutation[…]` row | words |
 
 Adding a word to any of the first four keys moves outcomes away from drift, so it needs architect approval. `mutation_functions`, `launch_sites` and `stdlib_extra` do not change. The policy that reaches `_ir_core` is the plain mapping that `parse_policy` returns.
@@ -97,7 +97,7 @@ run_case(case, fixture, tree_factory, glob_to_regex) -> list   # §10.1
 ```
 
 - **Failures are occurrences.** A failed `dynamic:` entry, `withheld:` line or prose region is a `drift` occurrence, so a caller has one thing to check.
-- **`text`, `line` and `col`.** `line` is 1-based, and `col` is 1 plus the offset in the line (for Python, the offset that `ast` gives). Both are the start of the thing that the table names, and equal positions keep source order.
+- **`text`, `line` and `col`.** `line` is 1-based, and `col` is 1 plus the offset in the line (for Python, the offset that `ast` gives). Both are the start of the thing that the table names, and at equal positions the enclosing expression comes before the one inside it. Otherwise source order holds, as for two words of one constant.
 
   | Occurrence | `text` |
   |---|---|
@@ -110,6 +110,7 @@ run_case(case, fixture, tree_factory, glob_to_regex) -> list   # §10.1
   | Python file that does not parse, shell or prose file with a NUL byte | `<file>` |
   | prose token | the token as captured, before stage 2, without `./` or a root prefix |
   | failed marker, `dynamic:` entry or `withheld:` line | the whole line, with `col` 1 |
+- **`file`** is the scanned path. For a failure of `check_dynamic` it is the constant `scripts/framework/install_refs_dynamic.txt`, and for a failure of `check_withheld` the constant `scripts/framework/framework_consumer_files.txt`.
 - **Report form of a drift:** `pattern drift: <file>:<line>: <text> (<rule>)`, and the `detail` after it when there is one.
 - **Nodes** are strings. A bare path is a file. `pkg:<path>` is the `__init__.py` of an imported package, and `anc:<path>` is the `__init__.py` of a package above the target. A path that is both is `pkg:`. A `?` at the end means that the tree does not contain the file. Nodes are sorted by path.
 - **Non-regular entries (C-28).** Every function that takes a tree first refuses it, by raising `ValueError` with the path, if any entry has a mode other than `100644` or `100755`. It never skips one. An index of the tree may be cached. The cache holds the tree object itself, not its `id()`.
@@ -165,10 +166,10 @@ For a raw body or token, the **raw T2 form** is `$NAME`, a one-character paramet
 
 The steps run in order, and the first that gives an outcome decides. Every path through them ends in an outcome, so precedence is total.
 
-1. **OPAQUE.** A `brace` or `arith` part whose raw body has a T1, T1-TOP, raw T2 or raw T4 form → drift `opaque-body`. So does a `brace` body in which a piece meets T6, after the leading name and its operator (`:-`, `-`, `=`, `+`, `?`) are removed, as in `${HOOK:-./x.sh}`. **Pieces** are what remains between blanks and the operators `; & | ( ) < >`, with quotes removed. This step also sees a word that no trigger fires on.
+1. **OPAQUE.** A `brace` or `arith` part whose raw body has a T1, T1-TOP, raw T2 or raw T4 form → drift `opaque-body`. So does a `brace` body in which a piece meets T6, as in `${HOOK:-./x.sh}`. First the leading parameter (an optional `!`, then a name, digits or a special parameter, with an optional subscript) and its operator (`-`, `=`, `+` or `?`, with an optional `:` before it) are removed, at the start of the body and after each `${` in it. **Pieces** are what remains between blanks, `${`, `}` and the operators `; & | ( ) < >`, with quotes removed. This step also sees a word that no trigger fires on.
 2. **STR-CODE.** The word is a code string, as defined below.
-   - A word with no expansion part → drift `string-code` if it has a T1 or T4 trigger, or if, with `/dev/null` removed, it contains `$` or a backtick and also a `/`. The exception is a word that is wholly a P1 path: plain characters, first segment in `TOP`.
-   - A word with an expansion part that T1, T2 and T4 do not fire on → drift `string-code` if it is the **code operand**, as defined below, or if, with `/dev/null` removed, it contains a `/`.
+   - A word with no expansion part → drift `string-code` if it has a T1, T1-TOP or T4 trigger, or if, with `/dev/null` removed, it contains `$` or a backtick and also a `/`. The exception is a word that is wholly a P1 path: plain characters, first segment in `TOP`.
+   - A word with an expansion part that T1, T1-TOP, T2 and T4 do not fire on → drift `string-code` if it is the **code operand**, as defined below, or if, with `/dev/null` removed, it contains a `/`.
    - Otherwise continue.
 3. **No other trigger.** T6 fires, or the word is a code string and one of its pieces meets T6 (`bash -c 'cd lib && ./x.sh --a'`) → drift `bare-name`. Otherwise → no occurrence.
 4. **DEVNULL.** The word is fully literal and its value is exactly `/dev/null` → no node (rule `dev-null`). `X=/dev/null`, `--log=/dev/null` and a longer word are not covered. A code string was decided in step 2 and is not covered either.
@@ -198,7 +199,7 @@ The steps run in order, and the first that gives an outcome decides. Every path 
 |---|---|---|
 | `eval` | every later argument | every later argument |
 | `trap` | every later argument | the first argument after an optional `--` |
-| a shell: the basename is `bash`, `sh`, `dash`, `zsh` or `ksh` | every argument after the first option word that matches `-[A-Za-z]*c[A-Za-z]*` | every argument up to and including the first that is neither an option word (it starts with a literal `-` or `+`) nor the value of one. An option word of letters with an `o` or `O` takes the next argument as its value (`-o pipefail`) |
+| a shell: the basename is `bash`, `sh`, `dash`, `zsh`, `ksh`, `su` or `runuser` | every argument after the first option word that matches `-[A-Za-z]*c[A-Za-z]*` | every argument up to and including the first that is neither an option word (it starts with a literal `-` or `+`) nor the value of one. An option word of letters with an `o` or `O` takes the next argument as its value (`-o pipefail`) |
 | Python: the basename is `python`, `python3` or `python3.<n>` | every argument after the first option word that matches `-[A-Za-z]*c` | as for a shell |
 | any word with an expansion (`"$PY" -c`) | every argument after the first option word that matches `-[A-Za-z]*c` | as for a shell |
 | a shell, Python or a word with an expansion, with code glued to the option (`-c"$X"`: letters other than `m`, `W` and `X`, then `c`, then more text) | the option word and every later argument | the option word |
@@ -231,7 +232,7 @@ They are file-scoped. Order, functions and subshells are ignored.
 
 **A name is known** only if it has at least one assignment and none of the following holds.
 - **(a) It is mentioned anywhere else.** In text mode, only `arith` bodies and `brace` bodies count, because the shell evaluates them there. A mention is:
-  - a word whose value, cut at the first `=`, `+=` or `[`, is exactly the name. This covers `read T`, `for T in`, `unset T`, `T+=x`, `T[0]=y`, `T=(…)`, `declare -i T=1`, and the prefix form `T=x cmd`;
+  - a word whose leading literal text, up to the first `=`, `+=` or `[`, is exactly the name. What follows may hold an expansion. This covers `T+="$X"`, `T[0]="$X"`, `T=(…)`, `declare -i T="$X"`, and the prefix form `T="$X" cmd`. Without such an operator the whole word must be literal: `read T`, `for T in`, `unset T`;
   - an option word that is a dash, at least one letter, and then the name (`-vT`), and the word `{T}`;
   - an identifier in an `arith` body, in a subscript, or in an argument of `let`;
   - `${T=…}` and `${T:=…}`, and any identifier in a `brace` body that does not directly follow `$` or `${`;
@@ -241,7 +242,7 @@ They are file-scoped. Order, functions and subshells are ignored.
 - **(b) The file has a whole-file disqualifier.** Then every name in the file is unknown. The builtin may stand anywhere in the simple command (`command eval "$c"`):
   - an unparsable region;
   - a nameref: an option with `n` on `declare`, `typeset` or `local`;
-  - a name operand with an expansion on `declare`, `typeset`, `local`, `export`, `readonly`, `read`, `mapfile`, `readarray`, `getopts` (second operand), `printf -v` or `wait -p`. Arguments of options that take a value are not name operands. For the first five, only an expansion in the name itself counts, before the first `=`, `+=` or `[`. `unset "$v"` is not in this list: it can only empty a name, and an empty name cannot point at another repository file. `bin/hos-cron:420` needs this. A literal `unset T` stays a mention under (a);
+  - a name operand with an expansion on `declare`, `typeset`, `local`, `export`, `readonly`, `read`, `mapfile`, `readarray`, `getopts` (second operand), `printf -v` or `wait -p`. The argument of an option that takes a value is not a name operand: `-d -i -n -N -p -t -u` for `read`, and `-d -n -O -s -u -C -c` for `mapfile` and `readarray`. For `printf -v` and `wait -p`, only the value of that option is the name operand, attached or as the next word. For the first five, only an expansion in the name itself counts, before the first `=`, `+=` or `[`. `unset "$v"` is not in this list: it can only empty a name, and an empty name cannot point at another repository file. `bin/hos-cron:420` needs this. A literal `unset T` stays a mention under (a);
   - `eval` or `trap` with an argument that has an expansion, outside every `$(…)`. Inside one, it cannot change the file's own variables.
 - **(c) It starts with `BASH_` or is in the constant `BASH_ASSIGNED`:** `_ REPLY OPTARG OPTIND OPTERR MAPFILE COPROC PIPESTATUS FUNCNAME LINENO RANDOM SRANDOM SECONDS EPOCHSECONDS EPOCHREALTIME PWD OLDPWD SHLVL HOSTNAME UID EUID PPID IFS HOME GROUPS HISTCMD`.
 
@@ -257,7 +258,7 @@ An expansion in a P2B suffix is segment-safe if it is one of these:
 
 #### 8.3.1 Parsing
 
-The file is parsed with `ast.parse`. If that fails → one drift `unparsable` for the file, at the error line (UNPARSE). Comments yield nothing. Docstrings yield nothing (DOCSKIP). A docstring is the first statement of a module, class or function, when it is a `str` constant.
+The file is parsed with `ast.parse`. If that fails → one drift `unparsable` for the file, at the parser's error line if it gives a positive one, otherwise at line 1 (UNPARSE). Comments yield nothing. Docstrings yield nothing (DOCSKIP). A docstring is the first statement of a module, class or function, when it is a `str` constant.
 
 #### 8.3.2 Modules
 
@@ -281,14 +282,14 @@ Each package above the target adds an `anc:` node, present or absent (E-ANC).
 **E-REL.** A relative import resolves, with rule `relative`, only in a file below `scripts/` whose directory has a tracked `__init__.py`. Each dot after the first goes up one directory. An import that reaches or passes the repository root, and any other relative import → drift `relative`.
 
 **Module names in strings.**
-- **T5** fires on a whitespace-delimited word of a non-docstring constant when T1 does not fire on that word and the word has the T4 pattern followed by a letter, `_`, `%` or `{`. It also fires on a last word that ends in the T4 pattern, when the constant is concatenated or formatted as in §8.3.3. **E-MOD-IMPORTLIB:** when the constant is wholly a dotted name below `scripts`, `bin`, `bootstrap` or `tests`, it resolves if it is the first argument of a call named `import_module` or `__import__` (steps 1 to 4 above), or the list or tuple element directly after `"-m"` (as in §8.2.4 step 5). Every other T5 word → drift `module-token`.
+- **T5** fires on a whitespace-delimited word of a non-docstring constant when neither T1 nor T1-TOP fires on that word and the word has the T4 pattern followed by a letter, `_`, `%` or `{`. It also fires on a last word that ends in the T4 pattern, when the constant is concatenated or formatted as in §8.3.3. **E-MOD-IMPORTLIB:** when the constant is wholly a dotted name below `scripts`, `bin`, `bootstrap` or `tests`, it resolves if it is the first argument of a call named `import_module` or `__import__` (steps 1 to 4 above), or the list or tuple element directly after `"-m"` (as in §8.2.4 step 5). Every other T5 word → drift `module-token`.
 - A call named `import_module` or `__import__` whose first argument is another constant name goes through steps 1 to 4. With a non-constant first argument → drift `module-token`.
 
 #### 8.3.3 Paths
 
-**Constants.** T1 (and T1-TOP) fires on each whitespace-delimited word of a non-docstring `str` or `bytes` constant. If the constant is an operand of `+` or `%`, or the receiver of `.format`, `.format_map` or `.join` → drift `nonliteral`. A word that is exactly `/dev/null` → no node (`dev-null`). Otherwise one leading `NAME=` or `--option=` is removed, and the word is decided as in §8.2.4 step 8 (P1). If neither T1 nor T5 fires and the whole constant meets T6 → drift `bare-name`, with the constant's value as `text`. A literal inside a path expression that gave an occurrence is already decided.
+**Constants.** T1 (and T1-TOP) fires on each whitespace-delimited word of a non-docstring `str` or `bytes` constant. If the constant is an operand of `+` or `%`, or the receiver of `.format`, `.format_map` or `.join` → drift `nonliteral`. A word that is exactly `/dev/null` → no node (`dev-null`). Otherwise one leading `NAME=` or `--option=` is removed, and the word is decided as in §8.2.4 step 8 (P1). If none of T1, T1-TOP and T5 fires and the whole constant meets T6 → drift `bare-name`, with the constant's value as `text`. A literal inside a path expression that gave an occurrence is already decided.
 
-**f-strings.** The literal pieces of an f-string are not constants. One drift `nonliteral` if a literal piece has a T1 text, a T4 text, or ends in `scripts.`, `bin.`, `bootstrap.` or `tests.`. Otherwise drift `p3-nonliteral` if a tainted value is directly followed by `/`. Otherwise drift `bare-name` if the text, with each value read as an expansion, ends in `/<name>` for a name that T6 knows.
+**f-strings.** The literal pieces of an f-string are not constants. One drift `nonliteral` if a literal piece has a T1 or T1-TOP text, a T4 text, or ends in `scripts.`, `bin.`, `bootstrap.` or `tests.`. Otherwise drift `p3-nonliteral` if a tainted value is directly followed by `/`. Otherwise drift `bare-name` if the text, with each value read as an expansion, ends in `/<name>` for a name that T6 knows.
 
 **Path expressions.** A path expression is the largest chain of these forms, and it gives at most one occurrence:
 - a constructor `Path`, `PurePath`, `PosixPath` or `PurePosixPath`, bare or on `pathlib`;
@@ -369,7 +370,7 @@ S2b adds these comment lines to `framework_consumer_files.txt`:
 
 The caller passes `_ir_exec.glob_to_regex`. The matches are the sorted tracked files that the glob matches. The digest is the SHA-256 of the matches joined by newlines, with one newline at the end, encoded as UTF-8 with `surrogateescape`.
 - **WH-OPEN** `withheld-shape`: a comment line that begins with `withheld` and has neither form. That includes a glob with no pin, a count with no digest, a malformed digest, and an empty reason.
-- **WH-SET** `withheld-set`: the path is not tracked, or the count or digest differs. `detail` then gives `n`, the digest and the full list of matches, so a human sees which file came or went.
+- **WH-SET** `withheld-set`: the path is not tracked, the count or digest differs, or the glob matches nothing, whatever the pin says (`n=0` is a well-formed pin). `detail` then gives `n`, the digest and the full list of matches, so a human sees which file came or went.
 
 ### 8.8 Detection-rule IDs (51)
 
@@ -595,8 +596,10 @@ The host is `scripts/framework/h.sh` unless the row names another.
 | SH-83k | RR | `T="$REPO_ROOT/scripts" ⏎ declare "A[$i]=x" B="$y" ⏎ "$T/x.sh"` | no node (p2); edge (p2) `scripts/x.sh` |  |
 | SH-85c |  | `eval "$c" ⏎ $(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claudetmp/$RANDOM/x ⏎ $(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claudetmp/$$/x` | drift (string-code); drift (p2b-safe); no node (p2); no node (p2b); no node (p2) |  |
 | SH-102d |  | `bash -c -o pipefail "$c" ⏎ bash -co pipefail "$c" ⏎ bash -c -eo pipefail "$c" ⏎ "$PY" -Ic"$c"` | drift (string-code) ×4 |  |
+| SH-102e |  | `su -c "$c" bob ⏎ runuser -u bob -c "$c"` | drift (string-code) ×2 |  |
 | SH-105c |  | `echo "${HOOK:-./x.sh}" "${HOOK:-x.sh}" "${HOOK:-bash 'x.sh'}" ${f%.sh}` | drift (opaque-body) ×3 |  |
 | SH-105d |  | `bash -c 'cd lib && ./x.sh --a' ⏎ eval "bash x.sh" ⏎ bash -c 'echo ok'` | drift (bare-name) ×2 |  |
+| SH-105e |  | `echo "${HOOK:=x.sh}" "${1:-x.sh}" "${A[0]:+x.sh}" "${A:-${B:-x.sh}}"` | drift (opaque-body) ×4 |  |
 | SH-106 |  | `echo "${D}_old/x.sh" ${D}_old/data.env "${X:-${D}_old/a}"` | drift (unclassified) ×2; drift (opaque-body) |  |
 | SH-107 |  | `echo ␀ ⏎ bash scripts/x.sh` | drift (unparsable) |  |
 
@@ -681,6 +684,7 @@ The host is `scripts/a.py` unless the row names another.
 | PY-71 |  | `Path(__file__).parents[-1] / "x.py" ⏎ Path(__file__).parents[True] / "x.py"` | drift (file-unconsumed) ×2 |  |
 | PY-72 |  | `X = "tests.py"` + `scripts/oversight/tests.py` | drift (module-token) |  |
 | PY-73 | `scripts/pkg/m.py` | `Path(__file__).parent.glob("*.sh") ⏎ H = Path(__file__).parents[1] ⏎ (H / "pkg").glob("*") ⏎ os.path.join(str(H), "x.py")` | drift (file-unconsumed); no node (p3); drift (p3-nonliteral); no node (p3); edge (p3) `scripts/x.py` |  |
+| PY-74 |  | `f"contract/{name}.md"` | drift (nonliteral) |  |
 
 ### 10.4 Prose rows
 
@@ -759,7 +763,7 @@ The `dynamic:` host is `scripts/framework/h.sh`, written `H` in the entries.
 | DY-18 | `W=/h ⏎ scripts/$W/x.sh` | `var · H · W · ["W=/h"] · not-code=work area` | drift (dyn-stale); drift (unclassified) |
 | DY-19 | `W=/h ⏎ eval "$c" ⏎ $W/x` | `var · H · W · ["W=/h"] · not-code=work area` | drift (dyn-var); drift (string-code); drift (unclassified) |
 
-For `withheld:` rows, `G` is `scripts/framework/*.sh`. In FT it matches `scripts/framework/foo.sh` and `scripts/framework/x.sh`. `PIN` is `(n=2; sha256=<digest of those two>)`, which the coder writes out in full.
+For `withheld:` rows, `G` is `scripts/framework/*.sh`. In FT it matches `scripts/framework/foo.sh` and `scripts/framework/x.sh`. `PIN` is `(n=2; sha256=<digest of those two>)`, which the coder writes out in full. `PIN0` is the same form with `n=0` and the digest of no match, that is, of a single newline.
 
 | id | line | outcome |
 |---|---|---|
@@ -773,6 +777,7 @@ For `withheld:` rows, `G` is `scripts/framework/*.sh`. In FT it matches `scripts
 | WH-08 | `# withheld: G (n=2) — dev only` | drift (withheld-shape) |
 | WH-09 | `# withheld: G (n=2; sha256=12ab) — dev only` | drift (withheld-shape) |
 | WH-10 | `# withheld: scripts/x.sh — ` | drift (withheld-shape) |
+| WH-11 | `# withheld: scripts/none/*.sh PIN0 — dev only` | drift (withheld-set) |
 
 ### 10.7 Tests
 
@@ -802,13 +807,13 @@ Every seed of ADR §11.2 and §11.7 and of `d7249ccff` §4 and §5 is a row abov
 | T6: a bare script file name (SH-87b, SH-100, PY-51, PY-52, PY-62) | drift | architect |
 | A region that cannot be lexed is always drift (SH-54, an r8 seed that was nothing) | drift | architect |
 | `trap` with an expansion makes the file's names unknown (SH-83h) | drift | architect |
-| A code operand with an expansion is drift without a `/` (SH-102 to SH-102d, SH-83c, SH-83d) | drift | this design |
+| A code operand with an expansion is drift without a `/` (SH-102 to SH-102e, SH-83c, SH-83d) | drift | this design |
 | A module prefix followed by an expansion or a format (SH-103, PY-63) | drift | this design |
 | T2 reads through a glob or a brace list (SH-79, SH-104) | drift | this design |
 | A step after a join, and `str(…)` of a bare anchor (PY-65, PY-68) | drift | this design |
 | A constructor with several arguments is a join of them, so `Path(ROOT, "x.py")` is an edge (PY-66). `Path(base, "scripts/x.py")` on an unknown base is an edge too, as `base / "scripts/x.py"` is (PY-18) | **looser** | architect, round 2 |
 | T2 also fires with plain text between the expansion and the `/` (SH-106) | drift | architect, round 2 |
-| T6 inside an operated `${…}` and inside a code string (SH-105c, SH-105d) | drift | this design |
+| T6 inside an operated `${…}` and inside a code string (SH-105c to SH-105e) | drift | this design |
 | A whole-file disqualifier also makes `RANDOM` and the like unsafe (SH-85c) | drift | this design |
 | A shell or prose file with a NUL byte (SH-107, PR-39) | drift | this design |
 | OPAQUE: a reference in an operated `${…}` or an arithmetic body (SH-81) | drift | R3 |
@@ -913,7 +918,7 @@ The evidence is the `install-refs-check` job log on the PR head: one `install-re
 | Gate | Check | Evidence |
 |---|---|---|
 | G-1 | `install-refs-check` is green | the context and the PASS line |
-| G-4 | #2636 N2: pinned `withheld:` sets | `C[WH-01]` to `C[WH-10]`; `M[M-WH-SET]`, `M[M-WH-OPEN]` |
+| G-4 | #2636 N2: pinned `withheld:` sets | `C[WH-01]` to `C[WH-11]`; `M[M-WH-SET]`, `M[M-WH-OPEN]` |
 | G-6 | #2637 L-1, shown again | `M[M-L1]`; `test_selfcheck_real_tree`; `test_selfcheck_rows[SC-14]`, `[SC-14b]`, `[SC-14c]`, `[SC-34]`; `test_d_self_refuses_unisolated` |
 | G-7 | #2637 C4: containment proven, or drift | `C[SH-04]`, `C[SH-04b]`, `C[SH-09]`, `C[SH-09b]`, `C[SH-09c]`; `M[M-P2B-SAFE]` |
 | G-8 | the holds | the PR body shows the live `blocked_by` edges of #2636 and #2637 to #2653, and that the PR carries no closing keyword for #2653, #2636 or #2637 |
@@ -951,7 +956,7 @@ The evidence is the `install-refs-check` job log on the PR head: one `install-re
 | MF-11, CR-4 to CR-6 | §8.8, §11 | `test_mutation_rule_bijection`; §11.4 |
 | MF-12, reserved words before an assignment | §8.2.6 | SH-92 |
 | The architect's rulings of rounds 1 and 2 (T2, T6, DEVNULL, `unset`, `trap`, `var` entries, normalised P1) | §8.2.3 to §8.2.6, §8.3.3, §8.5 | SH-54, SH-83f to SH-83h, SH-86d, SH-99 to SH-101, SH-106, PY-61, PY-66, PY-62, DY-18, DY-19; M-T6, M-DEVNULL |
-| R1, R2, R3 | §8.2.4 | SH-80 to SH-81b, SH-102 to SH-102d, SH-105b to SH-105d, SH-61, SH-62; M-STR-CODE, M-OPAQUE, M-E-MOD-M |
+| R1, R2, R3 | §8.2.4 | SH-80 to SH-81b, SH-102 to SH-102e, SH-105b to SH-105e, SH-61, SH-62; M-STR-CODE, M-OPAQUE, M-E-MOD-M |
 | TD-ESC-3, TD-ESC-5, MF-1 | §1, §3 | G-16 |
 
 ## 15. After the merge
@@ -969,7 +974,7 @@ The evidence is the `install-refs-check` job log on the PR head: one `install-re
 - Choose the grammar for each code root: `.py` is Python, `.sh` is shell. A file below `bin/` with no extension is shell, or Python if its first line names Python. Fail on any other kind.
 - Call `sourced_libraries` over all shell roots, then add every shell file that an `expands-to` names, then scan.
 - Write the `dynamic:` file and the `withheld:` lines. Use no count-only pins. Fill `target_third_party` from a measurement, for the architect's approval.
-- The architect measured about 41 `var` and 433 `occ` entries on the ship set at `a1f2c12b5`, 116 of the single occurrences in `bin/hos-cron`. The code-operand rule of §8.2.4 adds 17 occurrences on the whole tree to that. Before writing the file, report the count by rule. Reduce it first by source changes. Any further positive rule comes to the architect with a proof that it is exact. An `unparsable` drift has no exception: fix the file.
+- The architect measured about 41 `var` and 433 `occ` entries on the ship set at `a1f2c12b5`, 116 of the single occurrences in `bin/hos-cron`. On the whole tree, the code-operand rule of §8.2.4 adds 17 occurrences to that, T6 inside `${…}` and code strings adds 4, and T2 with plain text before the slash adds 2. Before writing the file, report the count by rule. Reduce it first by source changes. Any further positive rule comes to the architect with a proof that it is exact. An `unparsable` drift has no exception: fix the file.
 - Keep the entry file at `scripts/framework/install_refs_dynamic.txt`. `protected_surfaces.txt` covers `scripts/framework/**`, so every change to an entry needs a human approval. That is the control on a wrong `not-code` claim.
 - **Obligation on the S2b PR:** for a name whose value comes from outside the file (`read NAME`, `NAME="$1"`, the environment), the reason of its `var` entry says why the value is never a path in this repository. The pin on the bindings does not show the source.
 - Skip an absent `pkg:` or `anc:` node. Fail on a present one that does not ship.
@@ -989,13 +994,14 @@ The side of each condition follows the architect ruling of 2027-01-01. S2a-2 car
 ## 18. Known limits
 
 These forms give no occurrence. Each was checked against the rules above, and none is hidden by a passing test.
-- Text under a quoted heredoc delimiter, and single-quoted text outside a code string, is seen only through T1, T4 and T6. T6 sees it only when the text ends in the name of a tracked script. So `'$SCRIPT_DIR/data.env'` stored in a variable gives nothing where it is stored. The same holds for a quoted heredoc or here-string that feeds a shell or Python: it is scanned as text, not as code. So does an escaped `\$`.
+- Text under a quoted heredoc delimiter, and single-quoted text outside a code string, is seen only through T1, T1-TOP, T4 and T6. T6 sees it only when the text ends in the name of a tracked script. So `'$SCRIPT_DIR/data.env'` stored in a variable gives nothing where it is stored. The same holds for a quoted heredoc or here-string that feeds a shell or Python: it is scanned as text, not as code. So does an escaped `\$`.
 - A path built from pieces with no trigger, such as `"$A$B"` or `"/".join(["scripts", "data.json"])`.
 - A bare directory or package name with no `/` or `.`: `cd scripts`, `-m scripts`, `import scripts` in shell text, `cwd="scripts"`.
 - `"__file__"` as a string, and anchors that come from another module or from a container.
 - A join onto an unknown Python base when no literal part is in `D`, such as `base / "data.json"`. A tainted value in `%`, `.format` or `/=` is seen only when the text ends in a script name.
 - A word whose expansion has no `/` after it and whose literal text has no known directory, such as `"$NAME.sh"` or `"./$NAME.sh"`. A script name glued to an expansion with no slash (`"${D}x.sh"`, `f"{d}x.py"`) is the same case.
 - A file name with no directory, when it is not a `.sh` or `.py` name, has no extension, or stands inside a longer text. So `run("bash x.sh", shell=True)` in Python gives nothing: messages and usage text make a test of each word useless there. The same holds for a script name that no tracked file has (`./gone.sh`).
+- A command string for a program that is not in the table of §8.2.4, such as `ssh host "$c"`, and the long form `su --command "$c"`.
 - A reference to a directory gives no node, so the files in it are not reported.
 - A glob that hides the directory name itself, such as `scr*/data.env`.
 - T4, T5 and the prose capture know only their fixed directory names.
