@@ -16,6 +16,10 @@
 # findings, an unscannable file, or a scan that did not complete or could not be
 # read.
 #
+# A given empty folder or link to a folder named *.py is not entered: the gate
+# names it and fails. Any other folder, unreadable path or link that does not
+# end at a tracked file stops the run with exit 3 (lib/changeset.sh).
+#
 # Usage: ./security_scan.sh file.py [file2.py ...]
 #        ./security_scan.sh --diff <ref> | --step <n> | --staged | --all | --help
 #
@@ -44,7 +48,9 @@ is_suspended "security" && { print_suspended "security"; exit 0; }
 # shellcheck source=scripts/oversight/lib/changeset.sh
 source "$GATES_DIR/../lib/changeset.sh"
 
-hos_changeset_parse security_scan "$@" || exit $HOS_CHANGESET_EXIT
+# bandit does not enter these, and the coverage check below then names them.
+hos_changeset_parse_keep "skip-empty-dir skip-dir-link" \
+    security_scan "$@" || exit $HOS_CHANGESET_EXIT
 hos_changeset_summary security_scan
 
 FILES=()

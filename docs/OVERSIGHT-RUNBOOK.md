@@ -361,7 +361,14 @@ bash scripts/oversight/gates/dependency_audit.sh
 - A second, plain-text pass looks for keys with a known format in files the normal pass skips (`.svg`, `.lock`, paths containing `swagger`, comments in YAML and INI files, validation stamps).
 - Possible keys are no longer checked online, so a revoked key is still reported.
 - A large input gets more time (`GATE_TIMEOUT` plus 20 s per MiB), so a run can take longer.
-- Until a later change, the other gates still read the working copy with `--staged`.
+
+The other gates run tools on the files in the working copy, so they stop (exit 3) when that is not what you named (#2747). `run_gates.sh` then runs no gate at all, so run `secret_scan.sh` on its own if you need its answer.
+
+- `--staged` needs each staged file to be the same on disk. Stage or stash the change, or use `--diff HEAD` to check the working copy (before the first commit, pass the paths). A staged link must lead to an unchanged tracked file.
+- `--step` and ranges check today's working copy, not the end of the range. `--diff` refuses a merge given as `X^!`.
+- A path that can't be looked up stops the run, also `secret_scan.sh` with `--diff` or `--step`. Give search permission on the folder, or remove the link. This covers every tracked file, not only the changed ones.
+- A folder, an unreadable file, a pipe, or a link that does not end at a tracked file is refused: pass the files themselves. `bash_check` and `portability_check` report these as findings (exit 1).
+- Submodules, empty folders and links to folders are left out by name; `security_scan.sh` run on its own fails on an empty folder or a link to a folder whose name ends in `.py`. A broken link is left out too.
 
 All must exit 0 before proceeding. Fix any failures before the review chain.
 

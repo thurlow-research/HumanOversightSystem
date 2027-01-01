@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""changeset_logic.py — the missing-path classifier (#1759, Ruling I / TD-D15).
+"""changeset_logic.py — the Python half of lib/changeset.sh.
+
+`classify` is the missing-path classifier (#1759, Ruling I / TD-D15).
+`staged-differs`, `unreachable` and `diff-argument` stop a gate that reads the
+working copy when that is not what the selector names (#2747,
+docs/v0.7.0/TECHNICAL-DESIGN-2747-gate-input.md, section 2.4).
 
 `scripts/oversight/lib/changeset.sh` resolves a caller's selector (--diff,
 --step, --staged, or explicit paths) to a candidate file list, then filters it
@@ -44,33 +49,53 @@ CLI:
   Exit 1 = at least one fabricated. Exit 2 = the module itself could not run
   (the shell then treats every path as undecidable — degraded, never fatal:
   a broken classifier must not become a new way to fail a green PR).
+
+The other three are run as `python3 -I`. Unlike `classify`, a failure of
+theirs stops the gate.
+
+  changeset_logic.py staged-differs
+  changeset_logic.py unreachable [--index] [--no-follow]   # paths on stdin
+  changeset_logic.py diff-argument -- <arg>
+
+  `staged-differs` prints the staged paths whose working copy a gate would read
+  differently. `unreachable` prints the paths whose lookup is uncertain (no
+  search permission, a link loop above them); with --index also every tracked
+  path. Both read and print NUL-terminated names. Exit 0 = none, 1 = some,
+  2 = could not run. `diff-argument` exits 0 if <arg> names one comparison,
+  else 2 with the reason on stderr.
 """
 
 from __future__ import annotations
 
 import argparse
+import errno
+import hashlib
 import importlib.util
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 
-def _load_git_depth():
-    """Load the sibling lib/git_depth.py by file path.
+def _load(name: str, *parts: str):
+    """Load a sibling module by file path.
 
-    This module runs as a plain script (sys.path[0] = its own dir), so a
-    package import is not reliable here — same convention as
-    suspension_manager.py's `_load_audit_log()` and secret_scan_logic.py's
-    `_load_git_depth()`.
+    This module runs as a plain script, so a package import is not reliable
+    here. Loaded only by the commands that need it.
     """
-    path = Path(__file__).resolve().parent / "lib" / "git_depth.py"
-    spec = importlib.util.spec_from_file_location("hos_git_depth", path)
+    path = Path(__file__).resolve().parent.joinpath(*parts)
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-_GIT_DEPTH = _load_git_depth()
+def _load_input():
+    """The secret scan's collector: its git calls and strict patterns."""
+    return _load("hos_secret_scan_input", "gates", "secret_scan_input.py")
+
 
 _GIT_TIMEOUT = 30
 
@@ -140,7 +165,7 @@ def _classify_via_history(paths: list[str]) -> dict[str, str]:
         return states
 
     # Tier 4 — depth check (cached, at most once regardless of path count).
-    shallow = _GIT_DEPTH.is_shallow_repository()
+    shallow = _load("hos_git_depth", "lib", "git_depth.py").is_shallow_repository()
     for path in remaining:
         if shallow is True:
             states[path] = "shallow"
@@ -183,10 +208,190 @@ def _cmd_classify(args: argparse.Namespace) -> int:
     return 1 if fabricated else 0
 
 
+# ── The working copy against what the selector names (#2747) ─────────────────
+
+_SUBMODULE = "160000"
+_LINK = "120000"
+_FILE_MODES = ("100644", "100755")
+
+
+def _is_folder(path: bytes) -> bool:
+    """A real folder, not a link to one."""
+    return stat.S_ISDIR(os.lstat(path).st_mode)
+
+
+def _disk_bytes(path: bytes, link: bool) -> bytes | None:
+    """A link's text or a regular file's bytes; None when it is not that kind."""
+    if link:
+        return os.readlink(path) if stat.S_ISLNK(os.lstat(path).st_mode) else None
+    # Neither follow a link nor wait for a pipe.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        return handle.read() if stat.S_ISREG(os.fstat(fd).st_mode) else None
+
+
+def _is_blob(data: bytes | None, oid: str) -> bool:
+    """True if `data` is the content of the git blob `oid`."""
+    if data is None:
+        return False
+    algorithm = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
+    return algorithm(b"blob %d\0" % len(data) + data).hexdigest() == oid
+
+
+def _link_is_unchanged(top: bytes, link: bytes, target: bytes, index: dict, folders: set) -> bool:
+    """True if the link leads, in the index and on disk, to one unchanged file.
+
+    Each part is walked as written: `d/../a` is not `a` when `d` is missing.
+    """
+    if os.path.isabs(target):
+        return False
+    parts = link.split(b"/")[:-1] + target.split(b"/")
+    at: list = []
+    for number, part in enumerate(parts, 1):
+        last = number == len(parts)
+        if part in (b"", b".", b".."):
+            if last or (part == b".." and not at):
+                return False
+            if part == b"..":
+                at.pop()
+            continue
+        at.append(part)
+        name = b"/".join(at)
+        path = os.path.join(top, name)
+        if not last:
+            if name in index or name not in folders or not _is_folder(path):
+                return False
+            continue
+        entries = index.get(name, [])
+        if len(entries) != 1:
+            return False
+        mode, oid, stage = entries[0]
+        return stage == 0 and mode in _FILE_MODES and _is_blob(_disk_bytes(path, False), oid)
+    return False
+
+
+def _submodule_is_unchanged(top: bytes, name: bytes) -> bool:
+    """Real folders as far as the path exists. Its content is another repository."""
+    path = top
+    for part in name.split(b"/"):
+        path = os.path.join(path, part)
+        try:
+            if not _is_folder(path):
+                return False
+        except OSError as exc:
+            return exc.errno == errno.ENOENT
+    return True
+
+
+def _staged_differs() -> list:
+    """Staged paths whose working copy is not what is staged."""
+    collector = _load_input()
+    top = collector.find_top()
+    if top is None:
+        raise RuntimeError("not a git repository")
+    index = collector.read_index(top)
+    folders = set()
+    for name in index:
+        parent = os.path.dirname(name)
+        while parent and parent not in folders:
+            folders.add(parent)
+            parent = os.path.dirname(parent)
+
+    def unchanged(mode: str, oid: str, status: str, name: bytes) -> bool:
+        if status == "U" or not oid.strip("0"):
+            return False
+        if any(stage for _, _, stage in index.get(name, ())):
+            return False
+        if mode == _SUBMODULE:
+            return _submodule_is_unchanged(top, name)
+        parts = name.split(b"/")
+        for end in range(1, len(parts)):
+            if not _is_folder(os.path.join(top, *parts[:end])):
+                return False
+        data = _disk_bytes(os.path.join(top, name), mode == _LINK)
+        if data is None or not _is_blob(data, oid):
+            return False
+        return mode != _LINK or _link_is_unchanged(top, name, data, index, folders)
+
+    differs = []
+    for record in collector.raw_diff(["--cached"], []):
+        try:
+            same = unchanged(*record)
+        except OSError:
+            same = False
+        if not same:
+            differs.append(record[3])
+    return differs
+
+
+def _is_uncertain(path: bytes, follow: bool) -> bool:
+    """True if we can't tell whether a tool could open `path`."""
+    # lstat follows a link when the path ends in a slash.
+    path = path.rstrip(b"/") or b"/"
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        return exc.errno not in (errno.ENOENT, errno.ENOTDIR)
+    if follow and stat.S_ISLNK(info.st_mode):
+        try:
+            os.stat(path)
+        except OSError as exc:
+            return exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+    return False
+
+
+def _unreachable(given: list, with_index: bool, follow: bool) -> list:
+    paths = dict.fromkeys(given, follow)
+    if with_index:
+        collector = _load_input()
+        top = collector.find_top()
+        if top is None:
+            raise RuntimeError("not a git repository")
+        for name in collector.read_index(top):
+            # No link is followed for a path that only the index names.
+            paths.setdefault(name, False)
+    return [path for path, followed in paths.items() if _is_uncertain(path, followed)]
+
+
+def _answer(find) -> int:
+    """Print the names `find` returns, NUL-terminated. 0 = none, 1 = some, 2 = failed."""
+    try:
+        names = find()
+        sys.stdout.buffer.write(b"".join(name + b"\0" for name in names))
+        sys.stdout.flush()
+    except Exception as exc:  # noqa: BLE001 - a module failure is a defined exit code
+        print(f"changeset_logic: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    return 1 if names else 0
+
+
+def _cmd_staged_differs(args: argparse.Namespace) -> int:
+    return _answer(_staged_differs)
+
+
+def _cmd_unreachable(args: argparse.Namespace) -> int:
+    def find() -> list:
+        given = sys.stdin.buffer.read().split(b"\0")
+        if given.pop() != b"":
+            raise RuntimeError("the list of paths is cut short")
+        return _unreachable(given, args.index, not args.no_follow)
+
+    return _answer(find)
+
+
+def _cmd_diff_argument(args: argparse.Namespace) -> int:
+    try:
+        _load_input().check_diff_argument(args.arg)
+    except Exception as exc:  # noqa: BLE001 - anything unexpected refuses the argument
+        print(f"changeset_logic: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="The missing-path classifier for run_gates.sh's changeset "
-        "resolution (#1759, Ruling I)."
+        description="The Python half of lib/changeset.sh: the missing-path "
+        "classifier (#1759) and the working-copy checks (#2747)."
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_classify = sub.add_parser(
@@ -201,6 +406,19 @@ def main(argv: list[str] | None = None) -> int:
         "Omit for explicit mode.",
     )
     p_classify.set_defaults(func=_cmd_classify)
+    p_staged = sub.add_parser(
+        "staged-differs", help="Print the staged paths whose working copy differs."
+    )
+    p_staged.set_defaults(func=_cmd_staged_differs)
+    p_unreachable = sub.add_parser(
+        "unreachable", help="Read paths on stdin; print those whose lookup is uncertain."
+    )
+    p_unreachable.add_argument("--index", action="store_true", help="Also every tracked path.")
+    p_unreachable.add_argument("--no-follow", action="store_true", help="Follow no link.")
+    p_unreachable.set_defaults(func=_cmd_unreachable)
+    p_diff = sub.add_parser("diff-argument", help="Check a --diff argument.")
+    p_diff.add_argument("arg")
+    p_diff.set_defaults(func=_cmd_diff_argument)
     args = parser.parse_args(argv)
     return args.func(args)
 
