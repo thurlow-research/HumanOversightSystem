@@ -2,7 +2,7 @@
 
 **Role:** oversight-mechanism. When code decides whether a model's output is acceptable, the cheap models can go first and the expensive model only gets the work they failed. The verifier makes this safe against **false kills of the original**: a test that fails or flakes on the original code is never accepted, whichever tier wrote it. It does **not** make the cascade safe against invalid or brittle tests. A cheap tier's invalid test that passes the verifier is accepted, and the mutant never reaches the strong tier. Guarding against those needs the brittleness screen plus a type check (`the-acceptance-check-needs-a-brittleness-screen.md`). In the mutant-killing trial, a local → cloud → Sonnet cascade accepted as many kills as Sonnet alone, plus one, with about one seventh of the Claude calls.
 
-**Evidence strength:** one trial, one repository, 30 mutants, one round. The cascade was **simulated** from recorded attempts, not run live. It counts calls, not tokens.
+**Evidence strength:** one trial, one repository, 30 mutants, one round. The cascade was **simulated** from recorded attempts, and it counts calls, not tokens. The chain chosen on 2026-12-30 was later run live once, on 40 functions of another repository, with tokens counted (see the update of 2027-01-01).
 
 **First observed:** 2026-12-16, mutant-killing trial round 2 (human-proxy research for #2670). Follow-ups filed from it: seriatim#324 and seriatim#325.
 
@@ -51,12 +51,27 @@ The same simulation, over the 28 killable mutants (the two equivalent ones are l
 5. **Terra also "killed" a mutant that cannot be killed, and the checks accepted it.** `capture._apps_6` is one of the two equivalent mutants left out of the table. Terra's test replaced a constant of the module under test (`BLANKS`), so it tested changed code. The verifier and the brittleness screen both passed it. A live run does not know which mutants are equivalent, so it would count this test as a kill. Over all 30 mutants, the chosen chain has 29 tests accepted with 16 Terra calls, and Terra alone has 29 with 38. At most 27 of the 29 are valid. This invalid test came from the tier with the most accepted kills, so a stronger model does not replace the acceptance check. The check needs a rule against rebinding the module's constants (#2670).
 6. **A Hydrogen middle tier had the same accepted kills.** gpt-oss:20b → Hydrogen → Terra had 28 accepted with 17 Hydrogen calls and no Terra calls. Its valid coverage is also at most 27, because Hydrogen's `num_ctx.shared_name_6` kill is invalid too. Compared with it, the chosen chain makes fewer cloud calls (10 against 17) and 40 more local ones. Hydrogen's score is also an upper bound (see Limits). The recorded decision (#2670, 2026-12-30) does not say why gpt-oss:120b was preferred to Hydrogen, and the accepted-kill counts do not separate the two.
 
-**What this does not show.** The chain is simulated from recorded attempts and has not been run live. A follow-up experiment (seriatim#335) was built to run it on a larger sample. It was suspended before it made any model call, so it adds no evidence. The pattern was chosen on this one trial, and the trial cannot say which frontier model is best: Terra and Sonnet differ by one kill.
+**What this does not show.** In this trial, the chain is simulated from recorded attempts (the live run is in the next section). A follow-up experiment (seriatim#335) was built to run it on a larger sample. It was suspended before it made any model call, so it adds no evidence. The pattern was chosen on this one trial, and the trial cannot say which frontier model is best: Terra and Sonnet differ by one kill.
+
+## Update 2027-01-01: the first live run, and why the pattern isn't adopted yet
+
+The chosen chain was run live on 40 functions of this repository (273 mutants), against two identical runs of Terra alone. The pass marks were set before the run.
+
+| Run | Accepted kills | Terra calls | Terra tokens (input + output) | Invalid tests in the blind review |
+|---|---|---|---|---|
+| gpt-oss:20b → gpt-oss:120b → Terra | 260 (95%) | 23 | 372,469 | 4 of 10 |
+| Terra alone, first run | 245 (90%) | 74 | 1,161,239 | 6 of 10 |
+| Terra alone, second run | 244 (89%) | 74 | 1,159,563 | 2 of 10 |
+
+1. **The saving holds live, and in tokens.** The chain used 68% fewer Terra tokens than the average of the two Terra runs. The local models made 230 of its 260 accepted kills.
+2. **The accepted kills are not all good tests.** A blind review of 10 accepted tests per run found 4, 6 and 2 invalid ones. The mark was at most 10% for the chain, so it failed, and by the rule set beforehand the local models are not adopted.
+3. **The problem is not specific to the local models.** The two Terra runs average the same 40%. The samples are small, and the two identical Terra runs differ by 4 in 10, so this can't rank the runs.
+4. **What limits the cascade is the acceptance check,** as point 5 of the previous section says. A higher kill count doesn't show better tests: a model that must kill a mutant can write a test that nobody would want. The next step is a stronger check, and letting a model answer that a mutant isn't worth a test. Neither has been tried.
 
 ## Limits
 
 - One repository, one module family, 30 mutants, one round. One round gives no measure of run-to-run variance, so small differences in kill counts are unmeasured rather than known to be noise; read the counts as observed, not as rankings.
-- Simulated from recorded attempts. No cascade has been run live.
+- Simulated from recorded attempts, except for the one live run of 2027-01-01. The older cascades have not been run live.
 - Calls, not tokens. Local and Hydrogen costs are ignored. R0 on #2670 has to confirm the saving in tokens.
 - Sonnet and Haiku had no repository access (their scores are floors). Hydrogen's file confinement was by instruction only (its score is an upper bound).
 - The verifier is only as good as its acceptance check, and the hand check showed the screen misses some weak tests (`the-acceptance-check-needs-a-brittleness-screen.md`). The cascade inherits that gap: one invalid Hydrogen kill from the hand-check sample is among the 28 accepted kills of the older gpt-oss:20b → Hydrogen → Sonnet cascade, so its valid coverage is at most 27 of 28.
