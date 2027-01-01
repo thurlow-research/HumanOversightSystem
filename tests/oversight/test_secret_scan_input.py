@@ -699,11 +699,13 @@ _ALLOW = "allow" + "list secret"
     "comment", ["# pragma:\0" + _ALLOW, "#\0pragma: " + _ALLOW], ids=["after-colon", "after-hash"]
 )
 def test_nul_does_not_make_an_allowlist_comment(tool, repo, comment):
-    _put(repo, "a.py", f'k = "{_AWS}"  {comment}\n')
+    # The plain-text pass finds the AWS key anyway; the password needs the copy as given.
+    _put(repo, "a.py", f'k = "{_AWS}"  {comment}\n{_PASSWORD_LINE.rstrip()}  {comment}\n')
 
     res = _run(tool, repo, "a.py")
 
     _found(res, "a.py")
+    _found(res, "a.py", line=2)
     assert res.stdout.count("a.py:1 — ") == 1, _out(res)
 
 
@@ -1641,3 +1643,515 @@ def test_fallback_grep_that_cannot_be_trusted_fails(tool, repo, tmp_path, fallba
     path = f"{tmp_path / 'bin'}{os.pathsep}{fallback['PATH']}"
 
     _fails(_run(tool, repo, "ok.py", T_VENV_BIN=fallback["T_VENV_BIN"], PATH=path))
+
+
+# ── Allowlist comments and the exceptions list (#2747, slice S4) ─────────────
+
+_LIST = "contract/secret-scan-exceptions.txt"
+_OK_COMMENT = "# pragma: " + _ALLOW
+_NEXT_COMMENT = "# pragma: allow" + "list nextline secret"
+_EXCUSED_KEY = f'k = "{_AWS}"  {_OK_COMMENT}\n'
+_URL_LINE = f'u = "https://user:{_WORD}@host.example.test/x"  {_OK_COMMENT}\n'
+_NOT_EXCUSED = "An allowlist comment does not excuse a key with a known format."
+# name: (content, line of the key)
+_COMMENTED = {
+    "same.py": (_EXCUSED_KEY, 1),
+    "before.py": (f'{_NEXT_COMMENT}\nk = "{_AWS}"\n', 2),
+    "nl-nul.py": (f'x = 1\n{_NEXT_COMMENT}\0\nk = "{_AWS}"\n', 3),
+    "inside.py": (
+        b"# \xff\n" + _EXCUSED_KEY.encode().replace(b"pragma: allow", b"pragma: allow\0"),
+        2,
+    ),
+    "url.py": (_URL_LINE, 1),
+}
+
+
+@pytest.fixture(scope="module")
+def commented_runs(tool, tmp_path_factory):
+    root = _new_repo(tmp_path_factory.mktemp("commented") / "repo")
+    for name, (content, _) in _COMMENTED.items():
+        _add(root, f"s-{name}", content)
+        _put(root, name, content)
+    _put(root, "random.py", f'x = "{_RANDOM}"  {_OK_COMMENT}\n')
+    staged = _run(tool, root, "--staged")
+    return staged, _run(tool, root, *_COMMENTED, "random.py")
+
+
+@pytest.mark.parametrize("name", _COMMENTED)
+def test_comment_does_not_excuse_a_known_format(commented_runs, name):
+    staged, working = commented_runs
+    line = _COMMENTED[name][1]
+
+    _found(staged, f"s-{name}", "git object", line)
+    _found(working, name, line=line)
+    assert "random.py" not in working.stdout, _out(working)
+    assert _NOT_EXCUSED in working.stdout, _out(working)
+
+
+def test_detect_secrets_without_the_new_option_is_not_a_pass(tool, repo, tmp_path):
+    """A renamed or mistyped filter name is accepted silently; the marker has to show it."""
+    drop = (
+        'args=(); for a; do case "$a" in *is_line_allowlisted) unset "args[${#args[@]}-1]" ;; '
+        '*) args+=("$a") ;; esac; done\n'
+        f'exec "{_DS}" "${{args[@]}}"'
+    )
+    ds = _stub(tmp_path / "bin", "detect-secrets", drop)
+
+    res = _run(tool, repo, "ok.py", HOS_DETECT_SECRETS_BIN=str(ds))
+
+    _fails(res, "the raw pass did not report its marker file")
+
+
+def _id(root: Path, content: str | bytes) -> str:
+    data = content.encode() if isinstance(content, str) else content
+    return _git(root, "hash-object", "--no-filters", "--stdin", data=data)
+
+
+def _entry(root: Path, name: str, content: str | bytes, gap: str = " ") -> bytes:
+    return _id(root, content).encode() + gap.encode() + os.fsencode(name) + b"\n"
+
+
+def _excused_rows(res: subprocess.CompletedProcess) -> list[str]:
+    head = rf"^  (\d+) finding\(s\) excused by {re.escape(_LIST)}:\n((?:    .+\n)+)"
+    match = re.search(head, res.stdout, re.MULTILINE)
+    if not match:
+        return []
+    rows = [row.strip().split(" — ")[0] for row in match.group(2).splitlines()]
+    assert len(rows) == int(match.group(1)), _out(res)
+    return rows
+
+
+def _kept_rows(res: subprocess.CompletedProcess) -> list[str]:
+    match = re.search(r"potential secret\(s\) detected:\n((?:  \S.* — .+\n)+)", res.stdout)
+    return [row.strip().split(" — ")[0] for row in match.group(1).splitlines()] if match else []
+
+
+_NON_UTF8 = os.fsdecode(b"n\xff.py")
+_LISTED = {
+    "skipped.svg": f"<a>{_AWS}</a>\n",  # the normal pass does not read it
+    "comment.py": _EXCUSED_KEY,
+    "nul.py": f'é = "a\0\0b"\n{_EXCUSED_KEY}',
+    "with two  spaces.py": _EXCUSED_KEY,
+    _NON_UTF8: _EXCUSED_KEY,
+}
+_LISTED_ROWS = {
+    "skipped.svg:1",
+    "comment.py:1",
+    "nul.py:2",
+    "with two  spaces.py:1",
+    "n?.py:1",
+}
+
+
+def _listing_repo(root: Path, files: dict, *init: str) -> Path:
+    """Commit the files, then a list that names each of them."""
+    _new_repo(root, *init)
+    for name, content in files.items():
+        _add(root, name, content)
+    _commit(root)
+    entries = b"".join(_entry(root, name, content) for name, content in files.items())
+    # Comments, empty lines, a duplicate, an unused entry, no final line feed.
+    unused = _entry(root, "gone.py", "gone\n")
+    _add(root, _LIST, b"# why\n\n" + entries + entries + unused.rstrip(b"\n"))
+    _git(root, "update-index", "--chmod=+x", _LIST)
+    _commit(root, "list")
+    return root
+
+
+@pytest.fixture(scope="module")
+def listed_runs(tool, tmp_path_factory):
+    root = _listing_repo(tmp_path_factory.mktemp("listed") / "repo", _LISTED)
+    return {
+        "explicit": _run(tool, root, *(f"./{name}" for name in _LISTED)),
+        "all": _run(tool, root, "--all"),
+        "range": _run(tool, root, "--diff", "HEAD~2..HEAD"),
+    }
+
+
+@pytest.mark.parametrize("how", ["explicit", "all", "range"])
+def test_listed_key_passes_and_is_printed(listed_runs, how):
+    res = listed_runs[how]
+    source = " (git object)" if how == "range" else ""
+    rows = {row.replace(":", f"{source}:") for row in _LISTED_ROWS}
+    if how == "all":
+        rows.remove("skipped.svg:1")  # --all does not list that file type
+
+    assert res.returncode == 0, _out(res)
+    assert set(_excused_rows(res)) == rows, _out(res)
+    assert f"OK: no secrets detected ({len(rows)} excused)" in res.stdout, _out(res)
+    assert res.stdout.index("excused by") < res.stdout.index("OK: no secrets"), _out(res)
+    assert _NOT_EXCUSED not in res.stdout, _out(res)
+
+
+def test_listed_key_passes_in_a_sha256_repository(tool, tmp_path):
+    files = {"a.py": _EXCUSED_KEY}
+    root = _listing_repo(tmp_path / "s256", files, "--object-format=sha256")
+
+    res = _run(tool, root, "a.py")
+
+    _passes(res, None)
+    assert _excused_rows(res) == ["a.py:1"], _out(res)
+
+
+def test_entry_excuses_only_those_bytes_at_that_path_in_the_plain_pass(tool, repo):
+    password = _PASSWORD_LINE + _EXCUSED_KEY
+    bare = f'k = "{_AWS}"\n'  # both passes know it, and there is no comment
+    listed = {
+        "byte.py": _EXCUSED_KEY,
+        "path.py": _EXCUSED_KEY,
+        "pw.py": password,
+        "bare.py": bare,
+        "two.py": _EXCUSED_KEY,
+    }
+    entries = b"".join(_entry(repo, name, content) for name, content in listed.items())
+    entries += _entry(repo, "gap.py", _EXCUSED_KEY, gap="  ")
+    _add(repo, _LIST, entries)
+    _commit(repo)
+    _put(repo, "byte.py", _EXCUSED_KEY + "\n")
+    _put(repo, "other.py", _EXCUSED_KEY)  # the bytes of path.py
+    _put(repo, "gap.py", _EXCUSED_KEY)
+    _put(repo, "pw.py", password)
+    _put(repo, "bare.py", bare)
+    _add(repo, "two.py", _EXCUSED_KEY + "# staged\n")
+    _put(repo, "two.py", _EXCUSED_KEY)  # listed; the staged copy is not
+
+    res = _run(tool, repo, "byte.py", "other.py", "gap.py", "pw.py", "bare.py", "two.py")
+
+    _fails(res, _FOUND, _NOT_EXCUSED, _LIST, "pragma: " + _ALLOW, "<git blob id>")
+    _fails(res, "An entry covers the whole file, also a key that is not listed above, so read")
+    assert set(_kept_rows(res)) == {
+        "byte.py:1",
+        "other.py:1",
+        "gap.py:1",
+        "pw.py:1",  # the password: the normal pass
+        "bare.py:1",  # the key: the normal pass
+        "two.py (git object):1",
+    }, _out(res)
+    # bare.py:1 is the same row in both passes: it is kept, not listed as excused.
+    assert set(_excused_rows(res)) == {"pw.py:2", "two.py:1"}, _out(res)
+
+
+def test_staged_entry_counts_for_staged_only(tool, repo):
+    _add(repo, "a.py", _EXCUSED_KEY)
+    _put(repo, _LIST, _entry(repo, "a.py", _EXCUSED_KEY))
+
+    disk_only = _run(tool, repo, "--staged")
+    _git(repo, "add", _LIST)
+    staged = _run(tool, repo, "--staged")
+    other = _run(tool, repo, "a.py")
+
+    _found(disk_only, "a.py", "git object")
+    assert _excused_rows(staged) == ["a.py (git object):1"], _out(staged)
+    _passes(staged, None)
+    _found(other, "a.py")
+
+
+def test_without_detect_secrets_an_entry_excuses_nothing(tool, repo, fallback):
+    content = f'private_key = "{_AWS}"  {_OK_COMMENT}\n'
+    _add(repo, _LIST, _entry(repo, "a.py", content))
+    _add(repo, "a.py", content)
+    _commit(repo)
+
+    res = _run(tool, repo, "a.py", **fallback)
+
+    _fails(res, _FOUND, "a.py")
+
+
+def _flags(tool: Path, cwd: Path, *args: str) -> tuple[int, str, dict]:
+    """Run the collector alone: its status, its messages, and `excused` for each input."""
+    with tempfile.TemporaryDirectory() as out:
+        res = _collect(tool, cwd, Path(out), *args)
+        made = Path(out) / "inputs.json"
+        inputs = json.loads(made.read_text()) if made.exists() else []
+    flags = {f"{e['path']} ({e['source']})": e["excused"] for e in inputs}
+    said = res.stdout.decode(errors="replace")
+    assert _AWS not in said + res.stderr.decode(errors="replace")
+    return res.returncode, said, flags
+
+
+def _paths(folder: Path, *names: str) -> tuple[str, str]:
+    return "--paths-from", _nul_list(folder, *names)
+
+
+def test_file_outside_the_repository_is_never_excused(tool, repo, tmp_path):
+    _add(repo, _LIST, _entry(repo, "link/f.py", _EXCUSED_KEY))
+    _commit(repo)
+    _put(repo, "link/f.py", _EXCUSED_KEY)
+    _put(repo.parent, "outside/f.py", _EXCUSED_KEY)
+    (repo / "sub").mkdir()
+    (repo / "sub" / "link").symlink_to(repo.parent / "outside")
+    inside, outside = "../link/f.py", "link/f.py"  # both are reported as link/f.py
+
+    def _excused(*names: str) -> list[bool]:
+        return list(_flags(tool, repo / "sub", *_paths(tmp_path, *names))[2].values())
+
+    assert _excused(inside) == [True]
+    assert _excused(outside) == [False]
+    assert _excused(inside, outside) == [False]
+    assert _excused(outside, inside) == [False]
+
+
+def test_link_shares_an_entry_but_not_a_pragma(tool, repo, tmp_path):
+    target = f"no/{_AWS}\nx"  # the id is that of the text before line feeds are replaced
+    refused = f"no/pragma:{_AWS}"
+    (repo / "lnk").symlink_to(target)
+    (repo / "bad").symlink_to(refused)
+    _add(repo, _LIST, _entry(repo, "lnk", target) + _entry(repo, "bad", refused))
+    _commit(repo)
+
+    code, said, flags = _flags(tool, repo, *_paths(tmp_path, "lnk", "bad"))
+
+    assert (code, flags) == (1, {"lnk (link target)": True}), said
+    assert "cannot scan bad: the link target holds 'pragma:'" in said
+
+
+def test_list_is_read_from_head_or_the_index_at_the_top_only(tool, repo, tmp_path):
+    entry = _entry(repo, "a.py", _EXCUSED_KEY)
+    _add(repo, "a.py", _EXCUSED_KEY)
+    _add(repo, f"sub/{_LIST}", entry)
+    first = _commit(repo)
+    _put(repo, _LIST, entry)  # on disk only
+    args = _paths(tmp_path, "a.py")
+    assert _flags(tool, repo, *args)[2] == {"a.py (working copy)": False}
+    assert _flags(tool, repo / "sub", *_paths(tmp_path, "../a.py"))[2] == {
+        "a.py (working copy)": False
+    }
+
+    _git(repo, "add", _LIST)
+    _commit(repo, "list")
+
+    # A range that ends before the list was added still uses the list of HEAD.
+    assert _flags(tool, repo, f"--diff=HEAD~2..{first}")[2]["a.py (git object)"] is True
+
+
+def test_no_commit_and_no_repository_mean_no_exceptions(tool, tmp_path):
+    root = tmp_path / "unborn"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _add(root, "a.py", _EXCUSED_KEY)
+    _add(root, _LIST, _entry(root, "a.py", _EXCUSED_KEY))
+    plain = tmp_path / "plain"
+    _put(plain, "a.py", _EXCUSED_KEY)
+    _put(plain, _LIST, _entry(root, "a.py", _EXCUSED_KEY))
+    args = _paths(tmp_path, "a.py")
+
+    for folder in (root, plain):
+        code, said, flags = _flags(tool, folder, *args)
+        assert (code, flags) == (0, {"a.py (working copy)": False}), said
+    assert _flags(tool, root, "--staged")[2]["a.py (git object)"] is True
+
+
+_HEX = "0" * 40
+_BAD_LINES = {
+    "capitals": f"{'A' * 40} a.py\n",
+    "short": f"{'0' * 39} a.py\n",
+    "other-format": f"{'0' * 64} a.py\n",
+    "no-path": f"{_HEX} \n",
+    "no-space": f"{_HEX}\ta.py\n",
+    "only-spaces": "   \n",
+    "byte-order-mark": f"\ufeff{_HEX} a.py\n",
+    "key": f"{_AWS}\n",  # a line of the list is never printed
+    "cr": f"{_HEX} a.py\r\n",
+    "cr-comment": "# note\r\n",
+    "cr-empty": "\r\n",
+    "nul": f"{_HEX} a\0.py\n",
+    "nul-comment": "# no\0te\n",
+}
+
+
+def test_bad_line_in_the_list_stops_the_collector(tool, repo, tmp_path):
+    args = _paths(tmp_path, "ok.py")
+    for case, line in _BAD_LINES.items():
+        _add(repo, _LIST, "# first\n" + line)
+
+        code, said, _ = _flags(tool, repo, "--staged")
+
+        what = "holds a NUL" if "nul" in case else "line 2 cannot be read; it must be"
+        assert code == 2 and f"{_LIST} in the index" in said and what in said, (case, said)
+    _commit(repo)
+    code, said, _ = _flags(tool, repo, *args)
+    assert code == 2 and f"{_LIST} in HEAD holds a NUL" in said, said
+
+
+def _list_as(root: Path, kind: str) -> None:
+    """Put something that is not a regular file at the list's path."""
+    path = root / _LIST
+    path.parent.mkdir(exist_ok=True)
+    if kind == "link":
+        path.symlink_to("../ok.py")  # a clean target
+        _git(root, "add", _LIST)
+    elif kind == "folder":
+        _add(root, f"{_LIST}/x", "# x\n")
+    elif kind == "submodule":
+        head = _git(root, "rev-parse", "HEAD")
+        _git(root, "update-index", "--add", "--cacheinfo", f"160000,{head},{_LIST}")
+    else:
+        oid = _git(root, "hash-object", "-w", "--stdin", data=b"# x\n")
+        lines = "".join(f"100644 {oid} {stage}\t{_LIST}\n" for stage in (1, 2, 3))
+        _git(root, "update-index", "--index-info", data=lines.encode())
+
+
+@pytest.mark.parametrize("kind", ["link", "folder", "submodule", "conflict"])
+def test_list_that_is_not_a_regular_file_stops_the_collector(tool, repo, tmp_path, kind):
+    _list_as(repo, kind)
+    want = "is not a regular file, or has a merge conflict"
+
+    code, said, _ = _flags(tool, repo, "--staged")
+
+    assert code == 2 and f"{_LIST} in the index {want}" in said, said
+    if kind != "conflict":
+        _git(repo, "commit", "-q", "-m", kind)
+        code, said, _ = _flags(tool, repo, *_paths(tmp_path, "ok.py"))
+        assert code == 2 and f"{_LIST} in HEAD {want}" in said, said
+
+
+@pytest.mark.parametrize("how", ["clean", "nothing-to-scan", "no-detect-secrets"])
+def test_bad_list_fails_the_gate(tool, repo, fallback, how):
+    _add(repo, _LIST, "not an entry\n")
+    _commit(repo)
+    extra = fallback if how == "no-detect-secrets" else {}
+
+    res = _run(tool, repo, *(["ok.py"] if how != "nothing-to-scan" else ["--staged"]), **extra)
+
+    _fails(res, "line 1 cannot be read", "did not complete (status 2)")
+
+
+@pytest.mark.parametrize(
+    "when, then, want",
+    [
+        ("HEAD^{commit}", "exit 128", "rev-parse"),
+        ("ls-tree", "exit 1", "ls-tree"),
+        ("ls-tree", "printf x; exit 0", "ls-tree"),
+        ("ls-tree", r"printf 'x\0'; exit 0", "ls-tree"),
+        ("cat-file blob", "exit 128", f"{_LIST} in HEAD cannot be read: git cat-file"),
+        (
+            "--show-object-format",
+            "echo --show-object-format; exit 0",
+            "known object format; update git",
+        ),
+        ("--show-object-format", "exit 129", "rev-parse"),
+    ],
+    ids=["head", "ls-tree", "cut-short", "bad-record", "blob", "odd-format", "no-format"],
+)
+def test_git_failure_while_reading_the_list(tool, repo, tmp_path, when, then, want):
+    _add(repo, _LIST, "# empty\n")
+    _commit(repo)
+    real = shutil.which("git")
+    stub = f'case " $* " in *" {when}"*) {then} ;; esac\nexec "{real}" "$@"'
+    _stub(tmp_path / "bin", "git", stub)
+    args = _paths(tmp_path, "ok.py")
+    with tempfile.TemporaryDirectory() as out:
+        cmd = [_PY, "-I", str(tool / "gates" / "secret_scan_input.py"), "--out", out, *args]
+        env = _env(repo, PATH=_on_path(tmp_path / "bin"))
+        res = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True, timeout=45)
+
+    assert res.returncode == 2 and want in res.stdout, res.stdout + res.stderr
+
+
+def test_object_format_is_not_asked_without_a_list(tool, repo, tmp_path):
+    path = _git_stub(tmp_path / "bin", "--show-object-format", "exit 129")
+
+    _passes(_run(tool, repo, "ok.py", PATH=path), 1)
+
+
+# The report alone, on a made-up <dir>: which rows are excused, and the way out.
+
+
+def _report_of(tool: Path, folder: Path, excused: list, typed: dict, raw: dict):
+    """`typed` and `raw` map an input number to the lines that the pass reported."""
+    folder.mkdir()
+    inputs = []
+    for number, flag in enumerate(excused):
+        entry = {"path": f"f{number}.py", "source": "working copy", "size": 1}
+        inputs.append(entry if flag is None else {**entry, "excused": flag})
+    (folder / "inputs.json").write_text(json.dumps(inputs))
+    for scan, found in (("typed", typed), ("raw", raw)):
+        (folder / scan).mkdir()
+        results = {f"{scan}/marker.txt": [{"type": "T", "line_number": 1}]}
+        suffix, front = (".py", "") if scan == "typed" else (".txt", "x ")
+        for number, lines in found.items():
+            (folder / scan / f"{number}{suffix}").write_text(front + "v\nv\n")
+            results[f"{scan}/{number}{suffix}"] = [{"type": "T", "line_number": n} for n in lines]
+        (folder / f"{scan}.json").write_text(json.dumps({"results": results}))
+    cmd = [_PY, "-I", str(tool / "secret_scan_logic.py"), "filter", "--inputs", str(folder)]
+    return subprocess.run(
+        cmd, cwd=folder, env=_env(folder), capture_output=True, text=True, timeout=30
+    )
+
+
+@pytest.mark.parametrize(
+    "excused, typed, raw, kept, shown, way_out",
+    [
+        ([True], {}, {0: [1]}, [], ["f0.py:1"], False),
+        ([True], {0: [1]}, {0: [1]}, ["f0.py:1"], [], True),  # the same row in both
+        ([True], {0: [2]}, {0: [1]}, ["f0.py:2"], ["f0.py:1"], True),
+        ([True], {0: [1]}, {}, ["f0.py:1"], [], False),  # never for the normal pass
+        ([False], {}, {0: [1]}, ["f0.py:1"], [], True),
+        ([False], {0: [1]}, {}, ["f0.py:1"], [], False),
+        ([True, False], {1: [1]}, {0: [1]}, ["f1.py:1"], ["f0.py:1"], False),
+    ],
+    ids=["excused", "same-row", "other-row", "typed-only", "raw", "typed-unlisted", "two-inputs"],
+)
+def test_report_of_excused_findings(tool, tmp_path, excused, typed, raw, kept, shown, way_out):
+    res = _report_of(tool, tmp_path / "d", excused, typed, raw)
+
+    assert res.returncode == (1 if kept else 0), res.stdout + res.stderr
+    assert _kept_rows(res) == kept, res.stdout
+    assert _excused_rows(res) == shown, res.stdout
+    assert (_NOT_EXCUSED in res.stdout) is way_out, res.stdout
+    if shown and kept:
+        assert res.stdout.index("excused by") < res.stdout.index("GATE FAIL"), res.stdout
+    if way_out:
+        assert res.stdout.index(f"{kept[0]} — T") < res.stdout.index(_NOT_EXCUSED), res.stdout
+
+
+@pytest.mark.parametrize("flag", [None, "false", 0], ids=["missing", "text", "number"])
+def test_report_refuses_an_input_without_a_true_or_false_flag(tool, tmp_path, flag):
+    res = _report_of(tool, tmp_path / "d", [False, flag], {}, {})  # no finding needs it
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "GATE FAIL: could not use the scan results" in res.stdout, res.stdout
+
+
+def test_ok_line_counts_suppressed_before_excused(collected):
+    out, run_filter = collected
+    inputs = json.loads((out / "inputs.json").read_text())
+    (out / "inputs.json").write_text(json.dumps(inputs + [{**inputs[0], "excused": True}]))
+    (out / "raw" / "1.txt").write_text("x v\n")
+    (raw_copy,) = [p.name for p in (out / "raw").iterdir() if p.name.startswith("0.")]
+
+    res = run_filter(
+        {},
+        {
+            f"raw/{raw_copy}": [{"type": "Hex High Entropy String", "line_number": 2}],
+            "raw/1.txt": [{"type": "AWS Access Key", "line_number": 1}],
+        },
+    )
+
+    assert "OK: no secrets detected (1 suppressed, 1 excused)" in res.stdout, res.stdout
+
+
+def test_stage_zero_entry_beside_a_conflict_entry_is_refused(tool):
+    path = tool / "gates" / "secret_scan_input.py"
+    module: dict = {"__name__": "collector"}
+    exec(compile(path.read_bytes(), str(path), "exec"), module)
+    index = {_LIST.encode(): [("100644", _HEX, 0), ("100644", _HEX, 2)]}
+
+    with pytest.raises(module["Failed"], match="or has a merge conflict"):
+        module["read_exceptions"](index, True)
+
+
+@pytest.mark.parametrize("scan", ["raw", "typed"])
+def test_missing_marker_names_the_allowlist_filter_for_the_plain_pass(tool, tmp_path, scan):
+    folder = tmp_path / "d"
+    _report_of(tool, folder, [False], {}, {})
+    (folder / f"{scan}.json").write_text('{"results": {}}')
+    cmd = [_PY, "-I", str(tool / "secret_scan_logic.py"), "filter", "--inputs", str(folder)]
+
+    res = subprocess.run(
+        cmd, cwd=folder, env=_env(folder), capture_output=True, text=True, timeout=30
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert f"the {scan} pass did not report its marker file" in res.stdout, res.stdout
+    assert ("allowlist filter may still be on" in res.stdout) is (scan == "raw"), res.stdout

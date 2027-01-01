@@ -62,6 +62,9 @@ TWO FORMS
 `filter` reads one detect-secrets baseline on stdin. `filter --inputs <dir>` is
 what `secret_scan.sh` runs: the results of both passes over the copies that
 `gates/secret_scan_input.py` made, judged copy by copy, then deduplicated.
+There, a finding of the plain-text (`raw`) pass on an input that
+contract/secret-scan-exceptions.txt names is printed as excused and does not
+fail; the collector does the matching (#2747, design section 2.5).
 
 PURITY
 ------
@@ -525,12 +528,28 @@ def _cmd_filter(_args: argparse.Namespace) -> int:
     return _report(verifier, hidden, [(f"{f.path}:{f.line_number}", f.type) for f in kept])
 
 
+_WAY_OUT = """\
+  Remove a real key and revoke it. An allowlist comment does not excuse a key with a known format.
+  If it is a fake key that must stay, a human has to approve this line in contract/secret-scan-exceptions.txt:
+    <git blob id> <path from the top of the repository>
+  An entry covers the whole file, also a key that is not listed above, so read the whole file before approving it.
+  `git ls-files -s -- <file>` prints the id of a staged file. Stage the entry for --staged, or commit it for
+  every other selector; an entry that is only on disk has no effect. If the normal pass reads the file too,
+  each line with the key also needs the comment `pragma: allowlist secret`."""  # noqa: E501
+
+
 def _report(
     verifier: GitShaVerifier,
     suppressed: list[tuple[str, str, str]],
     kept: list[tuple[str, str]],
+    excused: Iterable[tuple[str, str]] = (),
+    way_out: bool = False,
 ) -> int:
-    """Print the outcome. `suppressed` and `kept` hold (place, type, ...) rows."""
+    """Print the outcome. The three lists hold (place, type, ...) rows.
+
+    Only `kept` fails. `way_out` adds what to do about a key with a known format.
+    """
+    excused = list(excused)
     # Print the environment diagnostic FIRST, ahead of the findings it explains.
     # Without it the gate fails on a required artifact naming only the artifact,
     # and the actual cause — a depth-1 CI checkout — is invisible.
@@ -550,14 +569,22 @@ def _report(
         print(f"  {len(suppressed)} finding(s) suppressed by a known-benign-shape rule:")
         for place, finding_type, reason in suppressed:
             print(f"    {place} — {finding_type} — {reason}")
+    if excused:
+        print(f"  {len(excused)} finding(s) excused by contract/secret-scan-exceptions.txt:")
+        for place, finding_type in excused:
+            print(f"    {place} — {finding_type}")
 
     if kept:
         print(f"GATE FAIL: {len(kept)} potential secret(s) detected:")
         for place, finding_type in kept:
             print(f"  {place} — {finding_type}")
+        if way_out:
+            print(_WAY_OUT)
         return 1
 
-    tail = f" ({len(suppressed)} suppressed)" if suppressed else ""
+    counts = [(len(suppressed), "suppressed"), (len(excused), "excused")]
+    parts = ", ".join(f"{number} {word}" for number, word in counts if number)
+    tail = f" ({parts})" if parts else ""
     print(f"OK: no secrets detected{tail}")
     return 0
 
@@ -589,20 +616,29 @@ def _filter_inputs(folder: Path, verifier: GitShaVerifier) -> int:
     inputs = json.loads((folder / "inputs.json").read_text(encoding="ascii"))
     kept: dict[tuple, tuple[str, str]] = {}
     suppressed: dict[tuple, tuple[str, str, str]] = {}
+    excused: dict[tuple, tuple[str, str]] = {}
+    # Input numbers, taken before duplicate rows are removed.
+    kept_inputs: set[int] = set()
+    excused_inputs: set[int] = set()
+    raw_kept = False
+    if not all(isinstance(entry.get("excused"), bool) for entry in inputs):
+        raise ValueError("inputs.json does not say what is excused")
 
     for scan in _PASSES:
         results = json.loads((folder / f"{scan}.json").read_text(encoding="utf-8"))["results"]
         marker = f"{scan}/marker.txt"
         # An empty result with exit 0 proves nothing; the marker does.
         if not results.get(marker):
-            raise ValueError(f"the {scan} pass did not report its marker file")
+            hint = "; the allowlist filter may still be on" if scan == "raw" else ""
+            raise ValueError(f"the {scan} pass did not report its marker file{hint}")
         for key, findings in sorted(results.items()):
             if key == marker:
                 continue
             match = _COPY_NAME.fullmatch(key)
             if not match or match.group(1) != scan or int(match.group(2)) >= len(inputs):
                 raise ValueError(f"the {scan} pass reported an unknown file")
-            entry = inputs[int(match.group(2))]
+            number = int(match.group(2))
+            entry = inputs[number]
             text = (folder / key).read_bytes().decode("utf-8", "replace")
             if scan == "raw":
                 text = text[2:]  # the "x " that the collector put in front
@@ -618,7 +654,14 @@ def _filter_inputs(folder: Path, verifier: GitShaVerifier) -> int:
             )
             for finding in found:
                 row = (entry["path"], entry["source"], finding.line_number, finding.type)
-                kept[row] = (_place(entry, finding.line_number), finding.type)
+                value = (_place(entry, finding.line_number), finding.type)
+                if scan == "raw" and entry["excused"]:
+                    excused[row] = value
+                    excused_inputs.add(number)
+                else:
+                    kept[row] = value
+                    kept_inputs.add(number)
+                    raw_kept = raw_kept or scan == "raw"
             for item in hidden:
                 line, kind = item.finding.line_number, item.finding.type
                 row = (entry["path"], entry["source"], line, kind)
@@ -628,6 +671,8 @@ def _filter_inputs(folder: Path, verifier: GitShaVerifier) -> int:
         verifier,
         [value for row, value in suppressed.items() if row not in kept],
         list(kept.values()),
+        [value for row, value in excused.items() if row not in kept],
+        raw_kept or bool(kept_inputs & excused_inputs),
     )
 
 

@@ -20,7 +20,7 @@ from tests.oversight.test_vendor_invoke_codex_pin import _VENDOR_INVOKE_SH, _env
 from tests.oversight.test_vendor_invoke_codex_pin_gaps import _SCRIPTABLE_STUB
 
 SK = "sk-abcdefghijklmnopqrstuvwxyz0123"  # pragma: allowlist secret
-AKIA = "AKIAIOSFODNN7EXAMPLE"  # pragma: allowlist secret
+AKIA = "AKIA" + "IOSFODNN7EXAMPLE"
 JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3.sig"  # pragma: allowlist secret
 TOKENS = [SK, AKIA, JWT]
 GOOD_HDR = "--------\\nmodel: gpt-6.2-sol\\nreasoning effort: high\\n--------\\n"

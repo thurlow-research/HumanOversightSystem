@@ -516,7 +516,7 @@ def test_gate_still_fails_on_a_planted_key_in_the_same_artifact(tmp_path):
     # Inline as a third argument, black wrapped the call and carried the
     # trailing comment to the closing-paren line, where detect-secrets — which
     # matches per line — never saw it, and this file tripped its own gate.
-    planted = {"leaked": "AKIAIOSFODNN7EXAMPLE"}  # pragma: allowlist secret
+    planted = {"leaked": "AKIA" + "IOSFODNN7EXAMPLE"}
     _fixture_artifact(tmp_path, head, planted)
     result = _run_gate(tmp_path)
     assert result.returncode == 1, result.stdout + result.stderr

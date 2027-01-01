@@ -7,8 +7,11 @@
 #   1. collect: secret_scan_input.py copies the bytes the selector names (git
 #      objects, working copies, link targets). It alone decides what is scanned.
 #   2. scan twice: the normal pass, and a plain-text pass for keys with a known
-#      format, which covers the files the normal pass skips without saying so.
-#   3. report: secret_scan_logic.py. A matching line is never printed.
+#      format, which covers the files the normal pass skips without saying so
+#      and ignores allowlist comments.
+#   3. report: secret_scan_logic.py. A matching line is never printed. Only an
+#      entry in contract/secret-scan-exceptions.txt excuses a finding of the
+#      plain-text pass (section 2.5); the grep fallback ignores the list.
 # Without detect-secrets, grep patterns are run over the same copies.
 #
 # Exit 0 = no secrets found, or NOT CHECKED (nothing to scan). Exit 1 =
@@ -221,11 +224,12 @@ if [[ $COUNT -eq 0 ]]; then
 elif [[ -n "$DETECT_SECRETS" ]]; then
     echo "=== detect-secrets ==="
     _scan_pass typed.json typed
-    # Known key formats only, with nothing skipped by name or content.
+    # Known key formats only, with nothing skipped by name, content or comment.
     _scan_pass raw.json \
         --disable-plugin Base64HighEntropyString --disable-plugin HexHighEntropyString \
         --disable-plugin KeywordDetector \
-        --disable-filter detect_secrets.filters.heuristic.is_indirect_reference raw
+        --disable-filter detect_secrets.filters.heuristic.is_indirect_reference \
+        --disable-filter detect_secrets.filters.allowlist.is_line_allowlisted raw
 
     # ── Step 3: report ───────────────────────────────────────────────────────
     # From the caller's folder: the head_sha rule asks git about the commit.

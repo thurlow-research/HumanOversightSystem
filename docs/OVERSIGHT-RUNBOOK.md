@@ -359,8 +359,21 @@ bash scripts/oversight/gates/dependency_audit.sh
 - `--diff` refuses a merge given as `X^!`; name one parent, `X^1..X`.
 - A folder argument fails, unless the folder is empty or a submodule. Merge conflicts and files that cannot be read fail too.
 - A second, plain-text pass looks for keys with a known format in files the normal pass skips (`.svg`, `.lock`, paths containing `swagger`, comments in YAML and INI files, validation stamps).
+- An allowlist comment (`pragma: allowlist secret`) excuses a password or a random string, but not a key with a known format, and not a password inside a URL (user and password written before the host name). See below.
 - Possible keys are no longer checked online, so a revoked key is still reported.
 - A large input gets more time (`GATE_TIMEOUT` plus 20 s per MiB), so a run can take longer.
+
+**A fake key that must stay.** Remove a real key and revoke it. For a fake one, add a line to `contract/secret-scan-exceptions.txt`; the file is protected, so a human has to approve it.
+
+- One entry per line: the git blob id, one space, the path from the top of the repository (`<id> tests/fixtures/fake.py`). Empty lines and lines that start with `#` are ignored. Any other line, a NUL or a Windows line end fails the scan.
+- `git ls-files -s -- <file>` prints the id of the staged file, and `git hash-object --no-filters <file>` that of the working copy. If the two differ, each needs its own entry.
+- Stage the entry for `--staged`, or commit it for every other selector (they read the list from `HEAD`). An entry that is only on disk has no effect.
+- Any edit of the file ends the entry.
+- An entry covers the whole file, also keys that the report does not list, so the approver must read the file.
+- The entry covers the plain-text pass only. If the normal pass reads the file too, each line with the key also needs the comment.
+- A key in a `.json` file (no comments) or in the text of a link may have no way out.
+- Without detect-secrets, entries excuse nothing; a list that can't be read still fails.
+- Limit: some known formats are found only in a certain form. An AWS secret access key without quotes is missed if any comment follows it on the line.
 
 The other gates run tools on the files in the working copy, so they stop (exit 3) when that is not what you named (#2747). `run_gates.sh` then runs no gate at all, so run `secret_scan.sh` on its own if you need its answer.
 
