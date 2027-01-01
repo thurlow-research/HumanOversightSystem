@@ -144,3 +144,16 @@ Text for names without control characters stays the same. Add one parametrised t
 
 A classifier answer with status 0 but fewer lines than missing paths counts as "could not run", so that no path leaves the
 list silently (an addition to ruling A5).
+
+## Round 2: fixes from the first review
+
+```
+1. changeset_logic.py: compare a file in pieces, never whole in memory. An empty path is uncertain.
+2. lib/changeset.sh: name at most 20 paths, then "and N more". Say what to do when a helper can't run.
+3. security_scan.sh: name a folder that is not *.py and is left out.
+4. docs/OVERSIGHT-RUNBOOK.md: which selectors look up every tracked path; exit 3 for a refused link with --staged; files
+   that git converts on checkout.
+5. lib/changeset.sh, _hcs_git_diff: --no-renames. A rename hid the old path of a file that was removed from the index, so
+   the lookup never saw it.
+6. tests: the surviving mutants of round 1, and each of the points above.
+```

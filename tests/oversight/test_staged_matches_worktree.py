@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import resource
 import shutil
 import socket
 import subprocess
@@ -455,16 +456,57 @@ def _t_folder(root):
     (root / "d" / "a.sh").mkdir()
 
 
+def _t_pipe(root):
+    _t_deleted(root)
+    os.mkfifo(root / "d" / "a.sh")
+
+
 def _t_uncached(root):
     _git(root, "rm", "-q", "--cached", "d/a.sh")
 
 
-@pytest.mark.parametrize("how", [_t_changed, _t_deleted, _t_folder, _t_uncached])
+@pytest.mark.parametrize("how", [_t_changed, _t_deleted, _t_folder, _t_pipe, _t_uncached])
 def test_staged_link_with_a_differing_target_is_refused(tool, repo, how):
     _linked_repo(repo)
     how(repo)
 
     _refused_staged(_parse(tool, repo, "--staged"), "l.sh")
+
+
+def test_staged_file_replaced_by_a_pipe_is_refused_without_waiting(tool, repo):
+    _add(repo, "a.sh")
+    (repo / "a.sh").unlink()
+    os.mkfifo(repo / "a.sh")
+    lib = str(tool / "lib" / "changeset.sh")
+    # timeout(1) ends the whole process group, so a hang fails here and leaves nothing behind.
+    run = ["-c", 'exec timeout 30 bash -c "$@"', "_", _PARSE, "_", lib]
+
+    _refused_staged(_bash(repo, [*run, "hos_changeset_parse", "t", "--staged"]), "a.sh")
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["file", "link-target"])
+def test_staged_file_grown_huge_is_refused_without_being_read(tool, repo, linked):
+    if linked:
+        _linked_repo(repo)
+        name, grown = b"l.sh", repo / "d" / "a.sh"
+    else:
+        _add(repo, "a.sh")
+        name, grown = b"a.sh", repo / "a.sh"
+    os.truncate(grown, 3 << 30)  # sparse
+
+    def limit():
+        resource.setrlimit(resource.RLIMIT_AS, (1 << 29, 1 << 29))
+
+    res = subprocess.run(
+        [sys.executable, "-I", str(tool / "changeset_logic.py"), "staged-differs"],
+        cwd=repo,
+        env=_env(repo),
+        capture_output=True,
+        timeout=30,
+        preexec_fn=limit,
+    )
+
+    assert (res.returncode, res.stdout) == (1, name + b"\0"), res.stderr
 
 
 def test_staged_link_to_an_untracked_file_is_refused(tool, repo):
@@ -514,6 +556,13 @@ def test_staged_link_through_a_folder_with_a_conflicted_entry(tool, repo):
     _refused_staged(_parse(tool, repo, "--staged"), "l.sh")
 
 
+def _index_link_disk_file(root):
+    """`mid` is a link in the index and a file with the same bytes on disk."""
+    _git(root, "update-index", "--add", "--cacheinfo", f"120000,{_blob(root, 'a.sh')},mid")
+    _commit(root)
+    _put(root, "mid", "a.sh")
+
+
 _BAD_TARGETS = {
     "absolute": lambda r: str(r / "a.sh"),
     # read as a relative path this would be the tracked a.sh
@@ -526,6 +575,9 @@ _BAD_TARGETS = {
     "slash": lambda r: "a.sh/",
     "slash-dot": lambda r: "a.sh/.",
     "itself": lambda r: "l.sh",
+    # `u` is on disk only
+    "untracked-dotdot": lambda r: ((r / "u").mkdir(), "u/../a.sh")[1],
+    "index-link-disk-file": lambda r: (_index_link_disk_file(r), "mid")[1],
     "above-the-top": lambda r: "../repo/a.sh",
 }
 
@@ -686,6 +738,34 @@ def _locked_untouched(tool, root):
     return ("--diff", "HEAD")
 
 
+def _locked_uncached(tool, root):
+    _add(root, "d/a.sh")
+    _commit(root)
+    _git(root, "rm", "-q", "--cached", "d/a.sh")
+    return ("--diff", "HEAD")
+
+
+def _locked_uncached_copy(tool, root):
+    args = _locked_uncached(tool, root)
+    _add(root, "clean.sh")  # identical, so git would pair the two as a rename
+    return args
+
+
+def _locked_untouched_step(tool, root):
+    _add(root, "d/a.sh")
+    _commit(root)
+    _add(root, "b.sh")
+    return _commit_as_step(tool, root)
+
+
+# These use --diff HEAD, so a clean file staged beside them is in the list too.
+_LOCKED_BESIDE = [
+    _locked_committed,
+    _locked_staged_new,
+    _locked_rename,
+    _locked_untouched,
+    _locked_uncached,
+]
 _LOCKED = [
     _locked_committed,
     _locked_staged_new,
@@ -694,16 +774,21 @@ _LOCKED = [
     _locked_range,
     _locked_step,
     _locked_untouched,
+    _locked_uncached,
+    _locked_uncached_copy,
+    _locked_untouched_step,
 ]
 
 
 @not_root
-@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside"])
-@pytest.mark.parametrize("setup", _LOCKED)
+@pytest.mark.parametrize(
+    "setup,beside",
+    [(s, False) for s in _LOCKED] + [(s, True) for s in _LOCKED_BESIDE],
+)
 def test_folder_without_search_permission_stops_every_run(tool, repo, setup, beside):
     args = setup(tool, repo)
-    if beside and args == ("--diff", "HEAD"):
-        _add(repo, "clean.sh")
+    if beside:  # its own content, so git does not pair it with a removed file
+        _add(repo, "clean.sh", _SH + "echo nothing like the other file\n" * 5)
     (repo / "d").chmod(0)
 
     for gate in ("bash_check", "run_gates", "secret_scan"):
@@ -806,6 +891,17 @@ def test_lookup_of_typed_paths_needs_no_other_file_and_no_git(repo, tmp_path):
     assert (res.returncode, res.stdout) == (1, b"loop/x\0"), res.stderr
 
 
+@pytest.mark.parametrize(
+    "data,status,out",
+    [(b"ok.sh", 2, b""), (b"ok.sh\0x", 2, b""), (b"\0", 1, b"\0")],
+    ids=["no-nul", "cut-short", "empty-path"],
+)
+def test_lookup_of_a_malformed_list(repo, data, status, out):
+    res = _unreachable(repo, _OVERSIGHT / "changeset_logic.py", data=data)
+
+    assert (res.returncode, res.stdout) == (status, out), res.stderr
+
+
 # ── Which --diff arguments ───────────────────────────────────────────────────
 
 
@@ -827,6 +923,9 @@ def test_diff_of_a_merge_without_a_parent_is_refused(tool, repo, ref):
         res = _gate(tool, gate, repo, "--diff", ref)
         assert res.returncode == 3 and "GATE PASS" not in res.stdout, _out(res)
         assert "NOT CHECKED" not in res.stdout and res.stderr.strip(), _out(res)
+    # The secret scan checks a merge's diff itself, so the selector lets it through.
+    res = _parse(tool, repo, "--diff", ref, fn="hos_changeset_selector")
+    assert res.returncode == 0 and "cannot use" not in res.stderr, _out(res)
 
 
 @pytest.mark.parametrize("clone", [False, True], ids=["first-commit", "depth-1"])
@@ -897,6 +996,48 @@ def test_incomplete_helper_answer_is_exit_3(tool, repo, tmp_path, cmd, args, rc,
 
     assert res.returncode == 3, _out(res)
     assert "GATE PASS" not in res.stdout and "NOT CHECKED" not in res.stdout, _out(res)
+
+
+def test_helper_answer_that_cannot_be_opened_is_exit_3(tool, repo, tmp_path):
+    _changed(repo)
+    # The stand-in removes the file its answer goes to, then reports success.
+    body = (
+        'for a in "$@"; do [ "$a" = staged-differs ] && '
+        '{ rm -f "$(readlink /proc/$$/fd/1)"; exit 0; }; done\nexec "$real" "$@"'
+    )
+    path = _stub(tmp_path / "s" / "bin", "python3", body)
+
+    res = _gate(tool, "bash_check", repo, "--staged", PATH=path)
+
+    assert res.returncode == 3, _out(res)
+    assert "could not compare the staged version" in res.stderr, _out(res)
+    assert "GATE PASS" not in res.stdout, _out(res)
+
+
+@pytest.mark.parametrize("args", [("--diff", "HEAD"), ("--staged",), ("a.sh",)])
+def test_helper_that_cannot_run_is_said_so(tool, repo, tmp_path, args):
+    _add(repo, "a.sh")
+    path = _stub(tmp_path / "s" / "bin", "python3", "exit 127")
+
+    res = _parse(tool, repo, *args, PATH=path)
+
+    assert res.returncode == 3, _out(res)
+    assert "Check that python3 and git run" in res.stderr and "127" in res.stderr, _out(res)
+    assert "cannot use" not in res.stderr, _out(res)
+
+
+@pytest.mark.parametrize("count", [20, 23])
+def test_long_list_of_names_is_cut_after_twenty(tool, repo, count):
+    names = [f"dir{n:02d}" for n in range(count)]
+    for name in names:
+        _put(repo, f"{name}/f")
+
+    res = _parse(tool, repo, *names)
+
+    _refused(res, _CHECK_MSG, *names[:20])
+    assert ("and 3 more" in res.stderr) == (count == 23), _out(res)
+    assert ("more" in res.stderr.split("Each is")[0]) == (count == 23), _out(res)
+    assert not any(n in res.stderr for n in names[20:]), _out(res)
 
 
 @pytest.mark.parametrize(
@@ -976,7 +1117,9 @@ def test_temporary_file_that_cannot_be_made_or_written_is_exit_3(
 
 
 @pytest.mark.parametrize(
-    "rc,out", [(1, ""), (1, "deleted\\tgone.sh\\n"), (2, ""), (3, ""), (139, "")]
+    "rc,out",
+    [(0, ""), (0, "deleted\\tgone.sh\\n"), (1, ""), (1, "deleted\\tgone.sh\\n")]
+    + [(2, ""), (3, ""), (139, "")],
 )
 def test_failing_classifier_leaves_no_path_unnamed(tool, repo, tmp_path, rc, out):
     _add(repo, "a.sh")
@@ -1141,11 +1284,13 @@ def test_submodule_named_like_a_module_is_left_out_and_not_read(tool, repo, gate
 
 
 @_has("flake8")
-@pytest.mark.parametrize("how", ["staged", "typed"])
+@pytest.mark.parametrize("how", ["staged", "diff", "typed"])
 def test_error_beside_a_submodule_is_still_reported(tool, repo, how):
     _submodule(repo, "pkg.py", inner=_BAD_PY)
     _add(repo, "beside.py", "import os\n")
-    args = ("--staged",) if how == "staged" else ("pkg.py", "beside.py")
+    args = _select(tool, repo, how, "pkg.py")
+    if how == "typed":
+        args += ("beside.py",)
 
     res = _gate(tool, "lint_check", repo, *args)
 
@@ -1197,6 +1342,19 @@ def test_runner_leaves_a_link_to_a_folder_out_of_the_security_scan(tool, repo):
     assert res.returncode == 0 and "GATE NOT RUN" in res.stdout, _out(res)
     assert "run_gates: left out (link to a folder): pkg.py" in res.stdout, _out(res)
     assert _MARKER not in res.stdout + res.stderr, _out(res)
+
+
+def test_security_scan_names_the_other_folders_it_leaves_out(tool, repo):
+    (repo / "hollow").mkdir()
+    _put(repo, "d/f")
+    (repo / "way").symlink_to("d")
+
+    res = _gate(tool, "security_scan", repo, "hollow", "way/")
+
+    assert res.returncode == 0, _out(res)
+    assert "security_scan: left out (empty folder): hollow" in res.stdout, _out(res)
+    assert "security_scan: left out (link to a folder): way/" in res.stdout, _out(res)
+    assert "GATE PASS" not in res.stdout, _out(res)
 
 
 @pytest.mark.parametrize("how", ["diff", "step", "typed"])
@@ -1292,6 +1450,16 @@ def test_selector_keeps_a_broken_link(tool, repo):
 
     assert res.returncode == 0 and _files(res) == ["l.sh"], _out(res)
     assert "broken link" not in res.stderr, _out(res)
+
+
+@pytest.mark.skipif(not _DS, reason="needs detect-secrets")
+@pytest.mark.parametrize("how", ["diff", "typed"])
+def test_secret_scan_reads_the_text_of_a_broken_link(tool, repo, how):
+    _link(repo, "l.sh", "AKIA" + "QWERTYUIOPASDFGH")  # built here: no key in this file
+
+    res = _gate(tool, "secret_scan", repo, *_select(tool, repo, how, "l.sh"))
+
+    assert res.returncode == 1 and "potential secrets detected" in res.stdout, _out(res)
 
 
 # ── Printed paths and arguments carry no control characters ──────────────────

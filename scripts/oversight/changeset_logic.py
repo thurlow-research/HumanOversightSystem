@@ -213,6 +213,7 @@ def _cmd_classify(args: argparse.Namespace) -> int:
 _SUBMODULE = "160000"
 _LINK = "120000"
 _FILE_MODES = ("100644", "100755")
+_CHUNK = 1 << 20
 
 
 def _is_folder(path: bytes) -> bool:
@@ -220,22 +221,37 @@ def _is_folder(path: bytes) -> bool:
     return stat.S_ISDIR(os.lstat(path).st_mode)
 
 
-def _disk_bytes(path: bytes, link: bool) -> bytes | None:
-    """A link's text or a regular file's bytes; None when it is not that kind."""
+def _blob_hash(oid: str, size: int):
+    """The hash of a git blob of `size` bytes, ready for its content."""
+    algorithm = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
+    return algorithm(b"blob %d\0" % size)
+
+
+def _disk_is_blob(path: bytes, link: bool, oid: str) -> bool:
+    """True if a link's text or a regular file's bytes are the git blob `oid`."""
     if link:
-        return os.readlink(path) if stat.S_ISLNK(os.lstat(path).st_mode) else None
+        if not stat.S_ISLNK(os.lstat(path).st_mode):
+            return False
+        text = os.readlink(path)
+        digest = _blob_hash(oid, len(text))
+        digest.update(text)
+        return digest.hexdigest() == oid
     # Neither follow a link nor wait for a pipe.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as handle:
-        return handle.read() if stat.S_ISREG(os.fstat(fd).st_mode) else None
-
-
-def _is_blob(data: bytes | None, oid: str) -> bool:
-    """True if `data` is the content of the git blob `oid`."""
-    if data is None:
-        return False
-    algorithm = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
-    return algorithm(b"blob %d\0" % len(data) + data).hexdigest() == oid
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        digest = _blob_hash(oid, info.st_size)
+        left = info.st_size
+        # In pieces: a large file is never held in memory.
+        while left >= 0:
+            chunk = handle.read(_CHUNK)
+            if not chunk:
+                break
+            left -= len(chunk)
+            digest.update(chunk)
+    return left == 0 and digest.hexdigest() == oid
 
 
 def _link_is_unchanged(top: bytes, link: bytes, target: bytes, index: dict, folders: set) -> bool:
@@ -266,7 +282,7 @@ def _link_is_unchanged(top: bytes, link: bytes, target: bytes, index: dict, fold
         if len(entries) != 1:
             return False
         mode, oid, stage = entries[0]
-        return stage == 0 and mode in _FILE_MODES and _is_blob(_disk_bytes(path, False), oid)
+        return stage == 0 and mode in _FILE_MODES and _disk_is_blob(path, False, oid)
     return False
 
 
@@ -308,10 +324,10 @@ def _staged_differs() -> list:
         for end in range(1, len(parts)):
             if not _is_folder(os.path.join(top, *parts[:end])):
                 return False
-        data = _disk_bytes(os.path.join(top, name), mode == _LINK)
-        if data is None or not _is_blob(data, oid):
+        path = os.path.join(top, name)
+        if not _disk_is_blob(path, mode == _LINK, oid):
             return False
-        return mode != _LINK or _link_is_unchanged(top, name, data, index, folders)
+        return mode != _LINK or _link_is_unchanged(top, name, os.readlink(path), index, folders)
 
     differs = []
     for record in collector.raw_diff(["--cached"], []):
@@ -326,6 +342,8 @@ def _staged_differs() -> list:
 
 def _is_uncertain(path: bytes, follow: bool) -> bool:
     """True if we can't tell whether a tool could open `path`."""
+    if not path:
+        return True
     # lstat follows a link when the path ends in a slash.
     path = path.rstrip(b"/") or b"/"
     try:

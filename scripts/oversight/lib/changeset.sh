@@ -127,19 +127,22 @@ _hcs_join_comma() {
 # A name from the PR, safe to print: control characters become "?".
 _hcs_show() { printf '%s' "${1//[[:cntrl:]]/?}"; }
 
-# _hcs_show_list <path ...> — safe names, joined with ", ".
+# _hcs_show_list <path ...> — the first 20 names, safe and joined with ", ",
+# then how many more there are.
 _hcs_show_list() {
-    local shown=() p
-    for p in "$@"; do
+    local shown=() p more=""
+    [[ $# -le 20 ]] || more=" and $(($# - 20)) more"
+    for p in "${@:1:20}"; do
         shown+=("$(_hcs_show "$p")")
     done
     _hcs_join_comma "${shown[@]}"
+    printf '%s' "$more"
 }
 
 # _hcs_mktemp <label> — sets _HCS_TMP to a new temporary file.
 _hcs_mktemp() {
     if ! _HCS_TMP="$(mktemp)"; then
-        _hcs_fatal "$1" 3 "could not create a temporary file"
+        _hcs_fatal "$1" 3 "could not create a temporary file. Check that the temporary folder exists and has space."
         return 1
     fi
 }
@@ -185,7 +188,7 @@ _hcs_check_paths() {
     if $complete && [[ $rc -eq 1 && ${#_HCS_READ[@]} -gt 0 ]]; then
         _hcs_fatal "$label" 3 "${before}$(_hcs_show_list "${_HCS_READ[@]}")${after}"
     else
-        _hcs_fatal "$label" 3 "$failed"
+        _hcs_fatal "$label" 3 "$failed (exit $rc). Check that python3 and git run and that the temporary folder has space."
     fi
     return 1
 }
@@ -437,10 +440,12 @@ _hcs_apply_selector() {
 }
 
 # _hcs_git_diff <arg ...> — the listing call, with the settings the secret
-# scan's collector uses: no replace refs, grafts, file monitor or relative paths.
+# scan's collector uses: no replace refs, grafts, file monitor or relative paths,
+# and no rename pairs. A pair is listed by its new name only, so an old name
+# still on disk (git rm --cached) would never be looked up.
 _hcs_git_diff() {
     GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null \
-        git -c core.fsmonitor=false -c advice.graftFileDeprecated=false diff --no-relative "$@"
+        git -c core.fsmonitor=false -c advice.graftFileDeprecated=false diff --no-relative --no-renames "$@"
 }
 
 # _hcs_resolve_via_diff <label> <classify-ref> <diff-arg ...>
@@ -500,10 +505,16 @@ _hcs_resolve_via_diff() {
 
     # A combined diff (X^! of a merge) leaves paths out. The selector's caller,
     # the secret scan, checks this itself.
-    if [[ "$HOS_CHANGESET_MODE" == diff && "${_HCS_SELECT_ONLY:-false}" != true ]] &&
-        ! python3 -I "$_HCS_CLASSIFIER" diff-argument -- "${diff_args[0]}"; then
-        _hcs_fatal "$label" 3 "cannot use '--diff $(_hcs_show "${diff_args[0]}")'"
-        return 1
+    if [[ "$HOS_CHANGESET_MODE" == diff && "${_HCS_SELECT_ONLY:-false}" != true ]]; then
+        rc=0
+        python3 -I "$_HCS_CLASSIFIER" diff-argument -- "${diff_args[0]}" || rc=$?
+        if [[ $rc -eq 2 ]]; then
+            _hcs_fatal "$label" 3 "cannot use '--diff $(_hcs_show "${diff_args[0]}")'"
+            return 1
+        elif [[ $rc -ne 0 ]]; then
+            _hcs_fatal "$label" 3 "could not check '--diff $(_hcs_show "${diff_args[0]}")' (exit $rc). Check that python3 and git run and that the temporary folder has space."
+            return 1
+        fi
     fi
 
     HOS_CHANGESET_DELETED=$(( ${#unfiltered_files[@]} - ${#candidates[@]} ))
