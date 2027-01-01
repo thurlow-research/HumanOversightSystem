@@ -41,3 +41,4 @@ A docs PR carries this design. The code comes later, in its own PR.
 - §18 lists the forms that the extractor does not see.
 - Review round 2 (2027-01-01): the architect's two texts (T2 with plain text before the slash, and the looser row for `Path(a, b)`) and small exact edits were applied. They add 13 catalogue rows.
 - Final text edits (2027-01-01): small exact wording changes from a second blind implementation, with `su` and `runuser` as shell names and four more catalogue rows.
+- Last one-line fixes (2027-01-01): a call after a join on `__file__`, an `ansi` part in a P2B path, and the harness and `withheld` row wording. They add two catalogue rows: 321 rows, 51 rules, floors 478 (inner) and 582 (ci and slow).

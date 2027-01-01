@@ -64,7 +64,7 @@ Files 1 to 5 are protected by `tests/framework/install_refs/**`. No file ships, 
 | `special_params` | `$ BASHPID RANDOM SECONDS EPOCHSECONDS` | words |
 | `tagged_files` | adds `tests/framework/install_refs/_ir_core.py` | words |
 | `rule_tags` | adds each §8.8 ID with count 1 | pairs |
-| `floor_inner`, `floor_ci`, `floor_slow` | the exact collected counts. Expected from this design: inner 476, ci and slow 580 | integers |
+| `floor_inner`, `floor_ci`, `floor_slow` | the exact collected counts. Expected from this design: inner 478, ci and slow 582 | integers |
 | `required_ids` | adds every §10.7 test, every `test_catalogue[…]` row that §13 cites, and every new `test_mutation[…]` row | words |
 
 Adding a word to any of the first four keys moves outcomes away from drift, so it needs architect approval. `mutation_functions`, `launch_sites` and `stdlib_extra` do not change. The policy that reaches `_ir_core` is the plain mapping that `parse_policy` returns.
@@ -173,14 +173,14 @@ The steps run in order, and the first that gives an outcome decides. Every path 
    - Otherwise continue.
 3. **No other trigger.** T6 fires, or the word is a code string and one of its pieces meets T6 (`bash -c 'cd lib && ./x.sh --a'`) → drift `bare-name`. Otherwise → no occurrence.
 4. **DEVNULL.** The word is fully literal and its value is exactly `/dev/null` → no node (rule `dev-null`). `X=/dev/null`, `--log=/dev/null` and a longer word are not covered. A code string was decided in step 2 and is not covered either.
-5. **Only T4 fired.** E-MOD-M: the word is wholly a dotted name, and the argument before it is `-m` or the lone expansion `${_HOS_PYMOD[@]}` → resolve it as a module (§8.3.2, rule `module`). A package target also needs a tracked `<pkg>/__main__.py`, which becomes a node. Without it → drift `module-unresolved`. Any other T4 word → drift `module-token`.
+5. **T4 fired, and none of T1, T1-TOP and T2 did.** T6 may have fired too. E-MOD-M: the word is wholly a dotted name, and the argument before it is `-m` or the lone expansion `${_HOS_PYMOD[@]}` → resolve it as a module (§8.3.2, rule `module`). A package target also needs a tracked `<pkg>/__main__.py`, which becomes a node. Without it → drift `module-unresolved`. Any other T4 word → drift `module-token`.
 6. **GLOB.** The word has a `glob` or `brace_alt` part → drift `glob`.
 7. Remove one leading `NAME=` or `--option=`. What remains is the candidate.
 8. **P1**, for a fully literal candidate. WHOLEWORD: after an optional `./`, the first segment must be in `TOP`, else → drift `partial-word`. Then place it (below) with rule `p1`.
 9. **P2**, for a candidate that starts with a `var` or `cmd` part that is a known root (§8.2.5).
    - The rest is literal and starts with `/` → join it to the root, and place the result with rule `p2`.
    - The rest is literal and does not start with `/` → drift `unclassified`.
-   - The rest starts with literal text and contains an expansion → **P2B**: no node (rule `p2b`) only if the root is the repository root; the text before the first expansion starts and ends with `/`; the first segment is in `noncode_allowlist`; no segment is `.` or `..`, also when each expansion in it is read as empty; and the literal text has plain characters only. Otherwise → drift `p2b`. Then **P2B-SAFE**: every expansion must be segment-safe (§8.2.7), else → drift `p2b-safe`.
+   - The rest starts with literal text and contains an expansion or an `ansi` part → **P2B**: no node (rule `p2b`) only if the root is the repository root; every part of the rest is `lit` or an expansion part, so an `ansi` part is refused; the text before the first expansion starts and ends with `/`; the first segment is in `noncode_allowlist`; no segment is `.` or `..`, also when each expansion in it is read as empty; and the literal text has plain characters only. Otherwise → drift `p2b`. Then **P2B-SAFE**: every expansion must be segment-safe (§8.2.7), else → drift `p2b-safe`.
    - The rest starts with an expansion → drift `unclassified`.
 10. Anything else → drift `unclassified`.
 
@@ -300,7 +300,7 @@ Each package above the target adds an `anc:` node, present or absent (E-ANC).
 | ID | Fires on a path expression that |
 |---|---|
 | T3-FILE | reaches `__file__`. It also fires on `__file__` anywhere else, and on any attribute `.__file__`. An attribute such as `mod.__file__` does not count as reaching `__file__` |
-| T3-ANCHOR | has a join whose base is `__file__`, a root name or a tainted value. It also fires on `tainted + …` and on `.glob`, `.rglob`, `.iterdir`, `.with_name`, `.with_suffix` or `.with_stem` of a tainted value, unless that value is itself a path expression that reaches `__file__`. In `Path(__file__).parent.glob(…)` the anchor is the one drift, `file-unconsumed` |
+| T3-ANCHOR | has a join whose base is `__file__`, a root name or a tainted value. It also fires on every `tainted + …`, and on `.glob`, `.rglob`, `.iterdir`, `.with_name`, `.with_suffix` or `.with_stem` of a tainted value, unless that value is itself a path expression that reaches `__file__` and has no join. In `Path(__file__).parent.glob(…)` the anchor is the one drift, `file-unconsumed`. After a join, the call or the `+` is drift `p3-nonliteral`, and the joined path keeps its own outcome (PY-75) |
 | T3 | has a join with a base or segment that is a `str` constant and is in `D` or contains `<d>/` |
 | T3-CTOR | has a constructor with such a literal argument |
 
@@ -402,11 +402,11 @@ New top-level tables in `catalogue.toml`:
 - `[fixture_preambles]`: name → line;
 - `[fixture_policy]`: the §5.2 extractor keys with the same values in the shape that `parse_policy` returns (lists of words, and `[file, text]` pairs for `repo_root_config_forms`), except `target_third_party = ["yaml"]`. A row may not override it.
 
-A `[[case]]` row in the new groups `shell`, `python`, `prose`, `dynamic` and `withheld` has `id`, `group`, `host`, `preamble`, `snippet`, `expect` and `seed`. Optional keys are `extra_files` and `removed_files` (changes to FT), `dynamic` (the text of the entry file) and `lines` (the `withheld:` lines). The host file holds the preamble lines, then the snippet, then a newline.
+A `[[case]]` row in the new groups `shell`, `python`, `prose`, `dynamic` and `withheld` has `id`, `group`, `host`, `preamble`, `snippet`, `expect` and `seed`, except that a `withheld` row has no `host`, `preamble` or `snippet`. Optional keys are `extra_files` and `removed_files` (changes to FT), `dynamic` (the text of the entry file) and `lines` (the `withheld:` lines). The host file holds the preamble lines, then the snippet, then a newline.
 
 `expect` lists **every** occurrence in order, each as `{line, text, outcome, rule, nodes}`. An empty list means that nothing is reported. The test compares the whole list, so a dropped or added occurrence fails. In the `dynamic` group the entry failures come first, then the host's occurrences after clearing.
 
-`_ir_core.run_case` builds the tree through `tree_factory` (`AnchorTree.from_entries`), computes the library set over the shell files of the **built** tree (FT with the row's changes and host), runs the group's entry point and returns that form. `test_catalogue` and the mutation seeds both call it, so there is one definition of a row's result. A shell file is a `.sh` file, or a file below `bin/` with no dot in its name. The `fixture` argument is a mapping with the keys `tree`, `preambles` and `policy`, which hold the three tables. `run_case` passes its `policy` to the entry point.
+`_ir_core.run_case` builds the tree through `tree_factory` (`AnchorTree.from_entries`), computes the library set over the shell files of the **built** tree (FT with the row's changes and host; a `withheld` row has no host, and `run_case` writes none), runs the group's entry point and returns that form. `test_catalogue` and the mutation seeds both call it, so there is one definition of a row's result. A shell file is a `.sh` file, or a file below `bin/` with no dot in its name. The `fixture` argument is a mapping with the keys `tree`, `preambles` and `policy`, which hold the three tables. `run_case` passes its `policy` to the entry point.
 
 **FT.** Empty files unless stated:
 - `bin/`: `hos-cron`, `hos-suspend`, `x`, `lib/pymod_runner.py`
@@ -595,6 +595,7 @@ The host is `scripts/framework/h.sh` unless the row names another.
 | SH-83j | RR | `T="$REPO_ROOT/scripts" ⏎ builtin printf -v "$n" x ⏎ "$T/x.sh"` | drift (unclassified) ×2 |  |
 | SH-83k | RR | `T="$REPO_ROOT/scripts" ⏎ declare "A[$i]=x" B="$y" ⏎ "$T/x.sh"` | no node (p2); edge (p2) `scripts/x.sh` |  |
 | SH-85c |  | `eval "$c" ⏎ $(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claudetmp/$RANDOM/x ⏎ $(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claudetmp/$$/x` | drift (string-code); drift (p2b-safe); no node (p2); no node (p2b); no node (p2) |  |
+| SH-85d | RR | `$REPO_ROOT/.claudetmp/$'x'/$RANDOM` | drift (p2b) |  |
 | SH-102d |  | `bash -c -o pipefail "$c" ⏎ bash -co pipefail "$c" ⏎ bash -c -eo pipefail "$c" ⏎ "$PY" -Ic"$c"` | drift (string-code) ×4 |  |
 | SH-102e |  | `su -c "$c" bob ⏎ runuser -u bob -c "$c"` | drift (string-code) ×2 |  |
 | SH-105c |  | `echo "${HOOK:-./x.sh}" "${HOOK:-x.sh}" "${HOOK:-bash 'x.sh'}" ${f%.sh}` | drift (opaque-body) ×3 |  |
@@ -685,6 +686,7 @@ The host is `scripts/a.py` unless the row names another.
 | PY-72 |  | `X = "tests.py"` + `scripts/oversight/tests.py` | drift (module-token) |  |
 | PY-73 | `scripts/pkg/m.py` | `Path(__file__).parent.glob("*.sh") ⏎ H = Path(__file__).parents[1] ⏎ (H / "pkg").glob("*") ⏎ os.path.join(str(H), "x.py")` | drift (file-unconsumed); no node (p3); drift (p3-nonliteral); no node (p3); edge (p3) `scripts/x.py` |  |
 | PY-74 |  | `f"contract/{name}.md"` | drift (nonliteral) |  |
+| PY-75 |  | `(Path(__file__).parent / "pkg").glob("*.py") ⏎ (Path(__file__).parent / "pkg").with_name(dyn)` | drift (p3-nonliteral); no node (p3); drift (p3-nonliteral); no node (p3) |  |
 
 ### 10.4 Prose rows
 
@@ -763,7 +765,7 @@ The `dynamic:` host is `scripts/framework/h.sh`, written `H` in the entries.
 | DY-18 | `W=/h ⏎ scripts/$W/x.sh` | `var · H · W · ["W=/h"] · not-code=work area` | drift (dyn-stale); drift (unclassified) |
 | DY-19 | `W=/h ⏎ eval "$c" ⏎ $W/x` | `var · H · W · ["W=/h"] · not-code=work area` | drift (dyn-var); drift (string-code); drift (unclassified) |
 
-For `withheld:` rows, `G` is `scripts/framework/*.sh`. In FT it matches `scripts/framework/foo.sh` and `scripts/framework/x.sh`. `PIN` is `(n=2; sha256=<digest of those two>)`, which the coder writes out in full. `PIN0` is the same form with `n=0` and the digest of no match, that is, of a single newline.
+A `withheld:` row has no `host`, `preamble` or `snippet`. In these rows, `G` is `scripts/framework/*.sh`. In FT it matches `scripts/framework/foo.sh` and `scripts/framework/x.sh`. `PIN` is `(n=2; sha256=<digest of those two>)`, which the coder writes out in full. `PIN0` is the same form with `n=0` and the digest of no match, that is, of a single newline.
 
 | id | line | outcome |
 |---|---|---|
@@ -808,6 +810,7 @@ Every seed of ADR §11.2 and §11.7 and of `d7249ccff` §4 and §5 is a row abov
 | A region that cannot be lexed is always drift (SH-54, an r8 seed that was nothing) | drift | architect |
 | `trap` with an expansion makes the file's names unknown (SH-83h) | drift | architect |
 | A code operand with an expansion is drift without a `/` (SH-102 to SH-102e, SH-83c, SH-83d) | drift | this design |
+| An `ansi` part after a known root (SH-85d), and `.glob` or a like call after a join (PY-75) | drift | this design |
 | A module prefix followed by an expansion or a format (SH-103, PY-63) | drift | this design |
 | T2 reads through a glob or a brace list (SH-79, SH-104) | drift | this design |
 | A step after a join, and `str(…)` of a bare anchor (PY-65, PY-68) | drift | this design |
@@ -842,11 +845,11 @@ The launch mechanism, the marker-directory rule, the scratch floors and the help
 ### 11.1 Harness changes
 
 - `_ir_core.py` joins `_ir_exec.py` in the scratch helpers, in `_scratch_spec`, `_legs_for_runner` and `_detector_spec`.
-- The mutated module is the one whose source holds the rule tag: `_ir_exec.py` for `SC-` and `LD-` IDs, `_ir_core.py` for the rest. The other module is copied unchanged.
+- The mutated module, and the form of the expected values, follow the file whose source holds the rule's `# IR-RULE:` tag, never an ID prefix. The other module is copied unchanged.
 - For an `_ir_core` row, the seed source imports `_ir_core` and calls `run_case`. `detector_seed_source` embeds the `fixture` mapping as a JSON string, as it does with `SKELETON` today, and passes `AnchorTree.from_entries` and `glob_to_regex`. A failure prints `_ir_core.IR_MUTANT`.
 - One function `outcome_text(value)` in `_ir_exec.py` gives a token unchanged, and a list as canonical JSON (`json.dumps(…, sort_keys=True, separators=(",", ":"))`). The seed compares `outcome_text` of both sides and prints it after `got=`. The needle of `_mutation_detector` is `got=` plus `outcome_text(row["expect_mutant"])`, not the Python `repr`.
 - `_ctx` and `seed_context` gain `core_src`, the anchor text of `_ir_core.py`. `run_selfcheck_variant` writes it into its scratch tree whenever `real_tags` is set. Without it, SC-30 would also report a missing tagged file and wrong rule counts.
-- `expect_intact` and `expect_mutant` of such a row are lists in `expect` form. The empty list means absent. `SC-` and `LD-` rows keep their tokens.
+- `expect_intact` and `expect_mutant` of such a row are lists in `expect` form. The empty list means absent. Every S2a-1 row stays as it is: detector rows with a tag in `_ir_exec.py` keep their tokens, and runner rows, `M-L1` included, have no tag and keep their `intact` and `mutant` tables.
 - `select` keeps only the occurrences whose `text` equals it, before the comparison.
 - The matcher assertion names the mutated file's real path.
 - All seeds still share one intact run.
