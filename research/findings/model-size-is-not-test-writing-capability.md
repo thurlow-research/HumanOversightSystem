@@ -44,7 +44,7 @@ Two of the 30 were later proved equivalent, so the killable denominator is 28 (S
 ## Implications for HOS
 
 1. **Pick a model per task by measured results, not by size or tier name.** Do not pin the largest local model by default (#2670 R5); model-per-task routing, with A/B comparison by config, is #2678.
-2. **Choose a second tier by what it adds, not by its own score.** gpt-oss:120b scored one kill lower than gpt-oss:20b and still added 5 behind it. That is why the pattern chosen on 2026-12-30 uses both (`a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`).
+2. **Choose a second tier by what it adds, not by its own score.** gpt-oss:120b scored one kill lower than gpt-oss:20b and still added 5 behind it. The pattern chosen on 2026-12-30 uses both, but it is not adopted (`a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`).
 3. **A retry must change something** (sampling or the instruction), or it repeats the same answer.
 4. **Measure the failure mode, not just the score.** A model whose tests don't run on the original code needs better context (signatures, imports, fixtures), not a bigger model.
 

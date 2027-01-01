@@ -32,7 +32,7 @@
 
 ## Update 2026-12-30: the chosen pattern, and what the data says about it
 
-ScottThurlow chose the production pattern for killing mutants on 2026-12-30: **gpt-oss:20b → gpt-oss:120b → Terra** (`gpt-6.1-terra`, through Codex). For this task it replaces the earlier default of local → Hydrogen → Sonnet. Terra joined the trial on 2026-12-17, after the table above was made.
+ScottThurlow chose the production pattern for killing mutants on 2026-12-30: **gpt-oss:20b → gpt-oss:120b → Terra** (`gpt-6.1-terra`, through Codex). It was meant to replace the earlier default of local → Hydrogen → Sonnet for this task. It was chosen but is **not adopted**: its first live run failed the pass mark for invalid tests (see the update of 2027-01-01). Terra joined the trial on 2026-12-17, after the table above was made.
 
 The same simulation, over the 28 killable mutants (the two equivalent ones are left out, so these call counts are lower than those in the table above):
 
@@ -55,7 +55,7 @@ The same simulation, over the 28 killable mutants (the two equivalent ones are l
 
 ## Update 2027-01-01: the first live run, and why the pattern isn't adopted yet
 
-The chosen chain was run live on 40 functions of this repository (273 mutants), against two identical runs of Terra alone. The pass marks were set before the run.
+The chosen chain was run live on 40 functions of another repository (273 mutants), against two identical runs of Terra alone. The pass marks were set before the run.
 
 | Run | Accepted kills | Terra calls | Terra tokens (input + output) | Invalid tests in the blind review |
 |---|---|---|---|---|
@@ -70,15 +70,15 @@ The chosen chain was run live on 40 functions of this repository (273 mutants), 
 
 ## Limits
 
-- One repository, one module family, 30 mutants, one round. One round gives no measure of run-to-run variance, so small differences in kill counts are unmeasured rather than known to be noise; read the counts as observed, not as rankings.
+- The simulation covers one repository, one module family, 30 mutants and one round. The live run covers 273 mutants in one other repository: one run of the chain and two of Terra alone. One round gives no measure of run-to-run variance, so small differences in kill counts are unmeasured rather than known to be noise; read the counts as observed, not as rankings.
 - Simulated from recorded attempts, except for the one live run of 2027-01-01. The older cascades have not been run live.
-- Calls, not tokens. Local and Hydrogen costs are ignored. R0 on #2670 has to confirm the saving in tokens.
+- The simulation counts calls, not tokens. The live run counted Terra's tokens, for the chosen chain and for Terra alone. The token saving of the older cascades is still not confirmed (R0 on #2670). Local and Hydrogen costs are ignored in both.
 - Sonnet and Haiku had no repository access (their scores are floors). Hydrogen's file confinement was by instruction only (its score is an upper bound).
 - The verifier is only as good as its acceptance check, and the hand check showed the screen misses some weak tests (`the-acceptance-check-needs-a-brittleness-screen.md`). The cascade inherits that gap: one invalid Hydrogen kill from the hand-check sample is among the 28 accepted kills of the older gpt-oss:20b → Hydrogen → Sonnet cascade, so its valid coverage is at most 27 of 28.
 
 ## Implications for HOS
 
-1. **Route by verifiability, not by importance alone.** Where a deterministic verifier exists (tests, gates, a parser), try the cheapest tier first and escalate only on a verified failure, passing the last attempt and its error up. The v0.7.2 default cascade was ruled as local → Hydrogen → Sonnet on 2026-12-16 (#2670 R5); for killing mutants, gpt-oss:20b → gpt-oss:120b → Terra replaced it on 2026-12-30. Model-per-task routing is #2678.
+1. **Route by verifiability, not by importance alone.** Where a deterministic verifier exists (tests, gates, a parser), try the cheapest tier first and escalate only on a verified failure, passing the last attempt and its error up. The v0.7.2 default cascade was ruled as local → Hydrogen → Sonnet on 2026-12-16 (#2670 R5); for killing mutants, gpt-oss:20b → gpt-oss:120b → Terra was chosen to replace it on 2026-12-30, but is not adopted, because its live run on 2027-01-01 failed the pass mark for invalid tests. Which cascade to use for this task is open until the acceptance check is stronger. Model-per-task routing is #2678.
 2. **No cascade without a verifier.** Verdicts and findings stay on the strong tier; a cheap tier never produces one.
 3. **Measure each tier's marginal kills.** A tier earns its place only if it adds results the next tier would not get more cheaply.
 
