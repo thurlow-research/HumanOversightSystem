@@ -1818,6 +1818,7 @@ def test_entry_excuses_only_those_bytes_at_that_path_in_the_plain_pass(tool, rep
     res = _run(tool, repo, "byte.py", "other.py", "gap.py", "pw.py", "bare.py", "two.py")
 
     _fails(res, _FOUND, _NOT_EXCUSED, _LIST, "pragma: " + _ALLOW, "<git blob id>")
+    _fails(res, "An entry covers the whole file, also a key that is not listed above, so read")
     assert set(_kept_rows(res)) == {
         "byte.py:1",
         "other.py:1",
@@ -2022,8 +2023,12 @@ def test_bad_list_fails_the_gate(tool, repo, fallback, how):
         ("ls-tree", "exit 1", "ls-tree"),
         ("ls-tree", "printf x; exit 0", "ls-tree"),
         ("ls-tree", r"printf 'x\0'; exit 0", "ls-tree"),
-        ("cat-file blob", "exit 128", "cat-file"),
-        ("--show-object-format", "echo --show-object-format; exit 0", "object format"),
+        ("cat-file blob", "exit 128", f"{_LIST} in HEAD cannot be read: git cat-file"),
+        (
+            "--show-object-format",
+            "echo --show-object-format; exit 0",
+            "known object format; update git",
+        ),
         ("--show-object-format", "exit 129", "rev-parse"),
     ],
     ids=["head", "ls-tree", "cut-short", "bad-record", "blob", "odd-format", "no-format"],
@@ -2124,3 +2129,29 @@ def test_ok_line_counts_suppressed_before_excused(collected):
     )
 
     assert "OK: no secrets detected (1 suppressed, 1 excused)" in res.stdout, res.stdout
+
+
+def test_stage_zero_entry_beside_a_conflict_entry_is_refused(tool):
+    path = tool / "gates" / "secret_scan_input.py"
+    module: dict = {"__name__": "collector"}
+    exec(compile(path.read_bytes(), str(path), "exec"), module)
+    index = {_LIST.encode(): [("100644", _HEX, 0), ("100644", _HEX, 2)]}
+
+    with pytest.raises(module["Failed"], match="or has a merge conflict"):
+        module["read_exceptions"](index, True)
+
+
+@pytest.mark.parametrize("scan", ["raw", "typed"])
+def test_missing_marker_names_the_allowlist_filter_for_the_plain_pass(tool, tmp_path, scan):
+    folder = tmp_path / "d"
+    _report_of(tool, folder, [False], {}, {})
+    (folder / f"{scan}.json").write_text('{"results": {}}')
+    cmd = [_PY, "-I", str(tool / "secret_scan_logic.py"), "filter", "--inputs", str(folder)]
+
+    res = subprocess.run(
+        cmd, cwd=folder, env=_env(folder), capture_output=True, text=True, timeout=30
+    )
+
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert f"the {scan} pass did not report its marker file" in res.stdout, res.stdout
+    assert ("allowlist filter may still be on" in res.stdout) is (scan == "raw"), res.stdout

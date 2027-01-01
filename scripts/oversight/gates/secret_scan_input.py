@@ -162,7 +162,7 @@ def read_head() -> dict:
         if not match:
             raise Failed("git ls-tree printed a record that cannot be read")
         mode, oid, path = match.groups()
-        tree[path] = [(mode.decode(), oid.decode(), 0)]
+        tree.setdefault(path, []).append((mode.decode(), oid.decode(), 0))
     return tree
 
 
@@ -177,13 +177,17 @@ def read_exceptions(index: dict, staged: bool) -> tuple[str, set]:
         return "", set()
     where = "%s in %s" % (EXCEPTIONS.decode(), "the index" if staged else "HEAD")
     mode, oid, stage = files[found[0]][0]
-    if found != [EXCEPTIONS] or stage or mode not in ("100644", "100755"):
+    single = found == [EXCEPTIONS] and len(files[EXCEPTIONS]) == 1
+    if not single or stage or mode not in ("100644", "100755"):
         raise Failed(where + " is not a regular file, or has a merge conflict")
-    content = git("cat-file", "blob", oid)
+    try:
+        content = git("cat-file", "blob", oid)
+    except Failed as exc:
+        raise Failed("%s cannot be read: %s" % (where, exc)) from exc
     answer = git("rev-parse", "--show-object-format")
     # An older git echoes the option and exits 0, so the answer is checked.
     if answer not in (b"sha1\n", b"sha256\n"):
-        raise Failed("git names no known object format")
+        raise Failed("git names no known object format; update git")
     object_format = answer[:-1].decode("ascii")
     if b"\0" in content:
         raise Failed(where + " holds a NUL")
@@ -207,7 +211,8 @@ class Collector:
         self.out = out
         self.top = top
         self.index = read_index(top) if top is not None else {}
-        self.object_format, self.exceptions = "", set()
+        self.object_format = ""
+        self.exceptions: set = set()
         if top is not None:
             self.object_format, self.exceptions = read_exceptions(self.index, staged)
         self.inputs: list = []

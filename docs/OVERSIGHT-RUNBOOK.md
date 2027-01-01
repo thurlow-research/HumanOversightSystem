@@ -369,8 +369,11 @@ bash scripts/oversight/gates/dependency_audit.sh
 - `git ls-files -s -- <file>` prints the id of the staged file, and `git hash-object --no-filters <file>` that of the working copy. If the two differ, each needs its own entry.
 - Stage the entry for `--staged`, or commit it for every other selector (they read the list from `HEAD`). An entry that is only on disk has no effect.
 - Any edit of the file ends the entry.
+- An entry covers the whole file, also keys that the report does not list, so the approver must read the file.
 - The entry covers the plain-text pass only. If the normal pass reads the file too, each line with the key also needs the comment.
-- A key in a `.json` file (no comments) or in the text of a link may have no way out. Without detect-secrets the list is ignored.
+- A key in a `.json` file (no comments) or in the text of a link may have no way out.
+- Without detect-secrets, entries excuse nothing; a list that can't be read still fails.
+- Limit: some known formats are found only in a certain form. An AWS secret access key without quotes is missed if any comment follows it on the line.
 
 The other gates run tools on the files in the working copy, so they stop (exit 3) when that is not what you named (#2747). `run_gates.sh` then runs no gate at all, so run `secret_scan.sh` on its own if you need its answer.
 

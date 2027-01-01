@@ -173,12 +173,12 @@ without a line feed counts as a line. A byte order mark can't be parsed. Look up
 
 **A7. Never print a line of the list,** only its number: it can hold anything.
 
-**A8. What "known format" includes.** The raw pass also finds a password inside a URL (`https://user:pw@host`). With a comment that
+**A8. What "known format" includes.** The raw pass also finds a password inside a URL (user name, colon, password and @ before the host). With a comment that
 passes today and fails from S4 (tested). Correct by the design; don't disable that detector. The runbook must say it.
 
 **A9. An existing test loses its force.** `test_nul_does_not_make_an_allowlist_comment` uses an AWS key, which the raw pass now
 finds anyway, so it no longer guards the `Nu` copy. Keep it, and add the same two comments with a password in `a.py`, for example
-`password = "hunter2abcXYZ9"` (built at run time): found through `Nu` only (tested).
+an assignment of a made-up password (built at run time): found through `Nu` only (tested).
 
 **A10. Tests must fail for the right reason.** Bad-list cases use clean input and assert the message of the list, because a merge
 conflict or a link can fail the gate by itself. "Without detect-secrets: fails" needs text that a `grep` pattern matches.
@@ -221,4 +221,23 @@ The angle brackets in the last block are literal text. The final `GATE PASS` and
 What a comment still excuses (a password or random string) and what it doesn't (a known format, and a password in a URL); the entry
 format; how to get the id (`git ls-files -s`, or `git hash-object --no-filters` for a working copy, and one entry for each if they
 differ); stage or commit; any edit of the file ends the entry; a key in a `.json` file or in a link's text may have no way out.
+~~~
+
+## Round 2: fixes from the first review
+
+Two made-up secrets in the rulings above are put in words, because the new rule reports them in this file.
+
+~~~
+1. secret_scan_input.py: the type_check gate must pass. In `read_exceptions`, also refuse a path with more than one entry (agy).
+   If the list's blob can't be read, the message names the list and where it was read (reliability). Object-format message:
+   `git names no known object format; update git`.
+2. secret_scan_logic.py: if the plain-text marker is missing, the message also says that the allowlist filter may still be on.
+   _WAY_OUT, one more sentence after the format line: an entry covers the whole file, also a key that isn't listed above, so read
+   the whole file before approving it (security F2: detect-secrets stops a second way of reading a file once the first finds something).
+3. docs/OVERSIGHT-RUNBOOK.md:
+   - "Without detect-secrets, entries excuse nothing; a list that can't be read still fails."
+   - An entry covers the whole file, also keys that the report doesn't list; the approver must read the file.
+   - Limit (security F1; main is the same): some known formats are found only in a certain form. An AWS secret access key without
+     quotes is missed if any comment follows it on the line.
+4. tests: a case for each new guard and message in 1 and 2.
 ~~~

@@ -532,6 +532,7 @@ _WAY_OUT = """\
   Remove a real key and revoke it. An allowlist comment does not excuse a key with a known format.
   If it is a fake key that must stay, a human has to approve this line in contract/secret-scan-exceptions.txt:
     <git blob id> <path from the top of the repository>
+  An entry covers the whole file, also a key that is not listed above, so read the whole file before approving it.
   `git ls-files -s -- <file>` prints the id of a staged file. Stage the entry for --staged, or commit it for
   every other selector; an entry that is only on disk has no effect. If the normal pass reads the file too,
   each line with the key also needs the comment `pragma: allowlist secret`."""  # noqa: E501
@@ -628,7 +629,8 @@ def _filter_inputs(folder: Path, verifier: GitShaVerifier) -> int:
         marker = f"{scan}/marker.txt"
         # An empty result with exit 0 proves nothing; the marker does.
         if not results.get(marker):
-            raise ValueError(f"the {scan} pass did not report its marker file")
+            hint = "; the allowlist filter may still be on" if scan == "raw" else ""
+            raise ValueError(f"the {scan} pass did not report its marker file{hint}")
         for key, findings in sorted(results.items()):
             if key == marker:
                 continue
