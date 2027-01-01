@@ -157,3 +157,13 @@ list silently (an addition to ruling A5).
    the lookup never saw it.
 6. tests: the surviving mutants of round 1, and each of the points above.
 ```
+
+## Round 3: a path typed with a final slash, and small points
+
+```
+1. lib/changeset.sh: a path that exists only without its final slash is refused (exit 3). A broken link typed with one is
+   still named as a broken link; changeset_logic.py classify asks git without the slash.
+2. changeset_logic.py: read a staged link's text once.
+3. lib/changeset.sh: cut the "never tracked" list too; say what to do when git fails without a message.
+4. docs/OVERSIGHT-RUNBOOK.md: with --staged, everything that is refused is exit 3.
+```

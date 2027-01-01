@@ -485,7 +485,7 @@ def test_staged_file_replaced_by_a_pipe_is_refused_without_waiting(tool, repo):
 
 
 @pytest.mark.parametrize("linked", [False, True], ids=["file", "link-target"])
-def test_staged_file_grown_huge_is_refused_without_being_read(tool, repo, linked):
+def test_staged_file_grown_huge_is_refused_without_being_held_in_memory(tool, repo, linked):
     if linked:
         _linked_repo(repo)
         name, grown = b"l.sh", repo / "d" / "a.sh"
@@ -1094,6 +1094,16 @@ def test_failing_git_call_is_exit_3(tool, repo, tmp_path, case):
     assert "GATE PASS" not in res.stdout and "NOT CHECKED" not in res.stdout, _out(res)
 
 
+def test_git_failing_without_a_message_says_so(tool, repo, tmp_path):
+    body = 'case " $* " in *" --name-only "*) exit 128 ;; esac\nexec "$real" "$@"'
+    path = _stub(tmp_path / "s" / "bin", "git", body)
+
+    res = _parse(tool, repo, "--diff", "HEAD", PATH=path)
+
+    _refused(res, "cannot resolve 'HEAD': ")
+    assert "git failed (exit 128). Check that the temporary folder has space." in res.stderr
+
+
 @pytest.mark.parametrize("answer", ["exit 1", "echo /nonexistent/x; exit 0"])
 @pytest.mark.parametrize("args", [("--diff", "HEAD"), ("--staged",), ("a.sh",)])
 def test_temporary_file_that_cannot_be_made_or_written_is_exit_3(
@@ -1392,6 +1402,34 @@ def test_link_to_a_tracked_file_is_still_checked(tool, repo, gate, how):
     assert "pkg.py" in res.stdout and "left out" not in res.stdout, _out(res)
 
 
+# ── A typed final slash ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("clone", [False, True], ids=["full", "shallow"])
+@pytest.mark.parametrize("gate", ["lint_check", "bash_check", "run_gates"])
+@pytest.mark.parametrize("kind", ["file", "link-inside", "link-outside"])
+def test_file_typed_with_a_final_slash_is_exit_3(tool, repo, kind, gate, clone):
+    out = _put(repo.parent, "out", _BAD_PY)
+    for name in ("x.py", "x.sh"):
+        if kind == "file":
+            _add(repo, name, _BAD_PY)
+        elif kind == "link-inside":
+            _add(repo, f"target_{name}", _BAD_PY)
+            _link(repo, name, f"target_{name}")
+        else:
+            _link(repo, name, f"../{out}")
+    _commit(repo)
+    root = repo
+    if clone:
+        root = repo.parent / "shallow"
+        _git(repo.parent, "clone", "-q", "--depth", "1", f"file://{repo}", str(root))
+
+    res = _gate(tool, gate, root, "x.py/", "x.sh/")
+
+    _refused(res, _CHECK_MSG, "x.py/", "x.sh/")
+    assert _MARKER not in res.stdout + res.stderr, _out(res)
+
+
 # ── Broken links ─────────────────────────────────────────────────────────────
 
 
@@ -1403,7 +1441,9 @@ def _broken_message(res, name: str) -> None:
 
 
 @pytest.mark.parametrize("target", ["nowhere", "l.sh"], ids=["broken", "itself"])
-@pytest.mark.parametrize("how", ["diff-new", "diff-old", "typed", "shallow", "step"])
+@pytest.mark.parametrize(
+    "how", ["diff-new", "diff-old", "typed", "slash", "shallow", "shallow-slash", "step"]
+)
 def test_broken_link_is_left_out_as_a_broken_link(tool, repo, tmp_path, how, target):
     _link(repo, "l.sh", target)
     root, args = repo, ("l.sh",)
@@ -1415,13 +1455,15 @@ def test_broken_link_is_left_out_as_a_broken_link(tool, repo, tmp_path, how, tar
         _commit(repo)
         if how == "diff-old":
             args = ("--diff", "HEAD~1")
-        else:
+        elif how.startswith("shallow"):
             root = repo.parent / "shallow"
             _git(repo.parent, "clone", "-q", "--depth", "1", f"file://{repo}", str(root))
+    if how.endswith("slash"):
+        args = ("l.sh/",)
 
     res = _gate(tool, "bash_check", root, *args)
 
-    _broken_message(res, "l.sh")
+    _broken_message(res, "l.sh/" if how.endswith("slash") else "l.sh")
     _not_checked(res)
 
 

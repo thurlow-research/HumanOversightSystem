@@ -367,7 +367,7 @@ The other gates run tools on the files in the working copy, so they stop (exit 3
 - `--staged` needs each staged file to be the same on disk. Stage or stash the change, or use `--diff HEAD` to check the working copy (before the first commit, pass the paths). A staged link must lead to an unchanged tracked file.
 - `--step` and ranges check today's working copy, not the end of the range. `--diff` refuses a merge given as `X^!`.
 - A path that can't be looked up stops the run, also `secret_scan.sh` with `--diff` or `--step`. Give search permission on the folder, or remove the link. With `--diff` and `--step` this covers every tracked file, not only the changed ones; `--staged` looks at the staged paths, and explicit paths at those given.
-- A folder, an unreadable file, a pipe, or a link that does not end at a tracked file is refused: pass the files themselves. `bash_check` and `portability_check` report these as findings (exit 1), but with `--staged` a link that is refused stops them with exit 3 first.
+- A folder, an unreadable file, a pipe, or a link that does not end at a tracked file is refused: pass the files themselves. `bash_check` and `portability_check` report these as findings (exit 1), but with `--staged` all of these stop them with exit 3 first.
 - A file that git converted on checkout (`autocrlf`, `eol=crlf`, Git LFS, filters) differs from what is staged, so `--staged` refuses it, and staging it again does not help. Use `--diff HEAD`.
 - Submodules, empty folders and links to folders are left out by name; `security_scan.sh` run on its own fails on an empty folder or a link to a folder whose name ends in `.py`. A broken link is left out too.
 

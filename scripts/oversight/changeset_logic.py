@@ -183,7 +183,10 @@ def classify_paths(paths: list[str], ref: str | None) -> dict[str, str]:
         return {}
     if ref is not None:
         return _classify_via_ref(paths, ref)
-    return _classify_via_history(paths)
+    # A final slash hides a broken link from git's lists (#2747).
+    asked = [bare if os.path.islink(bare := p.rstrip("/")) else p for p in paths]
+    states = _classify_via_history(asked)
+    return {path: states[name] for path, name in zip(paths, asked)}
 
 
 def _cmd_classify(args: argparse.Namespace) -> int:
@@ -227,15 +230,15 @@ def _blob_hash(oid: str, size: int):
     return algorithm(b"blob %d\0" % size)
 
 
-def _disk_is_blob(path: bytes, link: bool, oid: str) -> bool:
-    """True if a link's text or a regular file's bytes are the git blob `oid`."""
-    if link:
-        if not stat.S_ISLNK(os.lstat(path).st_mode):
-            return False
-        text = os.readlink(path)
-        digest = _blob_hash(oid, len(text))
-        digest.update(text)
-        return digest.hexdigest() == oid
+def _text_is_blob(text: bytes, oid: str) -> bool:
+    """True if a link's text is the git blob `oid`."""
+    digest = _blob_hash(oid, len(text))
+    digest.update(text)
+    return digest.hexdigest() == oid
+
+
+def _disk_is_blob(path: bytes, oid: str) -> bool:
+    """True if a regular file's bytes are the git blob `oid`."""
     # Neither follow a link nor wait for a pipe.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as handle:
@@ -282,7 +285,7 @@ def _link_is_unchanged(top: bytes, link: bytes, target: bytes, index: dict, fold
         if len(entries) != 1:
             return False
         mode, oid, stage = entries[0]
-        return stage == 0 and mode in _FILE_MODES and _disk_is_blob(path, False, oid)
+        return stage == 0 and mode in _FILE_MODES and _disk_is_blob(path, oid)
     return False
 
 
@@ -325,9 +328,11 @@ def _staged_differs() -> list:
             if not _is_folder(os.path.join(top, *parts[:end])):
                 return False
         path = os.path.join(top, name)
-        if not _disk_is_blob(path, mode == _LINK, oid):
-            return False
-        return mode != _LINK or _link_is_unchanged(top, name, os.readlink(path), index, folders)
+        if mode != _LINK:
+            return _disk_is_blob(path, oid)
+        # Read once: what is hashed is what is walked.
+        text = os.readlink(path)
+        return _text_is_blob(text, oid) and _link_is_unchanged(top, name, text, index, folders)
 
     differs = []
     for record in collector.raw_diff(["--cached"], []):

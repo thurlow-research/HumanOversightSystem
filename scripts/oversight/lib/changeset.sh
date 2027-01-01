@@ -224,7 +224,7 @@ _hcs_classify_missing() {
 
     # An answer that lacks what its status says is no answer: a crash is status
     # 1 with no output, and its paths must not vanish from the list.
-    local state path answered=0
+    local state path bare answered=0
     while IFS=$'\t' read -r state path; do
         case "$state" in
             deleted|fabricated|shallow|undecidable) answered=$((answered + 1)) ;;
@@ -253,7 +253,9 @@ _hcs_classify_missing() {
         # The selector keeps these paths, so there is nothing to say about them.
         [[ "${_HCS_SELECT_ONLY:-false}" == true && "$state" != fabricated ]] && continue
         # Still on disk as a link: it isn't deleted, there is nothing behind it.
-        if [[ "$state" != fabricated && -L "$path" && ! -e "$path" ]]; then
+        bare="$path"
+        while [[ "$bare" == ?*/ ]]; do bare="${bare%/}"; done
+        if [[ "$state" != fabricated && -L "$bare" && ! -e "$bare" ]]; then
             echo "${label}: broken link, nothing to check behind it, excluded: $(_hcs_show "$path")" >&2
             continue
         fi
@@ -274,7 +276,7 @@ _hcs_classify_missing() {
     done <<< "$output"
 
     if [[ ${#fabricated_paths[@]} -gt 0 ]]; then
-        _hcs_fatal "$label" 3 "path(s) git has never tracked and which are not on disk: $(_hcs_show "${fabricated_paths[*]}") — refusing to report a result on a file list that names files that do not exist"
+        _hcs_fatal "$label" 3 "path(s) git has never tracked and which are not on disk: $(_hcs_show_list "${fabricated_paths[@]}") — refusing to report a result on a file list that names files that do not exist"
         return 1
     fi
 
@@ -293,7 +295,7 @@ _hcs_classify_missing() {
 # HOS_CHANGESET_FILES and sets _HCS_MISSING to the paths that are not on disk.
 _hcs_sort_paths() {
     local label="$1"; shift
-    local c ask kind why refused=()
+    local c bare ask kind why refused=()
     _HCS_MISSING=()
     for c in ${1+"$@"}; do
         # An ordinary file costs no process.
@@ -302,6 +304,13 @@ _hcs_sort_paths() {
             continue
         fi
         if [[ ! -e "$c" ]]; then
+            # A final slash makes a file, or a link to one, look missing.
+            bare="$c"
+            while [[ "$bare" == ?*/ ]]; do bare="${bare%/}"; done
+            if [[ -e "$bare" ]]; then
+                refused+=("$c")
+                continue
+            fi
             _HCS_MISSING+=("$c")
             continue
         fi
@@ -486,6 +495,8 @@ _hcs_resolve_via_diff() {
             while IFS= read -r line; do
                 safe_err+="$(_hcs_show "$line")"$'\n'
             done <<<"$gstderr"
+            [[ -n "$gstderr" ]] ||
+                safe_err="git failed (exit $rc). Check that the temporary folder has space."
             _hcs_fatal "$label" 3 "cannot resolve '$(_hcs_show "${diff_args[*]}")': ${safe_err%$'\n'}"
             return 1
         fi
