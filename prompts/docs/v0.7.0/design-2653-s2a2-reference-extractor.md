@@ -25,7 +25,7 @@ A docs PR carries this design. The code comes later, in its own PR.
 - R2: `-m` and `source` need no model of exec position.
 - R3: a reference inside an operated `${…}` or an arithmetic body is drift.
 - R4: a shell value is known only if nothing else in the file mentions its name in a binding position.
-- R5: a bare `export NAME` or `readonly NAME` is not a binding. This is the only move away from drift.
+- R5: a bare `export NAME` or `readonly NAME` is not a binding. In this ruling it is the only move away from drift. Later rulings added three more (§10.8).
 - R6: the P3-LOAD rule leaves S2a-2.
 - S2b waits for S2a-2. S2c waits for S2a-3 and S2b.
 - One ADR §10 bullet records the split. TD-2542-S2a-1 is not edited.
@@ -39,3 +39,4 @@ A docs PR carries this design. The code comes later, in its own PR.
 - The architect answered the three questions of the first draft: `unset` and the exact word `/dev/null` are looser rules (§10.8), and the third stays drift.
 - Review round 1 (2027-01-01): the architect's texts, and the findings of a code review, of outside reviewers and of a blind implementation were applied. They add the rules T6 and DEVNULL and 29 catalogue rows.
 - §18 lists the forms that the extractor does not see.
+- Review round 2 (2027-01-01): the architect's two texts (T2 with plain text before the slash, and the looser row for `Path(a, b)`) and small exact edits were applied. They add 13 catalogue rows.
