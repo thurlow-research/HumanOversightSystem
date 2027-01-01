@@ -36,5 +36,6 @@ A docs PR carries this design. The code comes later, in its own PR.
 
 ## Notes for the reviewer
 
-- The design leaves three open questions for the architect (TD-Q-1 to TD-Q-3, §17). Each default is drift.
+- The architect answered the three questions of the first draft: `unset` and the exact word `/dev/null` are looser rules (§10.8), and the third stays drift.
+- Review round 1 (2027-01-01): the architect's texts, and the findings of a code review, of outside reviewers and of a blind implementation were applied. They add the rules T6 and DEVNULL and 29 catalogue rows.
 - §18 lists the forms that the extractor does not see.
