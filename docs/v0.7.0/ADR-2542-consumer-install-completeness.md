@@ -211,6 +211,7 @@ The S1 TD record is `docs/v0.7.0/TD-2542-S1-osr-not-installed.md`, not `TD-2542-
     - Exemption 2: yes. L-1 is a defect in the round-5 text. Nothing has been built against it, so no sign-off is orphaned.
     - The other §11 approvals stand.
   - **Product boundary.** Nothing new. The split adds a second protected-surface human approval to the S2a chain. Both halves were already human-gated, and together they carry the same content as one S2a PR.
+- **2027-01-01 (#2653, architect): S2a-2 splits again, under §11.6's "any split".** S2a-2 is the pure reference extractor (shell, Python, prose, `dynamic:`, `withheld:`). S2a-3 is exec-position edges, the execution closure and `run_trusted_install` (#2636 N1 and R1), designed in TD-2542-S2a-3 in its own cycle. S2b waits for S2a-2, and S2c for S2a-3; the §11.8 item 3 confirmation still applies to both. #2590 closes with S2a-2. #2653 closes with S2a-3, and #2636 keeps its hold until then. In the 2026-12-15 "Slicing" bullet and in TD-2542-S2a-1 (§3.2, §3.3, §13 G-8, §15 and the TD-2542-S2a-2 deferrals), "S2a-2" means S2a-3 wherever the text concerns exec edges, §9, conditions C-18 to C-22, closing #2653, or the holds on #2636 and #2637. No §11 decision changes.
 
 ## 11. S2 decisions (#2593)
 
