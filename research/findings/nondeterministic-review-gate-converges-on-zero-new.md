@@ -43,6 +43,10 @@ Between them, "zero-new-tracked" is the narrow, honest target: the reviewer keep
 
 **Evidence strength:** one confounded incident. It shows that two runs can disagree, not how often.
 
+## Update, 2026-12-29: the per-PR version
+
+The same non-convergence was measured across review rounds of single PRs, where the material changes between rounds. See `raising-the-blocking-bar-cut-late-send-backs-not-findings.md`: the send-back rate was flat over five rounds. After a rule raised the blocking bar at round 6, late send-backs fell from 24 of 28 reviews to 1 of 33, while findings per review did not fall.
+
 ## Provenance
 
 Observed 2026-06-13 cutting `v0.1.0`: the self-review returned a real, distinct governance finding on every pass; the release was cut on "zero-new, all-tracked" (findings fixed or filed as #94/#95 and the post-deployment governance queue) rather than zero-findings. Mechanism delivered earlier for self-review (`validate_self.sh` ledger) and framework-external review (`validate_agents.sh` ledger, issue #78). Related: `ratchet-principle.md` (the cap + human escalation), `self-classification-cannot-gate-the-human-boundary.md` (disposition-not-resemblance as the dedup rule).
