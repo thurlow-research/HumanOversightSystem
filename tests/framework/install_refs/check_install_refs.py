@@ -538,6 +538,7 @@ def test_extractor_refuses_a_non_regular_entry():
     entries = _row_entries({})
     for call in calls.values():
         call(_ir_exec.AnchorTree.from_entries(entries))
+        call(_ir_exec.AnchorTree.from_entries({**entries, "scripts/tool": ("100755", b"")}))
     for mode in ("120000", "160000"):
         bad = _ir_exec.AnchorTree.from_entries({**entries, "scripts/odd-entry": (mode, b"x")})
         for call in calls.values():
@@ -551,6 +552,25 @@ def test_occurrence_column():
     tree = _ir_core._case_tree(row, FIXTURE, _ir_exec.AnchorTree.from_entries)
     (found,) = _ir_core.scan_python(tree, row["host"], FIXTURE["policy"]).occurrences
     assert (found.line, found.col) == (1, 5)
+    row = {"group": "prose", "host": "contract/OVERSIGHT-CONTRACT.md", "snippet": "x\nrun scripts/x.sh"}
+    tree = _ir_core._case_tree(row, FIXTURE, _ir_exec.AnchorTree.from_entries)
+    (found,) = _ir_core.scan_prose(tree, row["host"]).occurrences
+    assert (found.line, found.col) == (2, 5)
+
+
+def test_index_built_once_per_tree(monkeypatch):
+    built: list = []
+    index_class = _ir_core._Index
+
+    def counted(tree):
+        built.append(tree)
+        return index_class(tree)
+
+    monkeypatch.setattr(_ir_core, "_Index", counted)
+    tree = _ir_exec.AnchorTree.from_entries(_row_entries({}))
+    first, second = [_ir_core.scan_python(tree, "scripts/a.py", FIXTURE["policy"]) for _ in "12"]
+    assert first == second
+    assert built == [tree]
 
 
 # ---------------------------------------------------------------------------

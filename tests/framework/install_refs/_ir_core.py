@@ -318,7 +318,8 @@ _PATH_METHODS = (
 _TAINT_CALLS = _CONSTRUCTORS | {"str", "fspath", "abspath", "realpath", "dirname"}
 _TAINT_CALLS |= {"join", "normpath", "format", "format_map"}
 _TAINT_CALLS |= {"relpath", "normcase", "expanduser", "expandvars", "fsdecode", "fsencode"}
-_LISTING_METHODS = ("glob", "rglob", "iterdir", "with_name", "with_suffix", "with_stem")
+_LISTING_METHODS = ("glob", "rglob", "iterdir", "with_name", "with_suffix", "with_stem", "walk")
+_DIRECTORY_CALLS = ("listdir", "scandir", "walk")  # these list the directory they are given
 _IMPORT_CALLS = ("import_module", "__import__")
 # A `}` or a `%` field directly before a `/`. Every repeat is possessive, and the mapping key is
 # bounded: a key that is nested or longer than the bound counts as a field with a `/`.
@@ -554,9 +555,20 @@ class _PythonFile:
             if anchor is not None:
                 self.roots.update(dict.fromkeys(names, anchor))
 
+    def class_level(self) -> set:
+        """The nodes that run in a class body, so that a name they bind is an attribute too."""
+        queue: list = [s for n in ast.walk(self.module) if isinstance(n, ast.ClassDef) for s in n.body]
+        found = set()
+        for node in queue:  # grows while it is walked
+            if not isinstance(node, _FUNCTIONS + (ast.Lambda, ast.ClassDef)):
+                found.add(node)
+                queue.extend(ast.iter_child_nodes(node))
+        return found
+
     def value_bindings(self) -> list:
         """(keys bound, value) pairs that can carry taint."""
         bindings = []
+        in_class = self.class_level()
         for node in ast.walk(self.module):
             pairs: list
             if isinstance(node, ast.Assign):
@@ -575,6 +587,8 @@ class _PythonFile:
                 pairs = []
             for targets, value in pairs:
                 keys = set().union(*map(_target_keys, targets))
+                if node in in_class:
+                    keys |= {"." + k.lstrip(".") for k in keys}
                 if isinstance(value, ast.Lambda):
                     # A lambda taints its name both as a name and as an attribute.
                     keys |= {k.lstrip(".") for k in keys} | {"." + k.lstrip(".") for k in keys}
@@ -656,6 +670,12 @@ class _PythonFile:
                 return True
         arguments = node.args + [k.value for k in node.keywords]
         return _call_name(node) in _TAINT_CALLS and any(map(self.tainted, arguments))
+
+    def holds_path(self, node) -> bool:
+        """Tainted, or a tracked directory written inline: `node` or a constructor in it."""
+        if self.tainted(node) or self.names_directory(node):
+            return True
+        return any(_is_constructor(n) and self.names_directory(n) for n in ast.walk(node))
 
     # -- path values --------------------------------------------------------
 
@@ -1027,7 +1047,7 @@ class _PythonFile:
                     isinstance(value, ast.FormattedValue)
                     and isinstance(after, ast.Constant)
                     and after.value.startswith("/")
-                    and self.tainted(value.value)
+                    and self.holds_path(value.value)
                 ):
                     return _drift("p3-nonliteral")
         shown = "".join(v.value if isinstance(v, ast.Constant) else "\0" for v in node.values)
@@ -1069,7 +1089,7 @@ class _PythonFile:
             slash = text is None or "/" in text
         else:
             slash = text is None or bool(_FIELD_SLASH.search(text))
-        return slash and any(map(self.tainted, values))
+        return slash and any(map(self.holds_path, values))
 
     def visit_operation(self, node) -> None:
         """T3-FILE and T3-ANCHOR outside a path expression, then the children."""
@@ -1078,14 +1098,20 @@ class _PythonFile:
         if _RULES["T3-ANCHOR"]:
             added = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
             grown = isinstance(node, ast.AugAssign) and isinstance(node.op, (ast.Add, ast.Div))
-            if (added and self.tainted(node.left)) or (grown and self.tainted(node.target)):
+            if (added and self.holds_path(node.left)) or (grown and self.holds_path(node.target)):
                 self.add(node, _drift("p3-nonliteral"))
             elif self.composed_path(node):
                 self.add(node, _drift("p3-nonliteral"))
             elif (
                 _is_method(node, _LISTING_METHODS)
-                and self.tainted(node.func.value)
+                and self.holds_path(node.func.value)
                 and not self.only_anchor(node.func.value)
+            ):
+                self.add(node, _drift("p3-nonliteral"))
+            elif (
+                isinstance(node, ast.Call)
+                and _call_name(node) in _DIRECTORY_CALLS
+                and any(map(self.holds_path, node.args + [k.value for k in node.keywords]))
             ):
                 self.add(node, _drift("p3-nonliteral"))
         for child in ast.iter_child_nodes(node):
