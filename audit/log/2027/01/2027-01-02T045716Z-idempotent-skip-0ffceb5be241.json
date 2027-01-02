@@ -1,0 +1,1 @@
+{"decision":"HUMAN_REQUIRED","event":"idempotent-skip","head_sha":"cf421c6a4d66ef6ca159f74699062df27b18c9dd","pr":2781,"reason":"verdict 6588099714 already posted on this head; no newer entry; route again ESCALATE 6d bounce-cap; needs-ai active under the human-proxy split send-back (comment 8298516162), needs-human withheld","tier":"HIGH","timestamp":"2027-01-02T04:57:16Z"}
