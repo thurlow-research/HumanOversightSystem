@@ -28,6 +28,7 @@
 Two of the 30 were later proved equivalent, so the killable denominator is 28 (Sonnet 27/28, Hydrogen 25/28).
 
 1. **Bigger was not better.** gpt-oss:120b killed 13, gpt-oss:20b 14. The 120b model also needed more retries (6 of its 13 kills on the third attempt) and far more memory, which blocks other work on shared hardware.
+   **Similar scores did not mean the same kills.** The two models shared only 8. gpt-oss:20b killed 6 that gpt-oss:120b missed, and gpt-oss:120b killed 5 that gpt-oss:20b missed, so together they killed 19 of the 28 killable mutants. The larger model is a poor replacement for the smaller one, but a useful second attempt.
 2. **Among local models, a 30B coding model was last.** qwen3-coder:30b killed 3; gpt-oss:20b, the smallest local model by total parameters, was best.
 3. **The usual local failure is a test that fails on the original code**, not a test that is too weak: 13 of gpt-oss:20b's 16 misses and 14 of qwen4's 18. In round 1 these were mostly missing imports and wrong signatures or attributes.
 4. **First-try quality is its own measure.** Hydrogen got 23 kills on the first attempt, more than Sonnet's 21, though fewer in total.
@@ -43,8 +44,9 @@ Two of the 30 were later proved equivalent, so the killable denominator is 28 (S
 ## Implications for HOS
 
 1. **Pick a model per task by measured results, not by size or tier name.** Do not pin the largest local model by default (#2670 R5); model-per-task routing, with A/B comparison by config, is #2678.
-2. **A retry must change something** (sampling or the instruction), or it repeats the same answer.
-3. **Measure the failure mode, not just the score.** A model whose tests don't run on the original code needs better context (signatures, imports, fixtures), not a bigger model.
+2. **Choose a second tier by what it adds, not by its own score.** gpt-oss:120b scored one kill lower than gpt-oss:20b and still added 5 behind it. The pattern chosen on 2026-12-30 uses both, but it is not adopted (`a-deterministic-verifier-guards-a-cheapest-first-cascade-against-false-kills.md`).
+3. **A retry must change something** (sampling or the instruction), or it repeats the same answer.
+4. **Measure the failure mode, not just the score.** A model whose tests don't run on the original code needs better context (signatures, imports, fixtures), not a bigger model.
 
 ## Related findings
 
