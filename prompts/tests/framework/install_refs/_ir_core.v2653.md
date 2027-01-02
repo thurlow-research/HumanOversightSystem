@@ -36,7 +36,5 @@ protected runner in a scratch clone, flake8, mypy and bandit. Self-flag RISK: HI
 The prompts and results of the earlier rounds on the unsplit slice are in the record of
 cf421c6a4d. Review of this part is recorded in its sign-off register.
 
-Round 2 (review fix batch, drift-only): a tracked directory written inline counts at the
-T3-ANCHOR sinks, a class-body name is also an attribute key, and `walk`, `listdir` and
-`scandir` count as listings. Rows PY-259 to PY-269 and PR-46, and one test, were added.
-Round 3: one taint walk for inline directories, starred constructor arguments, more directory calls; PY-270 to PY-273.
+Rounds 2 to 4 (review fixes, drift-only): inline paths, class attributes, listings, starred
+constructor arguments, derived paths of a file, prose dot segments. PY-259 to PY-277, PR-46, PR-47.

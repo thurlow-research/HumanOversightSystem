@@ -505,6 +505,7 @@ class _PythonFile:
         self.docstrings: set = set()
         self.roots: dict = {}  # root name -> anchor path
         self.tainted_keys: set = set()
+        self.file_keys: set = set()  # names and attributes bound to a file
         self._init_words: dict = {}
         for node in ast.walk(module):
             for child in ast.iter_child_nodes(node):
@@ -614,6 +615,7 @@ class _PythonFile:
     def spread_taint(self) -> None:
         """The fixpoint of tainted names and attributes, by worklist."""
         bindings = self.value_bindings()
+        self.file_keys = set().union(*(k for k, v in bindings if self.names_file(v)))
         readers: dict = {}
         for number, (_, value) in enumerate(bindings):
             for node in ast.walk(value):
@@ -650,13 +652,34 @@ class _PythonFile:
             and _first_segment(value) in self.index.top
         )
 
+    def names_file(self, node) -> bool:
+        """A tracked file: written out, or a name or attribute bound to one."""
+        if isinstance(node, ast.Name):
+            return node.id in self.file_keys
+        if isinstance(node, ast.Attribute):
+            return "." + node.attr in self.file_keys
+        value = self.constructed(node) or _text(node)
+        return value is not None and posixpath.normpath(value) in self.index.files
+
+    def from_file(self, node) -> bool:
+        """`.parent`, `.parents[k]`, `dirname` or a `with_*` method of a tracked file."""
+        if _is_parents_item(node):
+            return self.names_file(node.value.value)
+        if isinstance(node, ast.Attribute) and node.attr in ("parent", "parents"):
+            return self.names_file(node.value)
+        if _is_method(node, ("with_name", "with_suffix", "with_stem")):
+            return self.names_file(node.func.value)
+        if isinstance(node, ast.Call) and _call_name(node) == "dirname" and node.args:
+            return self.names_file(node.args[0])
+        return False
+
     def tainted(self, node, inline: str = "") -> bool:
         """May hold a path to this repository (an over-estimate).
 
         With `inline`, a tracked directory written in the expression counts too. In the
         "bound" form, used for bindings, a bare string as an element or operand does not count.
         """
-        if inline and self.names_directory(node):
+        if inline and (self.names_directory(node) or self.from_file(node)):
             return True
         if isinstance(node, ast.Name):
             return node.id == "__file__" or node.id in self.tainted_keys
@@ -786,6 +809,7 @@ class _PythonFile:
         chain = _Chain()
         segments: list = []  # innermost join last
         while True:
+            chain.tainted |= bool(chain.joins) and self.from_file(node)
             if _is_file_name(node):
                 chain.reaches_file = True
                 break
@@ -820,12 +844,12 @@ class _PythonFile:
                 node = node.value.value
             else:
                 chain.base = node
-                chain.tainted = self.tainted(node)
+                chain.tainted |= not isinstance(node, ast.Constant) and self.holds_path(node)
                 break
         chain.segments = [s for group in reversed(segments) for s in group]
         chain.joins += len(chain.arguments) > 1
-        parts = chain.segments + chain.arguments
-        chain.tainted = chain.tainted or any(map(self.tainted, parts))
+        parts = [x for x in chain.segments + chain.arguments if not isinstance(x, ast.Constant)]
+        chain.tainted = chain.tainted or any(map(self.holds_path, parts))
         return chain
 
     def names_code(self, node) -> bool:
@@ -1117,7 +1141,7 @@ class _PythonFile:
                 self.add(node, _drift("p3-nonliteral"))
             elif (
                 _is_method(node, _LISTING_METHODS)
-                and self.holds_path(node.func.value)
+                and (self.holds_path(node.func.value) or self.from_file(node))
                 and not self.only_anchor(node.func.value)
             ):
                 self.add(node, _drift("p3-nonliteral"))
@@ -1206,6 +1230,8 @@ def _classify_token(index: _Index, token: str) -> str:
     if token.endswith("/") or any(c in token for c in "*<{}…$"):
         return "discard"
     if _RULES["PROSE-S3"] and not _SHAPE.fullmatch(token):
+        return "drift"
+    if {"", ".", ".."} & set(token.split("/")):
         return "drift"
     if token in index.dirs:
         return "discard"

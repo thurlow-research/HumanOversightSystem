@@ -3937,3 +3937,83 @@ expect=[{line=1,text='Path(__file__).parent',outcome="no_node",rule="p3",nodes=[
 {line=3,text='glob.iglob(root_dir=R, pathname="*")',outcome="drift",rule="p3-nonliteral",nodes=[]},
 {line=4,text='os.fwalk(R)',outcome="drift",rule="p3-nonliteral",nodes=[]},
 {line=7,text='Path(__file__)',outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-274"
+group="python"
+host="scripts/a.py"
+snippet='''
+Path("scripts").absolute() / n
+os.path.join(os.path.normpath("scripts"), n)
+base / Path("scripts") / n
+Path(*["scripts", n])
+Path("nodir").absolute() / n
+base / "scripts" / n'''
+seed=""
+expect=[{line=1,text='Path("scripts").absolute() / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=1,text='Path("scripts")',outcome="no_node",rule="p1",nodes=[]},
+{line=2,text='os.path.join(os.path.normpath("scripts"), n)',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=3,text='base / Path("scripts") / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=3,text='Path("scripts")',outcome="no_node",rule="p1",nodes=[]},
+{line=4,text='Path(*["scripts", n])',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=6,text='base / "scripts" / n',outcome="drift",rule="unanchored",nodes=[]}]
+[[case]]
+id="PY-275"
+group="python"
+host="scripts/a.py"
+snippet='''
+Path("scripts/x.sh").with_name("data.env")
+p = Path("scripts/x.sh")
+p.parent / "data.env"
+p.parents[0] / "data.env"
+p.with_name(n)
+d = os.path.dirname("scripts/x.sh")
+os.path.join(d, "data.env")
+self.q = Path("scripts/x.sh")
+self.q.parent / n
+z = Path("scripts/none.sh")
+z.parent / n'''
+seed=""
+expect=[{line=1,text='Path("scripts/x.sh").with_name("data.env")',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=1,text='Path("scripts/x.sh")',outcome="edge",rule="p1",nodes=["scripts/x.sh"]},
+{line=2,text='Path("scripts/x.sh")',outcome="edge",rule="p1",nodes=["scripts/x.sh"]},
+{line=3,text='p.parent / "data.env"',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=4,text='p.parents[0] / "data.env"',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=5,text='p.with_name(n)',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=6,text='scripts/x.sh',outcome="edge",rule="p1",nodes=["scripts/x.sh"]},
+{line=7,text='os.path.join(d, "data.env")',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=8,text='Path("scripts/x.sh")',outcome="edge",rule="p1",nodes=["scripts/x.sh"]},
+{line=9,text='self.q.parent / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=10,text='Path("scripts/none.sh")',outcome="drift",rule="p1-unresolved",nodes=[]}]
+[[case]]
+id="PY-276"
+group="python"
+host="scripts/a.py"
+snippet='''
+DIRS = ["scripts", "bin"]
+DIRS[0] / n'''
+seed=""
+expect=[]
+[[case]]
+id="PY-277"
+group="python"
+host="scripts/a.py"
+snippet='''
+R = Path(__file__).parent
+R = R / "x"'''
+seed=""
+expect=[{line=1,text='Path(__file__).parent',outcome="no_node",rule="p3",nodes=[]},
+{line=2,text='R / "x"',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PR-47"
+group="prose"
+host="contract/OVERSIGHT-CONTRACT.md"
+snippet='''
+scripts/a/../x.py
+bin/../../y
+scripts//x.sh
+scripts/x.sh'''
+seed=""
+expect=[{line=1,text='scripts/a/../x.py',outcome="drift",rule="prose",nodes=[]},
+{line=2,text='bin/../../y',outcome="drift",rule="prose",nodes=[]},
+{line=3,text='scripts//x.sh',outcome="drift",rule="prose",nodes=[]},
+{line=4,text='scripts/x.sh',outcome="edge",rule="prose",nodes=["scripts/x.sh"]}]
