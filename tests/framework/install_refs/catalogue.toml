@@ -1643,3 +1643,4410 @@ disables = ["LD-BASESET"]
 seed = "LD-09"
 expect_intact = "refused:LD-BASESET"
 expect_mutant = "loaded"
+
+[fixture_tree]
+"bin/hos-cron"=''
+"bin/hos-suspend"=''
+"bin/x"=''
+"bin/lib/pymod_runner.py"=''
+"bootstrap/x.sh"="source \"$(dirname \"$0\")/lib/lib.sh\"\n"
+"bootstrap/y.sh"=''
+"bootstrap/pr_review.sh"=''
+"bootstrap/lib/agent_model.py"=''
+"bootstrap/lib/lib.sh"=''
+"bootstrap/lib/x.sh"=''
+"scripts/__init__.py"=''
+"scripts/a.py"=''
+"scripts/x.py"=''
+"scripts/x.sh"=''
+"scripts/z.py"=''
+"scripts/framework/foo.sh"=''
+"scripts/framework/x.sh"=''
+"scripts/framework/data.env"=''
+"scripts/framework/gates/g.sh"=''
+"scripts/oversight/x.py"=''
+"scripts/oversight/gates/a.sh"=''
+"scripts/oversight/lib/y.py"=''
+"scripts/oversight/validators/x.py"=''
+"scripts/oversight/validators/regions.py"=''
+"scripts/automation/__init__.py"=''
+"scripts/automation/lib/__init__.py"=''
+"scripts/automation/lib/github.py"=''
+"scripts/automation/lib/cycle_log.py"=''
+"scripts/pkg/__init__.py"=''
+"scripts/pkg/m.py"=''
+"scripts/pkg/mod.py"=''
+"scripts/pkg/x.py"=''
+"contract/OVERSIGHT-CONTRACT.md"=''
+"templates/T.md"=''
+".claude/agents/a.md"=''
+".github/workflows/w.yml"=''
+"tests/x.py"=''
+[fixture_preambles]
+SD='SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"'
+RR='REPO_ROOT="$(git rev-parse --show-toplevel)"'
+HC='_HOS_CRON_DIR="$(dirname "${BASH_SOURCE[0]}")"'
+[fixture_policy]
+target_third_party=['yaml']
+noncode_allowlist=['.claudetmp','.tmp','.ai-local','audit','.git']
+repo_root_config_forms=[['bin/hos-cron','REPO_ROOT="$(_conf_val ${ROLE}_root)"']]
+special_params=['$','BASHPID','RANDOM','SECONDS','EPOCHSECONDS']
+[[case]]
+id="SH-01"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/a/../$SCRIPT"
+seed="§11.2"
+expect=[{line=2,text="$REPO_ROOT/a/../$SCRIPT",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-02"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="${REPO_ROOT}/a/../$SCRIPT"
+seed="§11.2"
+expect=[{line=2,text="${REPO_ROOT}/a/../$SCRIPT",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-03"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/./$SCRIPT"
+seed="§11.2"
+expect=[{line=2,text="$REPO_ROOT/./$SCRIPT",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-04"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/.claudetmp/$ID/x"
+seed="§11.2"
+expect=[{line=2,text="$REPO_ROOT/.claudetmp/$ID/x",outcome="drift",rule="p2b-safe",nodes=[]}]
+[[case]]
+id="SH-04b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="ID=run1\n$REPO_ROOT/.claudetmp/$ID/x"
+seed="§11.2"
+expect=[{line=3,text="$REPO_ROOT/.claudetmp/$ID/x",outcome="no_node",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-05"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/.claude/agents/$NAME.md"
+seed="§11.2"
+expect=[{line=2,text="$REPO_ROOT/.claude/agents/$NAME.md",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-06"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/templates/$X"
+seed="§11.2"
+expect=[{line=2,text="$REPO_ROOT/templates/$X",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-07"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/contract/OVERSIGHT-CONTRACT.md"
+seed="§11.2"
+expect=[{line=2,text="$REPO_ROOT/contract/OVERSIGHT-CONTRACT.md",outcome="edge",rule="p2",nodes=["contract/OVERSIGHT-CONTRACT.md"]}]
+[[case]]
+id="SH-09"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="ID=\"a/../../bin\"\n$REPO_ROOT/.claudetmp/$ID/x"
+seed=""
+expect=[{line=3,text="$REPO_ROOT/.claudetmp/$ID/x",outcome="drift",rule="p2b-safe",nodes=[]}]
+[[case]]
+id="SH-09b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="ID=\"$(date +%s)\"\n$REPO_ROOT/.claudetmp/$ID/x"
+seed=""
+expect=[{line=3,text="$REPO_ROOT/.claudetmp/$ID/x",outcome="drift",rule="p2b-safe",nodes=[]}]
+[[case]]
+id="SH-09c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/.claudetmp/$$/x"
+seed=""
+expect=[{line=2,text="$REPO_ROOT/.claudetmp/$$/x",outcome="no_node",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-10"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='python3 -I "$REPO_ROOT/bootstrap/lib/agent_model.py" resolve'
+seed="§11.7"
+expect=[{line=2,text='"$REPO_ROOT/bootstrap/lib/agent_model.py"',outcome="edge",rule="p2",nodes=["bootstrap/lib/agent_model.py"]}]
+[[case]]
+id="SH-11"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='"${REPO_ROOT}/bootstrap/lib/agent_model.py"'
+seed="§11.7"
+expect=[{line=2,text='"${REPO_ROOT}/bootstrap/lib/agent_model.py"',outcome="edge",rule="p2",nodes=["bootstrap/lib/agent_model.py"]}]
+[[case]]
+id="SH-12"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='cd "$REPO_ROOT"'
+seed="§11.7"
+expect=[]
+[[case]]
+id="SH-12b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='ls "$REPO_ROOT/"'
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/"',outcome="no_node",rule="p2",nodes=[]}]
+[[case]]
+id="SH-13"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="${REPO_ROOT:-.}/x"
+seed="§11.7"
+expect=[{line=2,text="${REPO_ROOT:-.}/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-14"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$REPO_ROOT/x"
+seed="§11.7"
+expect=[{line=1,text="$REPO_ROOT/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-14b"
+group="shell"
+host="bin/hos-cron"
+preamble=[]
+snippet="REPO_ROOT=\"$(_conf_val ${ROLE}_root)\"\n\"$REPO_ROOT/bootstrap/lib/agent_model.py\""
+seed="§11.7"
+expect=[{line=2,text='"$REPO_ROOT/bootstrap/lib/agent_model.py"',outcome="edge",rule="p2",nodes=["bootstrap/lib/agent_model.py"]}]
+[[case]]
+id="SH-14c"
+group="shell"
+host="bin/other"
+preamble=[]
+snippet="REPO_ROOT=\"$(_conf_val ${ROLE}_root)\"\n\"$REPO_ROOT/bootstrap/lib/agent_model.py\""
+seed="§11.7"
+expect=[{line=2,text='"$REPO_ROOT/bootstrap/lib/agent_model.py"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-14d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="REPO_ROOT=\"$(cd \"$SCRIPT_DIR/../..\" && pwd)\"\n$REPO_ROOT/bin/hos-cron"
+seed="§11.7"
+expect=[{line=2,text='"$SCRIPT_DIR/../.."',outcome="no_node",rule="p2",nodes=[]},{line=3,text="$REPO_ROOT/bin/hos-cron",outcome="edge",rule="p2",nodes=["bin/hos-cron"]}]
+[[case]]
+id="SH-14e"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="REPO_ROOT=\"$(cd \"$SCRIPT_DIR/..\" && pwd)\"\n$REPO_ROOT/bin/hos-cron"
+seed="§11.7"
+expect=[{line=2,text='"$SCRIPT_DIR/.."',outcome="no_node",rule="p2",nodes=[]},{line=3,text="$REPO_ROOT/bin/hos-cron",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-15"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/scripts/a.py ${REPO_ROOT}/scripts/a.py"
+seed="r5"
+expect=[{line=2,text="$REPO_ROOT/scripts/a.py",outcome="edge",rule="p2",nodes=["scripts/a.py"]},{line=2,text="${REPO_ROOT}/scripts/a.py",outcome="edge",rule="p2",nodes=["scripts/a.py"]}]
+[[case]]
+id="SH-16"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/.claudetmp/x"
+seed="r5"
+expect=[{line=2,text="$REPO_ROOT/.claudetmp/x",outcome="no_node",rule="p2",nodes=[]}]
+[[case]]
+id="SH-17"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/$x"
+seed="r5"
+expect=[{line=2,text="$REPO_ROOT/$x",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-18"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/bootstrap/${ROLE}.md"
+seed="r5"
+expect=[{line=2,text="$REPO_ROOT/bootstrap/${ROLE}.md",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-19"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$ROOT/bin/x"
+seed="r5"
+expect=[{line=2,text="$ROOT/bin/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-20"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="$SCRIPT_DIR/x.sh"
+seed="r6"
+expect=[{line=2,text="$SCRIPT_DIR/x.sh",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-21"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="${SCRIPT_DIR}/x.sh"
+seed="r6"
+expect=[{line=2,text="${SCRIPT_DIR}/x.sh",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-22"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="${SCRIPT_DIR}/data.env"
+seed="r6"
+expect=[{line=2,text="${SCRIPT_DIR}/data.env",outcome="edge",rule="p2",nodes=["scripts/framework/data.env"]}]
+[[case]]
+id="SH-23"
+group="shell"
+host="bin/h"
+preamble=["HC"]
+snippet="$_HOS_CRON_DIR/hos-suspend"
+seed="r6"
+expect=[{line=2,text="$_HOS_CRON_DIR/hos-suspend",outcome="edge",rule="p2",nodes=["bin/hos-suspend"]}]
+[[case]]
+id="SH-24"
+group="shell"
+host="bin/h"
+preamble=["HC"]
+snippet="${_HOS_CRON_DIR}/hos-suspend"
+seed="r6"
+expect=[{line=2,text="${_HOS_CRON_DIR}/hos-suspend",outcome="edge",rule="p2",nodes=["bin/hos-suspend"]}]
+[[case]]
+id="SH-25"
+group="shell"
+host="bootstrap/h.sh"
+preamble=[]
+snippet='$(dirname "$0")/lib/../y.sh'
+seed="r6"
+expect=[{line=1,text='$(dirname "$0")/lib/../y.sh',outcome="edge",rule="p2",nodes=["bootstrap/y.sh"]}]
+[[case]]
+id="SH-26"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="GATES_DIR=\"$SCRIPT_DIR/gates\"\n$GATES_DIR/g.sh"
+seed="r6"
+expect=[{line=2,text='GATES_DIR="$SCRIPT_DIR/gates"',outcome="no_node",rule="p2",nodes=[]},{line=3,text="$GATES_DIR/g.sh",outcome="edge",rule="p2",nodes=["scripts/framework/gates/g.sh"]}]
+[[case]]
+id="SH-27"
+group="shell"
+host="bin/h"
+preamble=["HC"]
+snippet="$_HOS_CRON_DIR/.."
+seed="r6"
+expect=[{line=2,text="$_HOS_CRON_DIR/..",outcome="no_node",rule="p2",nodes=[]}]
+[[case]]
+id="SH-28"
+group="shell"
+host="bootstrap/h.sh"
+preamble=[]
+snippet='$(dirname "$0")/../contract/x.md'
+seed="r6"
+expect=[{line=1,text='$(dirname "$0")/../contract/x.md',outcome="drift",rule="p2-unresolved",nodes=[]}]
+[[case]]
+id="SH-28b"
+group="shell"
+host="bootstrap/h.sh"
+preamble=[]
+snippet='$(dirname "$0")/../contract/OVERSIGHT-CONTRACT.md'
+seed=""
+expect=[{line=1,text='$(dirname "$0")/../contract/OVERSIGHT-CONTRACT.md',outcome="edge",rule="p2",nodes=["contract/OVERSIGHT-CONTRACT.md"]}]
+[[case]]
+id="SH-29"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="$SCRIPT_DIR/../../../x"
+seed="r6"
+expect=[{line=2,text="$SCRIPT_DIR/../../../x",outcome="drift",rule="escapes",nodes=[]}]
+[[case]]
+id="SH-30"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="SCRIPT_DIR=\"$HOME\"\n$SCRIPT_DIR/x"
+seed="r6"
+expect=[{line=2,text="$SCRIPT_DIR/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-31"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x ${TMPDIR}/x repos/$REPO_SLUG/pulls"
+seed="r6"
+expect=[{line=1,text="$HOME/x",outcome="drift",rule="unclassified",nodes=[]},{line=1,text="${TMPDIR}/x",outcome="drift",rule="unclassified",nodes=[]},{line=1,text="repos/$REPO_SLUG/pulls",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-32"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="A=\"$B/x\"\nB=\"$A/y\"\n$A/z"
+seed="r6"
+expect=[{line=2,text='A="$B/x"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text='B="$A/y"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text="$A/z",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-34a"
+group="shell"
+host="bin/h"
+preamble=["HC"]
+snippet='"$(cd "$_HOS_CRON_DIR" && pwd -P)/lib/pymod_runner.py"'
+seed="r7"
+expect=[{line=2,text='"$(cd "$_HOS_CRON_DIR" && pwd -P)/lib/pymod_runner.py"',outcome="edge",rule="p2",nodes=["bin/lib/pymod_runner.py"]}]
+[[case]]
+id="SH-34b"
+group="shell"
+host="bin/h"
+preamble=["HC"]
+snippet='"$(cd "$_HOS_CRON_DIR" && pwd)/lib/pymod_runner.py"'
+seed="r7"
+expect=[{line=2,text='"$(cd "$_HOS_CRON_DIR" && pwd)/lib/pymod_runner.py"',outcome="edge",rule="p2",nodes=["bin/lib/pymod_runner.py"]}]
+[[case]]
+id="SH-34c"
+group="shell"
+host="bin/h"
+preamble=["HC"]
+snippet='"$(cd "$_HOS_CRON_DIR" && pwd -L)/lib/pymod_runner.py"'
+seed="r7"
+expect=[{line=2,text='"$(cd "$_HOS_CRON_DIR" && pwd -L)/lib/pymod_runner.py"',outcome="edge",rule="p2",nodes=["bin/lib/pymod_runner.py"]}]
+[[case]]
+id="SH-34d"
+group="shell"
+host="bin/h"
+preamble=["HC"]
+snippet='"$(cd "$_HOS_CRON_DIR" 2>/dev/null && pwd)/lib/pymod_runner.py"'
+seed="r7"
+expect=[{line=2,text='"$(cd "$_HOS_CRON_DIR" 2>/dev/null && pwd)/lib/pymod_runner.py"',outcome="edge",rule="p2",nodes=["bin/lib/pymod_runner.py"]}]
+[[case]]
+id="SH-35"
+group="shell"
+host="bootstrap/lib/lib.sh"
+preamble=[]
+snippet='$(dirname "${BASH_SOURCE[0]}")/x.sh'
+seed="r7"
+expect=[{line=1,text='$(dirname "${BASH_SOURCE[0]}")/x.sh',outcome="edge",rule="p2",nodes=["bootstrap/lib/x.sh"]}]
+[[case]]
+id="SH-36"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="X=\"$SCRIPT_DIR\"\n$X/x.sh"
+seed="r7"
+expect=[{line=3,text="$X/x.sh",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-38"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="  # see $FOO/bin/x"
+seed="r7"
+expect=[]
+[[case]]
+id="SH-39"
+group="shell"
+host="bin/h"
+preamble=["HC"]
+snippet="$_HOS_CRON_DIR/../$SCRIPT"
+seed="r7"
+expect=[{line=2,text="$_HOS_CRON_DIR/../$SCRIPT",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-40"
+group="shell"
+host="bin/h"
+preamble=["HC"]
+snippet="$_HOS_CRON_DIR/hos-cron$SUFFIX"
+seed="r7"
+expect=[{line=2,text="$_HOS_CRON_DIR/hos-cron$SUFFIX",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-41"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/.claudetmp/$ID/../../bin/x"
+seed="r7"
+expect=[{line=2,text="$REPO_ROOT/.claudetmp/$ID/../../bin/x",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-42"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/bootstrap/${ROLE}-cron-prompt.md"
+seed="r7"
+expect=[{line=2,text="$REPO_ROOT/bootstrap/${ROLE}-cron-prompt.md",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-43"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR","SD"]
+snippet="${REPO_ROOT:-.}/scripts/x.py ${SCRIPT_DIR%/}/lib/y.sh"
+seed="r7"
+expect=[{line=3,text="${REPO_ROOT:-.}/scripts/x.py",outcome="drift",rule="unclassified",nodes=[]},{line=3,text="${SCRIPT_DIR%/}/lib/y.sh",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-44"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$SCRIPT_DIR/x.sh $_HOS_CRON_DIR/x $REPO_ROOT/scripts/x.py"
+seed="r7"
+expect=[{line=1,text="$SCRIPT_DIR/x.sh",outcome="drift",rule="unclassified",nodes=[]},{line=1,text="$_HOS_CRON_DIR/x",outcome="drift",rule="unclassified",nodes=[]},{line=1,text="$REPO_ROOT/scripts/x.py",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-45"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="$SCRIPT_DIR/*.sh $SCRIPT_DIR/{a,b}.sh"
+seed="r7"
+expect=[{line=2,text="$SCRIPT_DIR/*.sh",outcome="drift",rule="glob",nodes=[]},{line=2,text="$SCRIPT_DIR/{a,b}.sh",outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-46"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="bash scripts/oversight/gates/*.sh"
+seed="r7"
+expect=[{line=1,text="scripts/oversight/gates/*.sh",outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-47"
+group="shell"
+host="bootstrap/lib/lib.sh"
+preamble=[]
+snippet='$(dirname "$0")/x.sh'
+seed="r7"
+expect=[{line=1,text='$(dirname "$0")/x.sh',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-48"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="../bin/x tests/framework/scripts/x.sh"
+seed="r7"
+expect=[{line=1,text="../bin/x",outcome="drift",rule="partial-word",nodes=[]},{line=1,text="tests/framework/scripts/x.sh",outcome="drift",rule="p1-unresolved",nodes=[]}]
+[[case]]
+id="SH-49"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cd \"$X\" && ./lib/x.sh\n$(cd \"$(git rev-parse --show-toplevel)\" && pwd)/bin/x"
+seed="r7"
+expect=[{line=1,text="./lib/x.sh",outcome="drift",rule="partial-word",nodes=[]},{line=2,text='$(cd "$(git rev-parse --show-toplevel)" && pwd)/bin/x',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-50"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cmd # $FOO/bin/x"
+seed="r7"
+expect=[{line=1,text="$FOO/bin/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-51"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet='"$SCRIPT_DIR/x.sh'
+seed="r7"
+expect=[{line=2,text='"$SCRIPT_DIR/x.sh',outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-52"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet='"$SCRIPT_DIR"/x.sh "${SCRIPT_DIR}"/x.sh'
+seed="r8"
+expect=[{line=2,text='"$SCRIPT_DIR"/x.sh',outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]},{line=2,text='"${SCRIPT_DIR}"/x.sh',outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-53"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="CMD=scripts/x.sh\nrun --file=bin/x"
+seed="r8"
+expect=[{line=1,text="CMD=scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=2,text="--file=bin/x",outcome="edge",rule="p1",nodes=["bin/x"]}]
+[[case]]
+id="SH-54"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='echo "unterminated'
+seed="r8"
+expect=[{line=1,text='"unterminated',outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-55"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='"$REPO_ROOT"/requirements*.txt'
+seed="r8"
+expect=[{line=2,text='"$REPO_ROOT"/requirements*.txt',outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-56"
+group="shell"
+host="bin/h"
+preamble=["HC","RR"]
+snippet="$_HOS_CRON_DIR/../../$SCRIPT $REPO_ROOT/boot$REST/x.sh $REPO_ROOT/{scripts,bin}/x.sh"
+seed="r8"
+expect=[{line=3,text="$_HOS_CRON_DIR/../../$SCRIPT",outcome="drift",rule="p2b",nodes=[]},{line=3,text="$REPO_ROOT/boot$REST/x.sh",outcome="drift",rule="p2b",nodes=[]},{line=3,text="$REPO_ROOT/{scripts,bin}/x.sh",outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-57"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="x/bin/y pre-scripts/x.sh"
+seed="r8"
+expect=[{line=1,text="x/bin/y",outcome="drift",rule="partial-word",nodes=[]},{line=1,text="pre-scripts/x.sh",outcome="drift",rule="partial-word",nodes=[]}]
+[[case]]
+id="SH-58"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat <<EOF\n# $FOO/bin/x\nEOF"
+seed="r8"
+expect=[{line=2,text="$FOO/bin/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-58b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo \"\n# $FOO/bin/x\n\""
+seed="r8"
+expect=[{line=1,text="\"\n# $FOO/bin/x\n\"",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-59"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo \"$(\n$FOO/bin/x"
+seed="r8"
+expect=[{line=2,text="$FOO/bin/x",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-61"
+group="shell"
+host="bin/h"
+preamble=[]
+snippet='"${_HOS_PYMOD[@]}" scripts.automation.lib.cycle_log ev'
+seed=""
+expect=[{line=1,text="scripts.automation.lib.cycle_log",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","anc:scripts/automation/__init__.py","anc:scripts/automation/lib/__init__.py","scripts/automation/lib/cycle_log.py"]}]
+[[case]]
+id="SH-62"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="python3 -I -m scripts.x"
+seed=""
+expect=[{line=1,text="scripts.x",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","scripts/x.py"]}]
+[[case]]
+id="SH-63"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo scripts.x"
+seed=""
+expect=[{line=1,text="scripts.x",outcome="drift",rule="module-token",nodes=[]}]
+[[case]]
+id="SH-64"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="python3 - <<'EOF'\nimport scripts.x\nEOF"
+seed=""
+expect=[{line=2,text="scripts.x",outcome="drift",rule="module-token",nodes=[]}]
+[[case]]
+id="SH-65"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$'scripts/x.sh'"
+seed=""
+expect=[{line=1,text="$'scripts/x.sh'",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-66"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo $(( 1 + $(ls bin/) ))"
+seed=""
+expect=[{line=1,text="$(( 1 + $(ls bin/) ))",outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-67a"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="local A=\"$SCRIPT_DIR\"\n$A/x.sh"
+seed=""
+expect=[{line=3,text="$A/x.sh",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-67b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="readonly A=\"$SCRIPT_DIR\"\n$A/x.sh"
+seed=""
+expect=[{line=3,text="$A/x.sh",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-67c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="export A=\"$SCRIPT_DIR\"\n$A/x.sh"
+seed=""
+expect=[{line=3,text="$A/x.sh",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-67d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="declare -r A=\"$SCRIPT_DIR\"\n$A/x.sh"
+seed=""
+expect=[{line=3,text="$A/x.sh",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-67e"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="A=\"$SCRIPT_DIR\"\n$A/x.sh"
+seed=""
+expect=[{line=3,text="$A/x.sh",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-68"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="A=\"$SCRIPT_DIR\"\nread A\n$A/x.sh"
+seed=""
+expect=[{line=4,text="$A/x.sh",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-68b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="A=\"$SCRIPT_DIR\"\nfor A in x; do $A/x.sh; done"
+seed=""
+expect=[{line=3,text="$A/x.sh",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-69"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="cat <<EOF\n$SCRIPT_DIR/x.sh\nEOF"
+seed=""
+expect=[{line=3,text="$SCRIPT_DIR/x.sh",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-70"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="$SCRIPT_DIR/missing.sh"
+seed=""
+expect=[{line=2,text="$SCRIPT_DIR/missing.sh",outcome="drift",rule="p2-unresolved",nodes=[]}]
+[[case]]
+id="SH-71"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="bin/missing"
+seed=""
+expect=[{line=1,text="bin/missing",outcome="drift",rule="p1-unresolved",nodes=[]}]
+[[case]]
+id="SH-72"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat bin/lib"
+seed=""
+expect=[{line=1,text="bin/lib",outcome="no_node",rule="p1",nodes=[]}]
+[[case]]
+id="SH-73"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat contract/OVERSIGHT-CONTRACT.md"
+seed=""
+expect=[{line=1,text="contract/OVERSIGHT-CONTRACT.md",outcome="edge",rule="p1",nodes=["contract/OVERSIGHT-CONTRACT.md"]}]
+[[case]]
+id="SH-74"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='cp templates/T.md "$T"'
+seed=""
+expect=[{line=1,text="templates/T.md",outcome="edge",rule="p1",nodes=["templates/T.md"]}]
+[[case]]
+id="SH-75"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="CFG=.claude/agents/a.md\nrun --wf=.github/workflows/w.yml"
+seed=""
+expect=[{line=1,text="CFG=.claude/agents/a.md",outcome="edge",rule="p1",nodes=[".claude/agents/a.md"]},{line=2,text="--wf=.github/workflows/w.yml",outcome="edge",rule="p1",nodes=[".github/workflows/w.yml"]}]
+[[case]]
+id="SH-76"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="python3 -I tests/x.py"
+seed=""
+expect=[{line=1,text="tests/x.py",outcome="edge",rule="p1",nodes=["tests/x.py"]}]
+[[case]]
+id="SH-77"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat contract/missing.md\nls templates/"
+seed=""
+expect=[{line=1,text="contract/missing.md",outcome="drift",rule="p1-unresolved",nodes=[]},{line=2,text="templates/",outcome="no_node",rule="p1",nodes=[]}]
+[[case]]
+id="SH-78"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="x/contract/OVERSIGHT-CONTRACT.md ../templates/T.md"
+seed=""
+expect=[{line=1,text="x/contract/OVERSIGHT-CONTRACT.md",outcome="drift",rule="partial-word",nodes=[]},{line=1,text="../templates/T.md",outcome="drift",rule="partial-word",nodes=[]}]
+[[case]]
+id="SH-79"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="cat {scripts,bin}/x.sh $SCRIPT_DIR*/x.sh"
+seed=""
+expect=[{line=2,text="{scripts,bin}/x.sh",outcome="drift",rule="glob",nodes=[]},{line=2,text="$SCRIPT_DIR*/x.sh",outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-80"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="bash -c '\"$SCRIPT_DIR/x.sh\"'"
+seed=""
+expect=[{line=2,text="'\"$SCRIPT_DIR/x.sh\"'",outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-80b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''trap 'rm -rf "$TMPD/x"' EXIT
+eval 'scripts/x.sh --a'
+env -S 'bash scripts/x.sh'
+python3 -c 'import scripts.x'
+"$PY" -c 'open("$H/x")''''
+seed=""
+expect=[{line=1,text="'rm -rf \"$TMPD/x\"'",outcome="drift",rule="string-code",nodes=[]},{line=2,text="'scripts/x.sh --a'",outcome="drift",rule="string-code",nodes=[]},{line=3,text="'bash scripts/x.sh'",outcome="drift",rule="string-code",nodes=[]},{line=4,text="'import scripts.x'",outcome="drift",rule="string-code",nodes=[]},{line=5,text="'open(\"$H/x\")'",outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-80c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="bash -c \"cd '$D'/x\""
+seed=""
+expect=[{line=1,text="\"cd '$D'/x\"",outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-80d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="bash -c scripts/x.sh\nbash -c 'echo \"$X\" 2>/dev/null'"
+seed=""
+expect=[{line=1,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-81"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='L="${HOS_SCRIPTS_REVIEW_LEDGER:-$REPO_ROOT/scripts/x.sh}"'
+seed=""
+expect=[{line=2,text='L="${HOS_SCRIPTS_REVIEW_LEDGER:-$REPO_ROOT/scripts/x.sh}"',outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-81b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo $(( $N/2 )) ${X##*/}"
+seed=""
+expect=[{line=1,text="$(( $N/2 ))",outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-82"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\ngetopts ab T\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nprintf -vT x\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nexec {T}>f\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\n(( T = 1 ))\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82e"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+: "${T:=x}"
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82f"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nT=(y)\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82g"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nA[T=1]=y\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82h"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nT=x cmd\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82i"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nA=(T=x)\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82j"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\ndeclare -i T=1\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82k"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\neval 'cd /; T=x'\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-83"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+printf -v "$n" x
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-83b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\ndeclare -n r=T\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-83c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+eval "$c"
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-83d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+V="$(eval "$c")"
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=3,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=4,text='"$T/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-83e"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+read -r -p "$q" V
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-84"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="export REPO_ROOT\n$REPO_ROOT/scripts/x.sh"
+seed=""
+expect=[{line=3,text="$REPO_ROOT/scripts/x.sh",outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-84b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="declare REPO_ROOT\n$REPO_ROOT/scripts/x.sh"
+seed=""
+expect=[{line=3,text="$REPO_ROOT/scripts/x.sh",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-84c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="export -n REPO_ROOT\n$REPO_ROOT/scripts/x.sh"
+seed=""
+expect=[{line=3,text="$REPO_ROOT/scripts/x.sh",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-85"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/.claudetmp/$RANDOM/x"
+seed=""
+expect=[{line=2,text="$REPO_ROOT/.claudetmp/$RANDOM/x",outcome="no_node",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-85b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="unset RANDOM\n$REPO_ROOT/.claudetmp/$RANDOM/x"
+seed=""
+expect=[{line=3,text="$REPO_ROOT/.claudetmp/$RANDOM/x",outcome="drift",rule="p2b-safe",nodes=[]}]
+[[case]]
+id="SH-86"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="$SCRIPT_DIR/audit/$$"
+seed=""
+expect=[{line=2,text="$SCRIPT_DIR/audit/$$",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-86b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='"$REPO_ROOT/.claudetmp/a scripts/x.sh"'
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/.claudetmp/a scripts/x.sh"',outcome="drift",rule="p2-unresolved",nodes=[]}]
+[[case]]
+id="SH-86c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="$SCRIPT_DIR.bak/gates/g.sh"
+seed=""
+expect=[{line=2,text="$SCRIPT_DIR.bak/gates/g.sh",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-87"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="cat <<EOF\nsource '$SCRIPT_DIR/x.sh'\nEOF"
+seed=""
+expect=[{line=3,text="'$SCRIPT_DIR/x.sh'",outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-87b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["SD"]
+snippet="cat <<'EOF'\n$SCRIPT_DIR/x.sh\nEOF"
+seed=""
+expect=[{line=3,text="$SCRIPT_DIR/x.sh",outcome="drift",rule="bare-name",nodes=[]}]
+[[case]]
+id="SH-88"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cmd # don't\nbash scripts/x.sh"
+seed=""
+expect=[{line=2,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-89"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="python3 -mscripts.x\npython3 -m scripts.pkg"
+seed=""
+expect=[{line=1,text="-mscripts.x",outcome="drift",rule="module-token",nodes=[]},{line=2,text="scripts.pkg",outcome="drift",rule="module-unresolved",nodes=[]}]
+[[case]]
+id="SH-89b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="python3 -m scripts.pkg"
+seed=""
+extra_files={"scripts/pkg/__main__.py"=""}
+expect=[{line=1,text="scripts.pkg",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","pkg:scripts/pkg/__init__.py","scripts/pkg/__main__.py"]}]
+[[case]]
+id="SH-90"
+group="shell"
+host="scripts/framework/x.sh"
+preamble=[]
+snippet='$(dirname "$0")/foo.sh'
+seed=""
+extra_files={"scripts/framework/u.sh"='''L="$(dirname "$0")/x.sh"
+source "$L"
+'''}
+expect=[{line=1,text='$(dirname "$0")/foo.sh',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-91"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='V="$(case $1 in a) cat bin/x;; esac)"'
+seed=""
+expect=[{line=1,text="bin/x",outcome="edge",rule="p1",nodes=["bin/x"]}]
+[[case]]
+id="SH-92"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="if true; then T=\"$REPO_ROOT/scripts\"; fi\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=3,text='"$T/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-93"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+T="$REPO_ROOT/bin"
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=3,text='T="$REPO_ROOT/bin"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82l"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nT+=x\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82m"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nT[0]=y\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-82n"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\ncat <<EOF\n${T:=x}\nEOF\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=6,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-84d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="readonly REPO_ROOT\n$REPO_ROOT/scripts/x.sh"
+seed=""
+expect=[{line=3,text="$REPO_ROOT/scripts/x.sh",outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-98"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$(dirname $0)/x.sh"
+seed=""
+expect=[{line=1,text="$(dirname $0)/x.sh",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-94"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="diff <(cat bin/x) y\nV=`cat bin/x`"
+seed=""
+expect=[{line=1,text="bin/x",outcome="edge",rule="p1",nodes=["bin/x"]},{line=2,text="bin/x",outcome="edge",rule="p1",nodes=["bin/x"]}]
+[[case]]
+id="SH-95"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="REPO_ROOT=\"$(git rev-parse --show-toplevel 2>/dev/null)\"\n$REPO_ROOT/bin/x"
+seed=""
+expect=[{line=2,text="$REPO_ROOT/bin/x",outcome="edge",rule="p2",nodes=["bin/x"]}]
+[[case]]
+id="SH-96"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="./bin/x"
+seed=""
+expect=[{line=1,text="./bin/x",outcome="edge",rule="p1",nodes=["bin/x"]}]
+[[case]]
+id="SH-97"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat audit/log/new.json"
+seed=""
+extra_files={"audit/keep"=""}
+expect=[{line=1,text="audit/log/new.json",outcome="no_node",rule="p1",nodes=[]}]
+[[case]]
+id="SH-83f"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+unset "$v"
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-83g"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nunset T\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-83h"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+trap "$c" EXIT
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-86d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/.claudetmp/$RANDOM../x"
+seed=""
+expect=[{line=2,text="$REPO_ROOT/.claudetmp/$RANDOM../x",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-90b"
+group="shell"
+host="scripts/framework/x.sh"
+preamble=[]
+snippet='$(dirname "$0")/foo.sh'
+seed=""
+extra_files={"scripts/framework/u.sh"="bash \"$(dirname \"$0\")/x.sh\" # source it\n"}
+expect=[{line=1,text='$(dirname "$0")/foo.sh',outcome="edge",rule="p2",nodes=["scripts/framework/foo.sh"]}]
+[[case]]
+id="SH-99"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='cmd >/dev/null 2>"/dev/null" <x/dev/null'
+seed=""
+extra_files={"scripts/dev/d.sh"=""}
+expect=[{line=1,text="/dev/null",outcome="no_node",rule="dev-null",nodes=[]},{line=1,text='"/dev/null"',outcome="no_node",rule="dev-null",nodes=[]},{line=1,text="x/dev/null",outcome="drift",rule="partial-word",nodes=[]}]
+[[case]]
+id="SH-99b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="L=/dev/null\nrun --log=/dev/null /dev/null/x"
+seed=""
+extra_files={"scripts/dev/d.sh"=""}
+expect=[{line=1,text="L=/dev/null",outcome="drift",rule="partial-word",nodes=[]},{line=2,text="--log=/dev/null",outcome="drift",rule="partial-word",nodes=[]},{line=2,text="/dev/null/x",outcome="drift",rule="partial-word",nodes=[]}]
+[[case]]
+id="SH-100"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="bash x.sh\n./x.sh ../x.sh F=x.sh"
+seed=""
+expect=[{line=1,text="x.sh",outcome="drift",rule="bare-name",nodes=[]},{line=2,text="./x.sh",outcome="drift",rule="bare-name",nodes=[]},{line=2,text="../x.sh",outcome="drift",rule="bare-name",nodes=[]},{line=2,text="F=x.sh",outcome="drift",rule="bare-name",nodes=[]}]
+[[case]]
+id="SH-100b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo 'run x.sh now' __init__.py new.sh"
+seed=""
+expect=[]
+[[case]]
+id="SH-101"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat audit/../scripts/x.sh audit/../../o"
+seed=""
+extra_files={"audit/keep"=""}
+expect=[{line=1,text="audit/../scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=1,text="audit/../../o",outcome="drift",rule="escapes",nodes=[]}]
+[[case]]
+id="SH-102"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''eval "$c"
+trap -- "$c" INT
+bash -c "$c" _ "$d"
+bash -c -e "$c"'''
+seed=""
+expect=[{line=1,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=2,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=3,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=4,text='"$c"',outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-102b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''trap - "$s"
+trap -p "$s"
+trap 'exit 1' INT
+bash -c 'exit' "$d"'''
+seed=""
+expect=[]
+[[case]]
+id="SH-102c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''bash -cx 'cd "$H"; . "$H"/y'
+bash -xc "$c"
+python3 -c"$c"
+env -S "$c"'''
+seed=""
+expect=[{line=1,text="'cd \"$H\"; . \"$H\"/y'",outcome="drift",rule="string-code",nodes=[]},{line=2,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=3,text='-c"$c"',outcome="drift",rule="string-code",nodes=[]},{line=4,text='"$c"',outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-103"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="python3 -m scripts.$MOD"
+seed=""
+expect=[{line=1,text="scripts.$MOD",outcome="drift",rule="module-token",nodes=[]}]
+[[case]]
+id="SH-104"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='"$X"{/a,/b}.sh'
+seed=""
+expect=[{line=1,text='"$X"{/a,/b}.sh',outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-105"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='echo "contract/T.md x.sh'
+seed=""
+expect=[{line=1,text='"contract/T.md',outcome="drift",rule="unparsable",nodes=[]},{line=1,text="x.sh",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-105b"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='echo "${X:-contract/a}"'
+seed=""
+expect=[{line=1,text='"${X:-contract/a}"',outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-83i"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+command eval "$c"
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-83j"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+builtin printf -v "$n" x
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-83k"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+declare "A[$i]=x" B="$y"
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-85c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''eval "$c"
+$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claudetmp/$RANDOM/x
+$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claudetmp/$$/x'''
+seed=""
+expect=[{line=1,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=2,text='$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claudetmp/$RANDOM/x',outcome="drift",rule="p2b-safe",nodes=[]},{line=2,text='"$(dirname "${BASH_SOURCE[0]}")/../.."',outcome="no_node",rule="p2",nodes=[]},{line=3,text='$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claudetmp/$$/x',outcome="no_node",rule="p2b",nodes=[]},{line=3,text='"$(dirname "${BASH_SOURCE[0]}")/../.."',outcome="no_node",rule="p2",nodes=[]}]
+[[case]]
+id="SH-85d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="$REPO_ROOT/.claudetmp/$'x'/$RANDOM"
+seed=""
+expect=[{line=2,text="$REPO_ROOT/.claudetmp/$'x'/$RANDOM",outcome="drift",rule="p2b",nodes=[]}]
+[[case]]
+id="SH-102d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''bash -c -o pipefail "$c"
+bash -co pipefail "$c"
+bash -c -eo pipefail "$c"
+"$PY" -Ic"$c"'''
+seed=""
+expect=[{line=1,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=2,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=3,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=4,text='-Ic"$c"',outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-102e"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="su -c \"$c\" bob\nrunuser -u bob -c \"$c\""
+seed=""
+expect=[{line=1,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=2,text='"$c"',outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-105c"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''echo "${HOOK:-./x.sh}" "${HOOK:-x.sh}" "${HOOK:-bash 'x.sh'}" ${f%.sh}'''
+seed=""
+expect=[{line=1,text='"${HOOK:-./x.sh}"',outcome="drift",rule="opaque-body",nodes=[]},{line=1,text='"${HOOK:-x.sh}"',outcome="drift",rule="opaque-body",nodes=[]},{line=1,text="\"${HOOK:-bash 'x.sh'}\"",outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-105d"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="bash -c 'cd lib && ./x.sh --a'\neval \"bash x.sh\"\nbash -c 'echo ok'"
+seed=""
+expect=[{line=1,text="'cd lib && ./x.sh --a'",outcome="drift",rule="bare-name",nodes=[]},{line=2,text='"bash x.sh"',outcome="drift",rule="bare-name",nodes=[]}]
+[[case]]
+id="SH-105e"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='echo "${HOOK:=x.sh}" "${1:-x.sh}" "${A[0]:+x.sh}" "${A:-${B:-x.sh}}"'
+seed=""
+expect=[{line=1,text='"${HOOK:=x.sh}"',outcome="drift",rule="opaque-body",nodes=[]},{line=1,text='"${1:-x.sh}"',outcome="drift",rule="opaque-body",nodes=[]},{line=1,text='"${A[0]:+x.sh}"',outcome="drift",rule="opaque-body",nodes=[]},{line=1,text='"${A:-${B:-x.sh}}"',outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-106"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='echo "${D}_old/x.sh" ${D}_old/data.env "${X:-${D}_old/a}"'
+seed=""
+expect=[{line=1,text='"${D}_old/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=1,text="${D}_old/data.env",outcome="drift",rule="unclassified",nodes=[]},{line=1,text='"${X:-${D}_old/a}"',outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-107"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo \u0000\nbash scripts/x.sh"
+seed=""
+expect=[{line=1,text="<file>",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-108"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="x scripts/a.py\ncat <<EOF\nscripts/z.py\n$Y/b"
+seed=""
+expect=[{line=1,text="scripts/a.py",outcome="edge",rule="p1",nodes=["scripts/a.py"]},{line=3,text="scripts/z.py",outcome="drift",rule="unparsable",nodes=[]},{line=4,text="$Y/b",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-109"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nread {T,U}\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-110"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nprintf {-v,T} x\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-111"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\n{eval,T=/etc}\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text="{eval,T=/etc}",outcome="drift",rule="glob",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-112"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\neval $'T=/etc'\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text="$'T=/etc'",outcome="drift",rule="string-code",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-113"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+IFS=$'\n' read -r V
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-114"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="bash {-c,\"$c\"}\nbash $'-c' \"$c\""
+seed=""
+expect=[{line=1,text='{-c,"$c"}',outcome="drift",rule="string-code",nodes=[]},{line=2,text="$'-c'",outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-115"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet=". ./{x,y}.sh\nsource x?.sh\n./{x,y}.sh -a"
+seed=""
+expect=[{line=1,text="./{x,y}.sh",outcome="drift",rule="glob",nodes=[]},{line=2,text="x?.sh",outcome="drift",rule="glob",nodes=[]},{line=3,text="./{x,y}.sh",outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-116"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='echo "${V:-$(eval "$c")}" $(( $(bash -c "$c") )) $(( $(wc -l <f) ))'
+seed=""
+expect=[{line=1,text='"${V:-$(eval "$c")}"',outcome="drift",rule="opaque-body",nodes=[]},{line=1,text='$(( $(bash -c "$c") ))',outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-117"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nA=([T=1]=x)\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-118"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+: "${X:-${T:=/etc}}"
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-119"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nprintf -vT[0] x\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-120"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''T="$REPO_ROOT/scripts"
+: "${!p:=x}"
+"$T/x.sh"'''
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-121"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='V="$(case $1 in a) echo esac; ./x.sh;; esac)"'
+seed=""
+expect=[{line=1,text="./x.sh",outcome="drift",rule="bare-name",nodes=[]}]
+[[case]]
+id="SH-122"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="eval CFG=scripts/x.sh"
+seed=""
+expect=[{line=1,text="CFG=scripts/x.sh",outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-123"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='bash -c -x"$o" "$c"'
+seed=""
+expect=[{line=1,text='-x"$o"',outcome="drift",rule="string-code",nodes=[]},{line=1,text='"$c"',outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-124"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="`dirname \"$0\"`/x.sh\n$(dirname\n\"$0\")/x.sh"
+seed=""
+expect=[{line=1,text='`dirname "$0"`/x.sh',outcome="drift",rule="unclassified",nodes=[]},{line=2,text="$(dirname\n\"$0\")/x.sh",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-125"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat <<\nx"
+seed=""
+expect=[{line=1,text="<<",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-201"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''echo "$(cat scripts/x.sh)" scripts/a.py
+echo "${x:-scripts.$mod}"
+echo "${x:-$(pwd)/foo}"
+cat scripts/{a.sh}
+ls {scripts/x.sh scripts/a.py,y}
+x=$(echo a do case)
+cat scripts/x.sh
+cat <<-EOF
+	scripts/x.sh
+	EOF
+cat <<EOF
+<(scripts/x.sh)
+EOF
+((cat scripts/x.sh); true)
+(( y = "(" ))
+cat scripts/a.py
+cat scripts/\
+x.sh
+cat "scripts/x\.sh"
+x=`echo \`cat scripts/x.sh\``
+echo $[1]scripts/x.sh
+cat $"scripts/x.sh"
+echo "${x:-"$(cat scripts/x.sh)"}"
+bash -c +x 'cat scripts/x.sh'
+bash -c +e "$CMD"
+python3 -cpass "$X"
+env --split-string "$CMD"
+python3.11 -c "$CMD"
+bash -c 'run `a`/b'
+cat {$d/q,r}'''
+seed=""
+expect=[{line=1,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=1,text="scripts/a.py",outcome="edge",rule="p1",nodes=["scripts/a.py"]},{line=2,text='"${x:-scripts.$mod}"',outcome="drift",rule="opaque-body",nodes=[]},{line=3,text='"${x:-$(pwd)/foo}"',outcome="drift",rule="opaque-body",nodes=[]},{line=4,text="scripts/{a.sh}",outcome="drift",rule="p1-unresolved",nodes=[]},{line=5,text="{scripts/x.sh",outcome="drift",rule="partial-word",nodes=[]},{line=5,text="scripts/a.py,y}",outcome="drift",rule="p1-unresolved",nodes=[]},{line=7,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=9,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=12,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=14,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=16,text="scripts/a.py",outcome="edge",rule="p1",nodes=["scripts/a.py"]},{line=17,text="scripts/\\\nx.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=19,text='"scripts/x\.sh"',outcome="drift",rule="p1-unresolved",nodes=[]},{line=20,text='scripts/x.sh\`',outcome="drift",rule="p1-unresolved",nodes=[]},{line=21,text="$[1]scripts/x.sh",outcome="drift",rule="unclassified",nodes=[]},{line=22,text='$"scripts/x.sh"',outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=23,text='"${x:-"$(cat scripts/x.sh)"}"',outcome="drift",rule="opaque-body",nodes=[]},{line=24,text="'cat scripts/x.sh'",outcome="drift",rule="string-code",nodes=[]},{line=25,text='"$CMD"',outcome="drift",rule="string-code",nodes=[]},{line=27,text='"$CMD"',outcome="drift",rule="string-code",nodes=[]},{line=28,text='"$CMD"',outcome="drift",rule="string-code",nodes=[]},{line=29,text="'run `a`/b'",outcome="drift",rule="string-code",nodes=[]},{line=30,text="{$d/q,r}",outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-202"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo ${x:-'}'}\ncat scripts/x.sh\necho ${x:-$(echo })}\necho ${x:-{}\ncat scripts/a.py\necho ${x:-\\}scripts/x.sh}"
+seed=""
+expect=[{line=2,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=5,text="scripts/a.py",outcome="edge",rule="p1",nodes=["scripts/a.py"]},{line=6,text='${x:-\}scripts/x.sh}',outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-203"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat <<< hello\ncat scripts/x.sh"
+seed=""
+expect=[{line=2,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-204"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="x=(scripts/x.sh"
+seed=""
+expect=[{line=1,text="x=(scripts/x.sh",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-205"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="x=`cat <<EOF`\ncat scripts/x.sh"
+seed=""
+expect=[{line=2,text="scripts/x.sh",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-206"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='cat scripts/x.sh <<EOF \'
+seed=""
+expect=[{line=1,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]},{line=1,text="<<EOF",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-207"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo $($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($($(cat scripts/x.sh)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))"
+seed=""
+expect=[{line=1,text="scripts/x.sh)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-208"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( scripts/x.sh ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) )"
+seed=""
+expect=[{line=1,text="scripts/x.sh",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-209"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="scripts.a -m\npython3 \"${FLAGS[@]}\" scripts.a"
+seed=""
+expect=[{line=1,text="scripts.a",outcome="drift",rule="module-token",nodes=[]},{line=2,text="scripts.a",outcome="drift",rule="module-token",nodes=[]}]
+[[case]]
+id="SH-210"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="export \"$n\"=1\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=3,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-211"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="read -r \"$v\"\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=3,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-212"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="getopts ab \"$v\"\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=3,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-213"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="printf -v\"$v\" x\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=3,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-214"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="echo -aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=3,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-215"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="let ' REPO_ROOT++'\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=3,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-216"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet=": \"${REPO_ROOT[0]:=/tmp}\"\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=3,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-217"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="cat \"$REPO_ROOT/scripts/x.sh\"\necho 'open"
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text="'open",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-218"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''"then" REPO_ROOT="$(git rev-parse --show-toplevel)"
+cat "$REPO_ROOT/scripts/x.sh"'''
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-219"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="\"REPO_ROOT=$(git rev-parse --show-toplevel)\"\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-220"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="declare -u REPO_ROOT=\"$(git rev-parse --show-toplevel)\"\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-221"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="a=(REPO_ROOT=\"$(git rev-parse --show-toplevel)\")\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-222"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''BASH_ROOT="$(git rev-parse --show-toplevel)"
+PWD="$(git rev-parse --show-toplevel)"
+cat "$BASH_ROOT/scripts/x.sh" "$PWD/scripts/x.sh"'''
+seed=""
+expect=[{line=3,text='"$BASH_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text='"$PWD/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-223"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="echo \"${x:-${REPO_ROOT}}\"\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=3,text='"$REPO_ROOT/scripts/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-224"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''D0="$REPO_ROOT"
+D1="$D0"
+D2="$D1"
+D3="$D2"
+D4="$D3"
+D5="$D4"
+D6="$D5"
+D7="$D6"
+D8="$D7"
+D9="$D8"
+D10="$D9"
+D11="$D10"
+D12="$D11"
+D13="$D12"
+D14="$D13"
+D15="$D14"
+D16="$D15"
+D17="$D16"
+D18="$D17"
+D19="$D18"
+D20="$D19"
+D21="$D20"
+D22="$D21"
+D23="$D22"
+D24="$D23"
+D25="$D24"
+D26="$D25"
+D27="$D26"
+D28="$D27"
+D29="$D28"
+D30="$D29"
+D31="$D30"
+D32="$D31"
+D33="$D32"
+D34="$D33"
+D35="$D34"
+D36="$D35"
+D37="$D36"
+D38="$D37"
+D39="$D38"
+D40="$D39"
+D41="$D40"
+D42="$D41"
+D43="$D42"
+D44="$D43"
+D45="$D44"
+D46="$D45"
+D47="$D46"
+D48="$D47"
+D49="$D48"
+D50="$D49"
+D51="$D50"
+D52="$D51"
+D53="$D52"
+D54="$D53"
+D55="$D54"
+D56="$D55"
+D57="$D56"
+D58="$D57"
+D59="$D58"
+D60="$D59"
+D61="$D60"
+D62="$D61"
+D63="$D62"
+D64="$D63"
+D65="$D64"
+D66="$D65"
+D67="$D66"
+D68="$D67"
+D69="$D68"
+D70="$D69"
+cat "$D70/scripts/x.sh"'''
+seed=""
+expect=[{line=73,text='"$D70/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-225"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''A="${REPO_ROOT}x"
+B="$REPO_ROOT/$x"
+cat "$A/scripts/x.sh" "$B/x.sh"'''
+seed=""
+expect=[{line=3,text='B="$REPO_ROOT/$x"',outcome="drift",rule="p2b",nodes=[]},{line=4,text='"$A/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$B/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-226"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="REPO_ROOT=\"$(git rev-parse --show-toplevel)/sub\"\ncat \"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=1,text='REPO_ROOT="$(git rev-parse --show-toplevel)/sub"',outcome="drift",rule="unclassified",nodes=[]},{line=2,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-227"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''A="$(>o cd "$REPO_ROOT" 2>/dev/null && pwd)"
+B="$(cd >o "$REPO_ROOT" && pwd)"
+cat "$A/scripts/x.sh" "$B/scripts/x.sh"'''
+seed=""
+expect=[{line=4,text='"$A/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$B/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-228"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''x=a
+y=a$1
+cat "$REPO_ROOT/.tmp$$"
+cat "$REPO_ROOT/.tmp/a b.$$"
+cat "$REPO_ROOT/.tmp/$(RANDOM)"
+cat "$REPO_ROOT/.tmp/$y"'''
+seed=""
+expect=[{line=4,text='"$REPO_ROOT/.tmp$$"',outcome="drift",rule="p2b",nodes=[]},{line=5,text='"$REPO_ROOT/.tmp/a b.$$"',outcome="drift",rule="p2b",nodes=[]},{line=6,text='"$REPO_ROOT/.tmp/$(RANDOM)"',outcome="drift",rule="p2b-safe",nodes=[]},{line=7,text='"$REPO_ROOT/.tmp/$y"',outcome="drift",rule="p2b-safe",nodes=[]}]
+[[case]]
+id="SH-229"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='$(dirname "$0")/x.sh'
+seed=""
+extra_files={"scripts/framework/a.sh"="source -- scripts/framework/x.sh\nfind . -name q\nbash scripts/framework/h.sh\n"}
+expect=[{line=1,text='$(dirname "$0")/x.sh',outcome="edge",rule="p2",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="SH-230"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='$(dirname "$0")/x.sh'
+seed=""
+extra_files={"bin/x"="source scripts/framework/h.sh\n"}
+expect=[{line=1,text='$(dirname "$0")/x.sh',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-231"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat <<-END\n\tEND\ncat scripts/x.sh"
+seed=""
+expect=[{line=3,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-232"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat <<EOF\n<(a)scripts/x.sh\nEOF\n(( y = \")\" + scripts/x.sh ))\necho ${x:-$(echo })scripts/x.sh}"
+seed=""
+expect=[{line=2,text="<(a)scripts/x.sh",outcome="drift",rule="unclassified",nodes=[]},{line=4,text='(( y = ")" + scripts/x.sh ))',outcome="drift",rule="opaque-body",nodes=[]},{line=5,text="${x:-$(echo })scripts/x.sh}",outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-233"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''BASH_D="$REPO_ROOT"
+PWD="$REPO_ROOT"
+cat "$BASH_D/scripts/x.sh" "$PWD/scripts/x.sh"'''
+seed=""
+expect=[{line=4,text='"$BASH_D/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$PWD/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-234"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="cat \"$REPO_ROOT/.tmp/$$ b\"\ncat \"$REPO_ROOT/.tmp/$($)\""
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/.tmp/$$ b"',outcome="drift",rule="p2b",nodes=[]},{line=3,text='"$REPO_ROOT/.tmp/$($)"',outcome="drift",rule="p2b-safe",nodes=[]}]
+[[case]]
+id="SH-235"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''"$PY" -{c,} "$X"
+"$PY" x*.py'''
+seed=""
+expect=[{line=2,text="-{c,}",outcome="drift",rule="string-code",nodes=[]},{line=3,text="x*.py",outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-236"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nwait -pT[0]\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="PY-01"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="from . import x"
+seed="§11.7"
+expect=[{line=1,text="from . import x",outcome="edge",rule="relative",nodes=["anc:scripts/__init__.py","pkg:scripts/pkg/__init__.py","scripts/pkg/x.py"]}]
+[[case]]
+id="PY-02"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="from .mod import y"
+seed="§11.7"
+expect=[{line=1,text="from .mod import y",outcome="edge",rule="relative",nodes=["anc:scripts/__init__.py","anc:scripts/pkg/__init__.py","scripts/pkg/mod.py"]}]
+[[case]]
+id="PY-03"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="from .. import z"
+seed="§11.7"
+expect=[{line=1,text="from .. import z",outcome="edge",rule="relative",nodes=["pkg:scripts/__init__.py","scripts/z.py"]}]
+[[case]]
+id="PY-04"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="from ... import q"
+seed="§11.7"
+expect=[{line=1,text="from ... import q",outcome="drift",rule="relative",nodes=[]}]
+[[case]]
+id="PY-05"
+group="python"
+host="tests/x.py"
+preamble=[]
+snippet="from . import y"
+seed="§11.7"
+expect=[{line=1,text="from . import y",outcome="drift",rule="relative",nodes=[]}]
+[[case]]
+id="PY-06"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import scripts.oversight"
+seed="§11.7"
+expect=[{line=1,text="import scripts.oversight",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","pkg:scripts/oversight/__init__.py?"]}]
+[[case]]
+id="PY-07"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import scripts.oversight.lib"
+seed="§11.7"
+expect=[{line=1,text="import scripts.oversight.lib",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","anc:scripts/oversight/__init__.py?","pkg:scripts/oversight/lib/__init__.py?"]}]
+[[case]]
+id="PY-08"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="from scripts.oversight import lib"
+seed="§11.7"
+expect=[{line=1,text="from scripts.oversight import lib",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","pkg:scripts/oversight/__init__.py?","pkg:scripts/oversight/lib/__init__.py?"]}]
+[[case]]
+id="PY-09"
+group="python"
+host="scripts/automation/lib/h.py"
+preamble=[]
+snippet='spec_from_file_location("n", Path(__file__).parents[2] / "oversight" / "x.py")'
+seed="r5"
+expect=[{line=1,text='Path(__file__).parents[2] / "oversight" / "x.py"',outcome="edge",rule="p3",nodes=["scripts/oversight/x.py"]}]
+[[case]]
+id="PY-10"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='"""uses $FOO/scripts/x.py"""'
+seed="r7"
+expect=[]
+[[case]]
+id="PY-11"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='f"{root}/scripts/x.py"'
+seed="r7"
+expect=[{line=1,text='f"{root}/scripts/x.py"',outcome="drift",rule="nonliteral",nodes=[]}]
+[[case]]
+id="PY-12"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="def f(base):\n    return base / \"lib\" / \"x.py\""
+seed="r7"
+expect=[{line=2,text='base / "lib" / "x.py"',outcome="drift",rule="unanchored",nodes=[]}]
+[[case]]
+id="PY-13"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="def f():\n    import scripts.automation.lib.github"
+seed=""
+expect=[{line=2,text="import scripts.automation.lib.github",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","anc:scripts/automation/__init__.py","anc:scripts/automation/lib/__init__.py","scripts/automation/lib/github.py"]}]
+[[case]]
+id="PY-14"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='importlib.import_module("scripts.x")'
+seed=""
+expect=[{line=1,text="scripts.x",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","scripts/x.py"]}]
+[[case]]
+id="PY-15"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet='spec_from_file_location("n", Path(__file__).parent / "mod.py")'
+seed=""
+expect=[{line=1,text='Path(__file__).parent / "mod.py"',outcome="edge",rule="p3",nodes=["scripts/pkg/mod.py"]}]
+[[case]]
+id="PY-16"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet='runpy.run_path(str(Path(__file__).parent / "x.py"))'
+seed=""
+expect=[{line=1,text='str(Path(__file__).parent / "x.py")',outcome="edge",rule="p3",nodes=["scripts/pkg/x.py"]}]
+[[case]]
+id="PY-17"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='subprocess.run(["bash", "scripts/x.sh"])'
+seed=""
+expect=[{line=1,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]}]
+[[case]]
+id="PY-18"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='tools_root / "scripts/x.sh"'
+seed=""
+expect=[{line=1,text='tools_root / "scripts/x.sh"',outcome="edge",rule="p1",nodes=["scripts/x.sh"]}]
+[[case]]
+id="PY-19"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="ROOT = Path(__file__).resolve().parents[2]\nsys.path.insert(0, str(ROOT))"
+seed=""
+expect=[{line=1,text="Path(__file__).resolve().parents[2]",outcome="no_node",rule="p3",nodes=[]}]
+[[case]]
+id="PY-20"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="ROOT = Path(__file__).parents[1]\nROOT / \"x.py\""
+seed=""
+expect=[{line=1,text="Path(__file__).parents[1]",outcome="no_node",rule="p3",nodes=[]},{line=2,text='ROOT / "x.py"',outcome="edge",rule="p3",nodes=["scripts/x.py"]}]
+[[case]]
+id="PY-21"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='log("see scripts/x.py")'
+seed=""
+expect=[{line=1,text="scripts/x.py",outcome="edge",rule="p1",nodes=["scripts/x.py"]}]
+[[case]]
+id="PY-22"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='"" or "x/scripts/y"'
+seed=""
+expect=[{line=1,text="x/scripts/y",outcome="drift",rule="partial-word",nodes=[]}]
+[[case]]
+id="PY-23"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='f("scripts/x.py"'
+seed=""
+expect=[{line=1,text="<file>",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="PY-24"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='subprocess.run([sys.executable, "-m", "scripts.x"])'
+seed=""
+expect=[{line=1,text="scripts.x",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","scripts/x.py"]}]
+[[case]]
+id="PY-25"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import json"
+seed=""
+expect=[]
+[[case]]
+id="PY-26"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import scripts.nonexistent"
+seed=""
+expect=[{line=1,text="import scripts.nonexistent",outcome="drift",rule="module-unresolved",nodes=[]}]
+[[case]]
+id="PY-27"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='__import__("scripts.x")'
+seed=""
+expect=[{line=1,text="scripts.x",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","scripts/x.py"]}]
+[[case]]
+id="PY-28"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='M = "scripts.x"'
+seed=""
+expect=[{line=1,text="scripts.x",outcome="drift",rule="module-token",nodes=[]}]
+[[case]]
+id="PY-29"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import yaml"
+seed=""
+expect=[]
+[[case]]
+id="PY-30"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import ir_unknown_mod"
+seed=""
+expect=[{line=1,text="import ir_unknown_mod",outcome="drift",rule="module-unknown",nodes=[]}]
+[[case]]
+id="PY-31"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="from ir_unknown_mod import f"
+seed=""
+expect=[{line=1,text="from ir_unknown_mod import f",outcome="drift",rule="module-unknown",nodes=[]}]
+[[case]]
+id="PY-32"
+group="python"
+host="scripts/oversight/validators/h.py"
+preamble=[]
+snippet="import x"
+seed=""
+expect=[{line=1,text="import x",outcome="edge",rule="script-dir",nodes=["scripts/oversight/validators/x.py"]}]
+[[case]]
+id="PY-33"
+group="python"
+host="scripts/oversight/h.py"
+preamble=[]
+snippet="import gates"
+seed=""
+expect=[{line=1,text="import gates",outcome="edge",rule="script-dir",nodes=["pkg:scripts/oversight/gates/__init__.py?"]}]
+[[case]]
+id="PY-34"
+group="python"
+host="scripts/oversight/validators/h.py"
+preamble=[]
+snippet="import json"
+seed=""
+extra_files={"scripts/oversight/validators/json.py"=""}
+expect=[{line=1,text="import json",outcome="edge",rule="script-dir",nodes=["scripts/oversight/validators/json.py"]}]
+[[case]]
+id="PY-35"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import os.path\nfrom __future__ import annotations"
+seed=""
+expect=[]
+[[case]]
+id="PY-36"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='open("contract/OVERSIGHT-CONTRACT.md")'
+seed=""
+expect=[{line=1,text="contract/OVERSIGHT-CONTRACT.md",outcome="edge",rule="p1",nodes=["contract/OVERSIGHT-CONTRACT.md"]}]
+[[case]]
+id="PY-37"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='X = "templates/missing.md"'
+seed=""
+expect=[{line=1,text="templates/missing.md",outcome="drift",rule="p1-unresolved",nodes=[]}]
+[[case]]
+id="PY-38"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='CI = ".github/workflows/w.yml"'
+seed=""
+expect=[{line=1,text=".github/workflows/w.yml",outcome="edge",rule="p1",nodes=[".github/workflows/w.yml"]}]
+[[case]]
+id="PY-39"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet='os.path.join(os.path.dirname(os.path.abspath(__file__)), "x.py")'
+seed=""
+expect=[{line=1,text='os.path.join(os.path.dirname(os.path.abspath(__file__)), "x.py")',outcome="edge",rule="p3",nodes=["scripts/pkg/x.py"]}]
+[[case]]
+id="PY-40"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="print(__file__)"
+seed=""
+expect=[{line=1,text="__file__",outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-41"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='Path("scripts", "x.py")'
+seed=""
+expect=[{line=1,text='Path("scripts", "x.py")',outcome="edge",rule="p1",nodes=["scripts/x.py"]}]
+[[case]]
+id="PY-42"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='PurePosixPath("bin") / "x"'
+seed=""
+expect=[{line=1,text='PurePosixPath("bin") / "x"',outcome="edge",rule="p1",nodes=["bin/x"]}]
+[[case]]
+id="PY-43"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="ROOT = Path(__file__).parent\ndef f(n): return ROOT / n"
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=2,text="ROOT / n",outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-44"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet='Path(__file__).parent / "missing.py"'
+seed=""
+expect=[{line=1,text='Path(__file__).parent / "missing.py"',outcome="drift",rule="p3-unresolved",nodes=[]}]
+[[case]]
+id="PY-44b"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet='Path(__file__).parents[9] / "x.py"'
+seed=""
+expect=[{line=1,text='Path(__file__).parents[9] / "x.py"',outcome="drift",rule="escapes",nodes=[]}]
+[[case]]
+id="PY-45"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="Path(__file__).name"
+seed=""
+expect=[{line=1,text="Path(__file__)",outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-46"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="from os.path import dirname\ndirname(__file__)\nimport os.path as p\np.dirname(__file__)\nimport posixpath\nposixpath.dirname(__file__)"
+seed=""
+expect=[{line=2,text="__file__",outcome="drift",rule="file-unconsumed",nodes=[]},{line=4,text="__file__",outcome="drift",rule="file-unconsumed",nodes=[]},{line=6,text="__file__",outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-47"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='X = b"scripts/x.py"'
+seed=""
+expect=[{line=1,text="scripts/x.py",outcome="edge",rule="p1",nodes=["scripts/x.py"]}]
+[[case]]
+id="PY-48"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''"scripts/" + n
+"bin/%s" % n
+"bin/{}".format(n)'''
+seed=""
+expect=[{line=1,text="scripts/",outcome="drift",rule="nonliteral",nodes=[]},{line=2,text="bin/%s",outcome="drift",rule="nonliteral",nodes=[]},{line=3,text="bin/{}",outcome="drift",rule="nonliteral",nodes=[]}]
+[[case]]
+id="PY-49"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="def f():\n    here = Path(__file__).parent\n    return here / \"x.py\""
+seed=""
+expect=[{line=2,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=3,text='here / "x.py"',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-50"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''G = Path(__file__).parent / "framework"
+G / "foo.sh"
+ROOT = Path(__file__).parent
+ROOT.parent / "bin/x"'''
+seed=""
+expect=[{line=1,text='Path(__file__).parent / "framework"',outcome="no_node",rule="p3",nodes=[]},{line=2,text='G / "foo.sh"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=3,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=4,text='ROOT.parent / "bin/x"',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-51"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet='''H = Path(__file__).parent
+f"{H}/x.py"
+H.glob("*.py")
+str(H) + "/x.py"'''
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=2,text='f"{H}/x.py"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=3,text='H.glob("*.py")',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=4,text='str(H) + "/x.py"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=4,text="/x.py",outcome="drift",rule="bare-name",nodes=[]}]
+[[case]]
+id="PY-52"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='Path(mod.__file__).parent / "x.py"'
+seed=""
+expect=[{line=1,text="mod.__file__",outcome="drift",rule="file-unconsumed",nodes=[]},{line=1,text="x.py",outcome="drift",rule="bare-name",nodes=[]}]
+[[case]]
+id="PY-53"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="D = \"scripts/framework\"\nos.path.join(D, \"foo.sh\")"
+seed=""
+expect=[{line=1,text="scripts/framework",outcome="no_node",rule="p1",nodes=[]},{line=2,text='os.path.join(D, "foo.sh")',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-54"
+group="python"
+host="scripts/oversight/validators/h.py"
+preamble=[]
+snippet="importlib.import_module(name)\nimportlib.import_module(\"x\")\nimportlib.import_module(\"json\")"
+seed=""
+expect=[{line=1,text="importlib.import_module(name)",outcome="drift",rule="module-token",nodes=[]},{line=2,text='importlib.import_module("x")',outcome="edge",rule="script-dir",nodes=["scripts/oversight/validators/x.py"]}]
+[[case]]
+id="PY-55"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="from scripts.oversight import gone\nfrom scripts.pkg import *\nfrom scripts.pkg import gone"
+seed=""
+expect=[{line=1,text="from scripts.oversight import gone",outcome="drift",rule="module-unresolved",nodes=[]},{line=2,text="from scripts.pkg import *",outcome="drift",rule="module-unresolved",nodes=[]},{line=3,text="from scripts.pkg import gone",outcome="drift",rule="module-unresolved",nodes=[]}]
+[[case]]
+id="PY-55b"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="from scripts.pkg import VERSION"
+seed=""
+extra_files={"scripts/pkg/__init__.py"="VERSION = 1\n"}
+expect=[{line=1,text="from scripts.pkg import VERSION",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","pkg:scripts/pkg/__init__.py"]}]
+[[case]]
+id="PY-56"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="run(\"python3 -m scripts.x;\")\nf\"scripts.{x}\""
+seed=""
+expect=[{line=1,text="scripts.x;",outcome="drift",rule="module-token",nodes=[]},{line=2,text='f"scripts.{x}"',outcome="drift",rule="nonliteral",nodes=[]}]
+[[case]]
+id="PY-57"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import scripts.x"
+seed=""
+extra_files={"scripts/x/__init__.py"=""}
+expect=[{line=1,text="import scripts.x",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","pkg:scripts/x/__init__.py"]}]
+[[case]]
+id="PY-58"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''root / "scripts/framework"
+root / "scripts" / "x.py"'''
+seed=""
+expect=[{line=1,text='root / "scripts/framework"',outcome="drift",rule="unanchored",nodes=[]},{line=2,text='root / "scripts" / "x.py"',outcome="drift",rule="unanchored",nodes=[]}]
+[[case]]
+id="PY-59"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''os.path.join("scripts", "x.py")
+D = "scripts"
+os.path.join(D, "x.py")'''
+seed=""
+expect=[{line=1,text='os.path.join("scripts", "x.py")',outcome="drift",rule="unanchored",nodes=[]},{line=3,text='os.path.join(D, "x.py")',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-60"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="from .nope import x"
+seed=""
+expect=[{line=1,text="from .nope import x",outcome="drift",rule="module-unresolved",nodes=[]}]
+[[case]]
+id="PY-61"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="open(\"/dev/null\")\nrun(\"x/dev/null\")"
+seed=""
+extra_files={"scripts/dev/d.sh"=""}
+expect=[{line=1,text="/dev/null",outcome="no_node",rule="dev-null",nodes=[]},{line=2,text="x/dev/null",outcome="drift",rule="partial-word",nodes=[]}]
+[[case]]
+id="PY-62"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''_load("gates", "a.sh")
+base / "x.py"
+f"{d}/x.py"
+print("run x.py now")'''
+seed=""
+expect=[{line=1,text="a.sh",outcome="drift",rule="bare-name",nodes=[]},{line=2,text="x.py",outcome="drift",rule="bare-name",nodes=[]},{line=3,text='f"{d}/x.py"',outcome="drift",rule="bare-name",nodes=[]}]
+[[case]]
+id="PY-63"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''"scripts." + n
+"scripts.%s" % n
+"scripts.{}".format(n)'''
+seed=""
+expect=[{line=1,text="scripts.",outcome="drift",rule="module-token",nodes=[]},{line=2,text="scripts.%s",outcome="drift",rule="module-token",nodes=[]},{line=3,text="scripts.{}",outcome="drift",rule="module-token",nodes=[]}]
+[[case]]
+id="PY-64"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='X = "scripts/oversight/tests.py"'
+seed=""
+extra_files={"scripts/oversight/tests.py"=""}
+expect=[{line=1,text="scripts/oversight/tests.py",outcome="edge",rule="p1",nodes=["scripts/oversight/tests.py"]}]
+[[case]]
+id="PY-65"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''(Path(__file__).parent / "pkg" / "m.py").parent
+Path("scripts/x.py").parent
+os.path.dirname(os.path.join(os.path.dirname(__file__), "x.py"))
+(base / "scripts/x.py").parent'''
+seed=""
+expect=[{line=1,text='(Path(__file__).parent / "pkg" / "m.py").parent',outcome="drift",rule="file-unconsumed",nodes=[]},{line=2,text='Path("scripts/x.py").parent',outcome="drift",rule="unanchored",nodes=[]},{line=3,text='os.path.dirname(os.path.join(os.path.dirname(__file__), "x.py"))',outcome="drift",rule="file-unconsumed",nodes=[]},{line=4,text='(base / "scripts/x.py").parent',outcome="drift",rule="unanchored",nodes=[]}]
+[[case]]
+id="PY-66"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="ROOT = Path(__file__).parent\nPath(ROOT, \"x.py\")\nPath(ROOT, n)"
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=2,text='Path(ROOT, "x.py")',outcome="edge",rule="p3",nodes=["scripts/x.py"]},{line=3,text="Path(ROOT, n)",outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-67"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''H = Path(__file__).parent
+"%s/x.py" % H
+"{}/x.py".format(H)
+H /= "x.py"
+H.with_stem("y")'''
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=2,text="%s/x.py",outcome="drift",rule="bare-name",nodes=[]},{line=3,text="{}/x.py",outcome="drift",rule="bare-name",nodes=[]},{line=4,text="x.py",outcome="drift",rule="bare-name",nodes=[]},{line=5,text='H.with_stem("y")',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-68"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="sys.path.insert(0, str(Path(__file__).resolve().parents[1]))"
+seed=""
+expect=[{line=1,text="str(Path(__file__).resolve().parents[1])",outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-69"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''run("""a
+scripts/x.py""")'''
+seed=""
+expect=[{line=1,text="scripts/x.py",outcome="edge",rule="p1",nodes=["scripts/x.py"]}]
+[[case]]
+id="PY-70"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="R = Path(__file__).parent\nmatch z:\n    case R: pass\nR / \"x.py\""
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=4,text='R / "x.py"',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-71"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="Path(__file__).parents[-1] / \"x.py\"\nPath(__file__).parents[True] / \"x.py\""
+seed=""
+expect=[{line=1,text='Path(__file__).parents[-1] / "x.py"',outcome="drift",rule="file-unconsumed",nodes=[]},{line=2,text='Path(__file__).parents[True] / "x.py"',outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-72"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='X = "tests.py"'
+seed=""
+extra_files={"scripts/oversight/tests.py"=""}
+expect=[{line=1,text="tests.py",outcome="drift",rule="module-token",nodes=[]}]
+[[case]]
+id="PY-73"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet='''Path(__file__).parent.glob("*.sh")
+H = Path(__file__).parents[1]
+(H / "pkg").glob("*")
+os.path.join(str(H), "x.py")'''
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="drift",rule="file-unconsumed",nodes=[]},{line=2,text="Path(__file__).parents[1]",outcome="no_node",rule="p3",nodes=[]},{line=3,text='(H / "pkg").glob("*")',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=3,text='H / "pkg"',outcome="no_node",rule="p3",nodes=[]},{line=4,text='os.path.join(str(H), "x.py")',outcome="edge",rule="p3",nodes=["scripts/x.py"]}]
+[[case]]
+id="PY-74"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='f"contract/{name}.md"'
+seed=""
+expect=[{line=1,text='f"contract/{name}.md"',outcome="drift",rule="nonliteral",nodes=[]}]
+[[case]]
+id="PY-75"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''(Path(__file__).parent / "pkg").glob("*.py")
+(Path(__file__).parent / "pkg").with_name(dyn)'''
+seed=""
+expect=[{line=1,text='(Path(__file__).parent / "pkg").glob("*.py")',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=1,text='Path(__file__).parent / "pkg"',outcome="no_node",rule="p3",nodes=[]},{line=2,text='(Path(__file__).parent / "pkg").with_name(dyn)',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=2,text='Path(__file__).parent / "pkg"',outcome="no_node",rule="p3",nodes=[]}]
+[[case]]
+id="PY-76"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import bin\nfrom bin import x\nimportlib.import_module(\"bin.x\")\nimport solo"
+seed=""
+extra_files={"scripts/bin.py"="","scripts/solo.py"="","solo.py"=""}
+expect=[{line=1,text="import bin",outcome="drift",rule="module-ambiguous",nodes=[]},{line=2,text="from bin import x",outcome="drift",rule="module-ambiguous",nodes=[]},{line=3,text='importlib.import_module("bin.x")',outcome="drift",rule="module-ambiguous",nodes=[]},{line=4,text="import solo",outcome="drift",rule="module-ambiguous",nodes=[]}]
+[[case]]
+id="PY-76b"
+group="python"
+host="h.py"
+preamble=[]
+snippet="import scripts.x"
+seed=""
+expect=[{line=1,text="import scripts.x",outcome="edge",rule="script-dir",nodes=["anc:scripts/__init__.py","scripts/x.py"]}]
+[[case]]
+id="PY-77"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''def root(): return Path(__file__).parent
+root() / "data.json"
+class C:
+    def top(self): return Path(__file__).parent
+    def f(self): return self.top() / "data.json"
+g = lambda: Path(__file__).parent
+g() / "data.json"
+other() / "data.json"'''
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=2,text='root() / "data.json"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=4,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=5,text='self.top() / "data.json"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=6,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=7,text='g() / "data.json"',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-78"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='X = b"\xff scripts/x.py"'
+seed=""
+expect=[{line=1,text="scripts/x.py",outcome="edge",rule="p1",nodes=["scripts/x.py"]}]
+[[case]]
+id="PY-79"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet='''Path(__file__).parents[idx("bin/x")]
+Path(__file__).resolve(w("bin/x"))
+Path(__file__).parent.joinpath("x.py", k="scripts/z.py")
+w("bin/x").join("scripts", n)
+f"{v:{w('scripts/x.py')}}"'''
+seed=""
+expect=[{line=1,text='Path(__file__).parents[idx("bin/x")]',outcome="drift",rule="file-unconsumed",nodes=[]},{line=1,text="bin/x",outcome="edge",rule="p1",nodes=["bin/x"]},{line=2,text='Path(__file__).resolve(w("bin/x"))',outcome="drift",rule="file-unconsumed",nodes=[]},{line=2,text="bin/x",outcome="edge",rule="p1",nodes=["bin/x"]},{line=3,text='Path(__file__).parent.joinpath("x.py", k="scripts/z.py")',outcome="drift",rule="file-unconsumed",nodes=[]},{line=3,text="scripts/z.py",outcome="edge",rule="p1",nodes=["scripts/z.py"]},{line=4,text='w("bin/x").join("scripts", n)',outcome="drift",rule="unanchored",nodes=[]},{line=4,text="bin/x",outcome="edge",rule="p1",nodes=["bin/x"]},{line=5,text="scripts/x.py",outcome="edge",rule="p1",nodes=["scripts/x.py"]}]
+[[case]]
+id="PY-80"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="import_module(name=\"x\")\nimport_module(name=\"json\")\nimport_module(name=n)\nimport_module(**kw)"
+seed=""
+expect=[{line=1,text='import_module(name="x")',outcome="edge",rule="script-dir",nodes=["scripts/x.py"]},{line=3,text="import_module(name=n)",outcome="drift",rule="module-token",nodes=[]},{line=4,text="import_module(**kw)",outcome="drift",rule="module-token",nodes=[]}]
+[[case]]
+id="PY-81"
+group="python"
+host="scripts/a.py"
+preamble=[]
+snippet="def f(*, h=Path(__file__).parent): return h / \"data.json\"\ng = lambda k=Path(__file__).parent: k / \"data.json\""
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=1,text='h / "data.json"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=2,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=2,text='k / "data.json"',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-82"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="from .... import x"
+seed=""
+expect=[{line=1,text="from .... import x",outcome="drift",rule="relative",nodes=[]}]
+[[case]]
+id="PY-83"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="H = Path(__file__).parent\ns = f\"{H}\"\nPath(s) / n\na, b = H, 1\na / n\n(d := H) / n\nfor c in (H, 1): c / n"
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=3,text="Path(s) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=5,text="a / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=6,text="(d := H) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=7,text="c / n",outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-84"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="H = Path(__file__).parent\nPath(H.as_posix()) / n\nPath(os.path.relpath(H)) / n"
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=2,text="Path(H.as_posix()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=3,text="Path(os.path.relpath(H)) / n",outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-85"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="H = Path(__file__).parent\np = str(H)\np += \"/d\""
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=3,text='p += "/d"',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-86"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet="f\"-mscripts.{m}\"\nf\"-mscripts.x{m}\""
+seed=""
+expect=[{line=1,text='f"-mscripts.{m}"',outcome="drift",rule="nonliteral",nodes=[]},{line=2,text='f"-mscripts.x{m}"',outcome="drift",rule="nonliteral",nodes=[]}]
+[[case]]
+id="PY-87"
+group="python"
+host="scripts/pkg/m.py"
+preamble=[]
+snippet='"{p}".format(p=Path(__file__).parent)'
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-201"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="from scripts.automation import lib"
+seed=""
+expect=[{line=1,text="from scripts.automation import lib",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","pkg:scripts/automation/__init__.py","pkg:scripts/automation/lib/__init__.py"]}]
+[[case]]
+id="PY-202"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='(Path(__file__).parent / "/etc").read_text()'
+seed=""
+expect=[{line=1,text='Path(__file__).parent / "/etc"',outcome="drift",rule="escapes",nodes=[]}]
+[[case]]
+id="PY-203"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''c = None
+i = "x" if c else Path(__file__).parent
+b = c or os.path.dirname(__file__)
+q = Path(__file__).parent.expanduser()
+open(i + "/y")
+open(b + "/y")
+open(q + "/y")
+if (r := Path(__file__).parent):
+    open(r + "/y")'''
+seed=""
+expect=[{line=2,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=3,text="os.path.dirname(__file__)",outcome="no_node",rule="p3",nodes=[]},{line=4,text="Path(__file__).parent",outcome="drift",rule="file-unconsumed",nodes=[]},{line=5,text='i + "/y"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=6,text='b + "/y"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=7,text='q + "/y"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=8,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=9,text='r + "/y"',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-204"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="def f():\n    open(b + \"/y\")\nb = a\na = Path(__file__).parent"
+seed=""
+expect=[{line=2,text='b + "/y"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=4,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]}]
+[[case]]
+id="PY-205"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="class C:\n    def f(self):\n        self.root = Path(__file__).parent\n        return self.glob(\"*.py\")"
+seed=""
+expect=[{line=3,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]}]
+[[case]]
+id="PY-206"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''A = Path(__file__).parent
+B = Path(__file__).parent
+G = Path(__file__).parent
+M = Path(__file__).parent
+def f(A):
+    global G
+    import os as B
+    match A:
+        case {**M}:
+            pass
+A / "x.sh"
+B / "x.sh"
+G / "x.sh"
+M / "x.sh"'''
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=2,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=3,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=4,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=11,text='A / "x.sh"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=12,text='B / "x.sh"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=13,text='G / "x.sh"',outcome="drift",rule="p3-nonliteral",nodes=[]},{line=14,text='M / "x.sh"',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-207"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='os.path.join(os.path.dirname(Path(__file__)), "x.sh")'
+seed=""
+expect=[{line=1,text='os.path.join(os.path.dirname(Path(__file__)), "x.sh")',outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-208"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''Path("zz", "scripts", name)
+Path("zz", "bin/x")'''
+seed=""
+expect=[{line=1,text='Path("zz", "scripts", name)',outcome="drift",rule="unanchored",nodes=[]},{line=2,text='Path("zz", "bin/x")',outcome="drift",rule="partial-word",nodes=[]}]
+[[case]]
+id="PY-209"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="\"%s\" % Path(__file__).parent\n\"{}\".format(Path(__file__).parent)"
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="drift",rule="file-unconsumed",nodes=[]},{line=2,text="Path(__file__).parent",outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-210"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''os.path.join(x, "scripts/x.sh", "y")
+os.path.join(f("bin/x"), "scripts")'''
+seed=""
+expect=[{line=1,text='os.path.join(x, "scripts/x.sh", "y")',outcome="drift",rule="unanchored",nodes=[]},{line=2,text='os.path.join(f("bin/x"), "scripts")',outcome="drift",rule="unanchored",nodes=[]},{line=2,text="bin/x",outcome="edge",rule="p1",nodes=["bin/x"]}]
+[[case]]
+id="PY-211"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="from scripts.pkg import thing"
+seed=""
+extra_files={"scripts/pkg/__init__.py"="from .mod import *\n"}
+expect=[{line=1,text="from scripts.pkg import thing",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","pkg:scripts/pkg/__init__.py"]}]
+[[case]]
+id="PY-212"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="from scripts.pkg import *"
+seed=""
+extra_files={"scripts/pkg/__init__.py"="from .mod import *\n"}
+expect=[{line=1,text="from scripts.pkg import *",outcome="drift",rule="module-unresolved",nodes=[]}]
+[[case]]
+id="PY-213"
+group="python"
+host="bin/p/m.py"
+preamble=[]
+snippet="from . import x"
+seed=""
+extra_files={"bin/p/__init__.py"="","bin/p/x.py"=""}
+expect=[{line=1,text="from . import x",outcome="drift",rule="relative",nodes=[]}]
+[[case]]
+id="PY-214"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''__import__("os", None, None, ["bin/x"])
+__import__("os", fromlist="bin/a")'''
+seed=""
+expect=[{line=1,text="bin/x",outcome="edge",rule="p1",nodes=["bin/x"]},{line=2,text="bin/a",outcome="drift",rule="p1-unresolved",nodes=[]}]
+[[case]]
+id="PY-215"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''a = ["-x", "scripts.a"]
+b = ["-m", "scripts.a now"]'''
+seed=""
+expect=[{line=1,text="scripts.a",outcome="drift",rule="module-token",nodes=[]},{line=2,text="scripts.a",outcome="drift",rule="module-token",nodes=[]}]
+[[case]]
+id="PY-216"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''"scripts/x.sh".join(a)
+"scripts/x.sh {a}".format_map(d)
+"scripts. is" + x'''
+seed=""
+expect=[{line=1,text="scripts/x.sh",outcome="drift",rule="nonliteral",nodes=[]},{line=2,text="scripts/x.sh",outcome="drift",rule="nonliteral",nodes=[]}]
+[[case]]
+id="PY-217"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''R = Path(__file__).parent
+f"{R}.bak"
+f"x.sh"
+y = "prefix" + R'''
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]}]
+[[case]]
+id="PY-218"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''class C:
+    """scripts/x.sh"""'''
+seed=""
+expect=[]
+[[case]]
+id="PY-219"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="x = 1\ndef ("
+seed=""
+expect=[{line=2,text="<file>",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="PY-220"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='﻿p = Path(__file__).parent / "x.sh"'
+seed=""
+expect=[{line=1,text='Path(__file__).parent / "x.sh"',outcome="edge",rule="p3",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="PY-221"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="x = 1\rp = Path(__file__).parent / \"x.sh\""
+seed=""
+expect=[{line=2,text='Path(__file__).parent / "x.sh"',outcome="edge",rule="p3",nodes=["scripts/framework/x.sh"]}]
+[[case]]
+id="PY-222"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="from scripts.automation import __init__"
+seed=""
+expect=[{line=1,text="from scripts.automation import __init__",outcome="edge",rule="module",nodes=["anc:scripts/__init__.py","pkg:scripts/automation/__init__.py"]}]
+[[case]]
+id="PR-00a"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="<!-- HOS:PROJECT:START -->\nbin/x\n<!-- HOS:PROJECT:END -->"
+seed=""
+expect=[]
+[[case]]
+id="PR-00b"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="<!-- HOS:PROJECT:START -->\nbin/x"
+seed=""
+expect=[{line=1,text="<!-- HOS:PROJECT:START -->",outcome="drift",rule="project-region",nodes=[]},{line=2,text="bin/x",outcome="edge",rule="prose",nodes=["bin/x"]}]
+[[case]]
+id="PR-00c"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="<!-- HOS:PROJECT:END -->\n<!-- HOS:PROJECT:START -->"
+seed=""
+expect=[{line=1,text="<!-- HOS:PROJECT:END -->",outcome="drift",rule="project-region",nodes=[]}]
+[[case]]
+id="PR-00d"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="<!-- HOS:PROJECT:START -->\n<!-- HOS:PROJECT:START -->\n<!-- HOS:PROJECT:END -->"
+seed=""
+expect=[{line=1,text="<!-- HOS:PROJECT:START -->",outcome="drift",rule="project-region",nodes=[]}]
+[[case]]
+id="PR-00e"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="<!-- HOS:PROJECT:START --> x\n<!-- HOS:PROJECT:END -->"
+seed=""
+expect=[{line=1,text="<!-- HOS:PROJECT:START --> x",outcome="drift",rule="project-region",nodes=[]}]
+[[case]]
+id="PR-01"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="run bin/hos-cron."
+seed="r1"
+expect=[{line=1,text="bin/hos-cron.",outcome="edge",rule="prose",nodes=["bin/hos-cron"]}]
+[[case]]
+id="PR-02"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="`bin/hos-cron`"
+seed="r1"
+expect=[{line=1,text="bin/hos-cron",outcome="edge",rule="prose",nodes=["bin/hos-cron"]}]
+[[case]]
+id="PR-03"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/hos-cron:2839"
+seed="r1"
+expect=[{line=1,text="bin/hos-cron",outcome="edge",rule="prose",nodes=["bin/hos-cron"]}]
+[[case]]
+id="PR-04"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="[x](scripts/a/b.py)"
+seed="r1"
+expect=[{line=1,text="scripts/a/b.py",outcome="edge",rule="prose",nodes=["scripts/a/b.py?"]}]
+[[case]]
+id="PR-05"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="./bootstrap/pr_review.sh"
+seed="r2"
+expect=[{line=1,text="bootstrap/pr_review.sh",outcome="edge",rule="prose",nodes=["bootstrap/pr_review.sh"]}]
+[[case]]
+id="PR-06"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="**bootstrap/pr_review.sh**"
+seed="r2"
+expect=[{line=1,text="bootstrap/pr_review.sh**",outcome="edge",rule="prose",nodes=["bootstrap/pr_review.sh"]}]
+[[case]]
+id="PR-07"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="*scripts/foo.py*"
+seed="r2"
+expect=[{line=1,text="scripts/foo.py*",outcome="edge",rule="prose",nodes=["scripts/foo.py?"]}]
+[[case]]
+id="PR-08"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="**./bootstrap/x.sh**"
+seed="r2"
+expect=[{line=1,text="bootstrap/x.sh**",outcome="edge",rule="prose",nodes=["bootstrap/x.sh"]}]
+[[case]]
+id="PR-09"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/hos-newtool"
+seed="r3"
+expect=[{line=1,text="bin/hos-newtool",outcome="edge",rule="prose",nodes=["bin/hos-newtool?"]}]
+[[case]]
+id="PR-10"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="$REPO_ROOT/bootstrap/x.sh"
+seed="r5"
+expect=[{line=1,text="bootstrap/x.sh",outcome="edge",rule="prose",nodes=["bootstrap/x.sh"]}]
+[[case]]
+id="PR-11"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="${REPO_ROOT}/bin/hos-cron"
+seed="r5"
+expect=[{line=1,text="bin/hos-cron",outcome="edge",rule="prose",nodes=["bin/hos-cron"]}]
+[[case]]
+id="PR-12"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="**$REPO_ROOT/bootstrap/x.sh**"
+seed="r5"
+expect=[{line=1,text="bootstrap/x.sh**",outcome="edge",rule="prose",nodes=["bootstrap/x.sh"]}]
+[[case]]
+id="PR-13"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/lib/"
+seed="r1"
+expect=[]
+[[case]]
+id="PR-14"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/hos-*"
+seed="r1"
+expect=[]
+[[case]]
+id="PR-15"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/hos-{cron,trim}"
+seed="r1"
+expect=[]
+[[case]]
+id="PR-16"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/<role>"
+seed="r1"
+expect=[]
+[[case]]
+id="PR-17"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="scripts/..."
+seed="r1"
+expect=[]
+[[case]]
+id="PR-18"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="scripts/oversight/**"
+seed="r2"
+expect=[]
+[[case]]
+id="PR-19"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="**scripts/oversight/**"
+seed="r2"
+expect=[]
+[[case]]
+id="PR-20"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="scripts/oversight"
+seed="r3"
+expect=[]
+[[case]]
+id="PR-21"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/lib"
+seed="r3"
+expect=[]
+[[case]]
+id="PR-22"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="**scripts/oversight**"
+seed="r3"
+expect=[]
+[[case]]
+id="PR-23"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="**bin/lib**"
+seed="r3"
+expect=[]
+[[case]]
+id="PR-24"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="scripts/foo*"
+seed="r3"
+expect=[]
+[[case]]
+id="PR-25"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="scripts/oversight*"
+seed="r3"
+expect=[]
+[[case]]
+id="PR-26"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="$REPO_ROOT/bootstrap/${ROLE}.md"
+seed="r5"
+expect=[]
+[[case]]
+id="PR-27"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="$SCRIPT_DIR/bin/x"
+seed="r1"
+expect=[]
+[[case]]
+id="PR-28"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="https://github.com/o/r/blob/main/bin/x"
+seed="r1"
+expect=[]
+[[case]]
+id="PR-29"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="../bin/x"
+seed="r2"
+expect=[]
+[[case]]
+id="PR-30"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="a/./bin/x"
+seed="r2"
+expect=[]
+[[case]]
+id="PR-31"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="$ROOT/bin/x"
+seed="r5"
+expect=[]
+[[case]]
+id="PR-32"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/x=y"
+seed="r1"
+expect=[{line=1,text="bin/x=y",outcome="drift",rule="prose",nodes=[]}]
+[[case]]
+id="PR-33"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/hos*"
+seed="r2"
+expect=[{line=1,text="bin/hos*",outcome="drift",rule="prose",nodes=[]}]
+[[case]]
+id="PR-34"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="scripts/foo.py*"
+seed="r2"
+expect=[{line=1,text="scripts/foo.py*",outcome="drift",rule="prose",nodes=[]}]
+[[case]]
+id="PR-35"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="**run bin/hos-cron**"
+seed="r2"
+expect=[{line=1,text="bin/hos-cron**",outcome="drift",rule="prose",nodes=[]}]
+[[case]]
+id="PR-36"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="scripts/foo"
+seed="r3"
+expect=[{line=1,text="scripts/foo",outcome="drift",rule="prose",nodes=[]}]
+[[case]]
+id="PR-37"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bootstrap/get_app_token"
+seed="r3"
+expect=[{line=1,text="bootstrap/get_app_token",outcome="drift",rule="prose",nodes=[]}]
+[[case]]
+id="PR-38"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="**scripts/foo**"
+seed="r3"
+expect=[{line=1,text="scripts/foo**",outcome="drift",rule="prose",nodes=[]}]
+[[case]]
+id="PR-39"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/x \u0000"
+seed=""
+expect=[{line=1,text="<file>",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="PR-201"
+group="prose"
+host="bootstrap/worker-cron-prompt.md"
+preamble=[]
+snippet="bin/x$y scripts/a… scripts/x} scripts/.env *scripts/x.sh.*"
+seed=""
+expect=[{line=1,text="scripts/.env",outcome="drift",rule="prose",nodes=[]},{line=1,text="scripts/x.sh.*",outcome="edge",rule="prose",nodes=["scripts/x.sh"]}]
+[[case]]
+id="DY-01"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x"
+seed=""
+dynamic='occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=user file'
+expect=[{line=1,text="$HOME/x",outcome="no_node",rule="dynamic",nodes=[]}]
+[[case]]
+id="DY-02"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$X/y"
+seed=""
+dynamic='occ	scripts/framework/h.sh	1/1	"$X/y"	expands-to=bootstrap/x.sh'
+expect=[{line=1,text="$X/y",outcome="edge",rule="dynamic",nodes=["bootstrap/x.sh"]}]
+[[case]]
+id="DY-03"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x\n$HOME/x"
+seed=""
+dynamic='occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=user file'
+expect=[{line=1,text='occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=user file',outcome="drift",rule="dyn-count",nodes=[]},{line=1,text="$HOME/x",outcome="drift",rule="unclassified",nodes=[]},{line=2,text="$HOME/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-04"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x"
+seed=""
+dynamic='occ	scripts/framework/h.sh	2/1	"$HOME/x"	not-code=user file'
+expect=[{line=1,text='occ	scripts/framework/h.sh	2/1	"$HOME/x"	not-code=user file',outcome="drift",rule="dyn-count",nodes=[]},{line=1,text="$HOME/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-05"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/y"
+seed=""
+dynamic='occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=user file'
+expect=[{line=1,text='occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=user file',outcome="drift",rule="dyn-count",nodes=[]},{line=1,text="$HOME/y",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-06"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="HOME=/h\n$HOME/x"
+seed=""
+dynamic='var	scripts/framework/h.sh	HOME	[]	not-code=user home'
+expect=[{line=1,text='var	scripts/framework/h.sh	HOME	[]	not-code=user home',outcome="drift",rule="dyn-var",nodes=[]},{line=2,text="$HOME/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-07"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="W=/h\n$W/x ${W}/y"
+seed=""
+dynamic='var	scripts/framework/h.sh	W	["W=/h"]	not-code=work area'
+expect=[{line=2,text="$W/x",outcome="no_node",rule="dynamic",nodes=[]},{line=2,text="${W}/y",outcome="no_node",rule="dynamic",nodes=[]}]
+[[case]]
+id="DY-08"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x"
+seed=""
+dynamic='occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code='
+expect=[{line=1,text='occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=',outcome="drift",rule="dyn-shape",nodes=[]},{line=1,text="$HOME/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-09"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x"
+seed=""
+dynamic='occ	scripts/framework/h.sh	1/1	"$HOME/x"	expands-to=../x'
+expect=[{line=1,text='occ	scripts/framework/h.sh	1/1	"$HOME/x"	expands-to=../x',outcome="drift",rule="dyn-shape",nodes=[]},{line=1,text="$HOME/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-10"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo ok"
+seed=""
+dynamic='var	scripts/framework/h.sh	HOME	[]	not-code=user home'
+expect=[{line=1,text='var	scripts/framework/h.sh	HOME	[]	not-code=user home',outcome="drift",rule="dyn-stale",nodes=[]}]
+[[case]]
+id="DY-11"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x"
+seed=""
+dynamic='''occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=a
+occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=b'''
+expect=[{line=2,text='occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=b',outcome="drift",rule="dyn-shape",nodes=[]},{line=1,text="$HOME/x",outcome="no_node",rule="dynamic",nodes=[]}]
+[[case]]
+id="DY-12"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="W=/h\nread W\n$W/x"
+seed=""
+dynamic='var	scripts/framework/h.sh	W	["W=/h"]	not-code=work area'
+expect=[{line=1,text='var	scripts/framework/h.sh	W	["W=/h"]	not-code=work area',outcome="drift",rule="dyn-var",nodes=[]},{line=3,text="$W/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-13"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x"
+seed=""
+dynamic='''occ	scripts/gone.sh	1/1	"$HOME/x"	not-code=a
+occ scripts/framework/h.sh 1/1'''
+expect=[{line=1,text='occ	scripts/gone.sh	1/1	"$HOME/x"	not-code=a',outcome="drift",rule="dyn-shape",nodes=[]},{line=2,text="occ scripts/framework/h.sh 1/1",outcome="drift",rule="dyn-shape",nodes=[]},{line=1,text="$HOME/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-14"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$W/$V/x"
+seed=""
+dynamic='var	scripts/framework/h.sh	W	[]	not-code=work area'
+expect=[{line=1,text='var	scripts/framework/h.sh	W	[]	not-code=work area',outcome="drift",rule="dyn-stale",nodes=[]},{line=1,text="$W/$V/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-15"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='"$HOME/x'
+seed=""
+dynamic='occ	scripts/framework/h.sh	1/1	"\"$HOME/x"	not-code=a'
+expect=[{line=1,text='occ	scripts/framework/h.sh	1/1	"\"$HOME/x"	not-code=a',outcome="drift",rule="dyn-count",nodes=[]},{line=1,text='"$HOME/x',outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="DY-16"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="W=/h\n$W/../x"
+seed=""
+dynamic='var	scripts/framework/h.sh	W	["W=/h"]	not-code=work area'
+expect=[{line=1,text='var	scripts/framework/h.sh	W	["W=/h"]	not-code=work area',outcome="drift",rule="dyn-stale",nodes=[]},{line=2,text="$W/../x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-17"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$W/a\n$W/a"
+seed=""
+dynamic='''occ	scripts/framework/h.sh	1/2	"$W/a"	not-code=work area
+occ	scripts/framework/h.sh	2/2	"$W/a"	expands-to=bootstrap/x.sh'''
+expect=[{line=1,text="$W/a",outcome="no_node",rule="dynamic",nodes=[]},{line=2,text="$W/a",outcome="edge",rule="dynamic",nodes=["bootstrap/x.sh"]}]
+[[case]]
+id="DY-18"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="W=/h\nscripts/$W/x.sh"
+seed=""
+dynamic='var	scripts/framework/h.sh	W	["W=/h"]	not-code=work area'
+expect=[{line=1,text='var	scripts/framework/h.sh	W	["W=/h"]	not-code=work area',outcome="drift",rule="dyn-stale",nodes=[]},{line=2,text="scripts/$W/x.sh",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-19"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="W=/h\neval \"$c\"\n$W/x"
+seed=""
+dynamic='var	scripts/framework/h.sh	W	["W=/h"]	not-code=work area'
+expect=[{line=1,text='var	scripts/framework/h.sh	W	["W=/h"]	not-code=work area',outcome="drift",rule="dyn-var",nodes=[]},{line=2,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=3,text="$W/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-20"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="W=(/h)\n$W/x"
+seed=""
+dynamic='''var	scripts/framework/h.sh	W	["W=(/h)"]	not-code=a run-time directory
+'''
+expect=[{line=2,text="$W/x",outcome="no_node",rule="dynamic",nodes=[]}]
+[[case]]
+id="DY-21"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="W=(/h)\n$W/x"
+seed=""
+dynamic='''var	scripts/framework/h.sh	W	["W="]	not-code=a run-time directory
+'''
+expect=[{line=1,text='var	scripts/framework/h.sh	W	["W="]	not-code=a run-time directory',outcome="drift",rule="dyn-var",nodes=[]},{line=2,text="$W/x",outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-201"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x\ncat scripts/x.sh"
+seed=""
+dynamic='''# a comment line
+occ	scripts/framework/h.sh	01/1	"$HOME/x"	not-code=user file
+var	scripts/framework/h.sh	a-b	[]	not-code=user file
+var	scripts/framework/h.sh	HOME	[]	expands-to=scripts/x.sh
+occ	scripts/framework/h.sh	1/1	["x"]	not-code=user file
+var	scripts/framework/h.sh	Q	[1]	not-code=user file
+occ	scripts/framework/h.sh	1/1	"scripts/x.sh"	not-code=user file'''
+expect=[{line=2,text='occ	scripts/framework/h.sh	01/1	"$HOME/x"	not-code=user file',outcome="drift",rule="dyn-shape",nodes=[]},{line=3,text='var	scripts/framework/h.sh	a-b	[]	not-code=user file',outcome="drift",rule="dyn-shape",nodes=[]},{line=4,text='var	scripts/framework/h.sh	HOME	[]	expands-to=scripts/x.sh',outcome="drift",rule="dyn-shape",nodes=[]},{line=5,text='occ	scripts/framework/h.sh	1/1	["x"]	not-code=user file',outcome="drift",rule="dyn-shape",nodes=[]},{line=6,text='var	scripts/framework/h.sh	Q	[1]	not-code=user file',outcome="drift",rule="dyn-shape",nodes=[]},{line=7,text='occ	scripts/framework/h.sh	1/1	"scripts/x.sh"	not-code=user file',outcome="drift",rule="dyn-count",nodes=[]},{line=1,text="$HOME/x",outcome="drift",rule="unclassified",nodes=[]},{line=2,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]}]
+[[case]]
+id="DY-202"
+group="dynamic"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="pass"
+seed=""
+dynamic='var	scripts/framework/h.py	a	["a=1"]	not-code=user file'
+expect=[{line=1,text='var	scripts/framework/h.py	a	["a=1"]	not-code=user file',outcome="drift",rule="dyn-shape",nodes=[]}]
+[[case]]
+id="DY-203"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="D=$1\nD=$1\ncat \"$D/x.sh\""
+seed=""
+dynamic='var	scripts/framework/h.sh	D	["D=$1"]	not-code=user file'
+expect=[{line=1,text='var	scripts/framework/h.sh	D	["D=$1"]	not-code=user file',outcome="drift",rule="dyn-var",nodes=[]},{line=3,text='"$D/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="DY-204"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x"
+seed=""
+dynamic='''var	scripts/framework/h.sh	HOME	[]	not-code=user file
+occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=user file'''
+expect=[{line=1,text='var	scripts/framework/h.sh	HOME	[]	not-code=user file',outcome="drift",rule="dyn-stale",nodes=[]},{line=1,text="$HOME/x",outcome="no_node",rule="dynamic",nodes=[]}]
+[[case]]
+id="DY-205"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="$HOME/x"
+seed=""
+dynamic='occ	scripts/framework/h.sh	1/1	"$HOME/x"	expands-to=scripts/x.sh,scripts/x.sh'
+expect=[{line=1,text="$HOME/x",outcome="edge",rule="dynamic",nodes=["scripts/x.sh"]}]
+[[case]]
+id="DY-206"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="D=$1\ncat \"$D/x.sh\"\necho 'open"
+seed=""
+dynamic='var	scripts/framework/h.sh	D	["D=$1"]	not-code=user file'
+expect=[{line=1,text='var	scripts/framework/h.sh	D	["D=$1"]	not-code=user file',outcome="drift",rule="dyn-var",nodes=[]},{line=2,text='"$D/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text="'open",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="DY-207"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="echo \u0000"
+seed=""
+dynamic='var	scripts/framework/h.sh	D	[]	not-code=user file'
+expect=[{line=1,text='var	scripts/framework/h.sh	D	[]	not-code=user file',outcome="drift",rule="dyn-var",nodes=[]},{line=1,text="<file>",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="DY-208"
+group="dynamic"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="D=$1\ncat \"$D/a b.sh\""
+seed=""
+dynamic='var	scripts/framework/h.sh	D	["D=$1"]	not-code=user file'
+expect=[{line=1,text='var	scripts/framework/h.sh	D	["D=$1"]	not-code=user file',outcome="drift",rule="dyn-stale",nodes=[]},{line=2,text='"$D/a b.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="WH-01"
+group="withheld"
+seed=""
+lines=["# withheld: scripts/x.sh — dev only"]
+expect=[]
+[[case]]
+id="WH-02"
+group="withheld"
+seed=""
+lines=["# withheld: scripts/gone.sh — dev only"]
+expect=[{line=1,text="# withheld: scripts/gone.sh — dev only",outcome="drift",rule="withheld-set",nodes=[]}]
+[[case]]
+id="WH-03"
+group="withheld"
+seed=""
+lines=["# withheld: scripts/framework/*.sh (n=2; sha256=2aa2b3af158f850110dbb6a99980afe17c6a2ee341b564c4bcb8ee014bf8047f) — dev only"]
+expect=[]
+[[case]]
+id="WH-04"
+group="withheld"
+seed=""
+extra_files={"scripts/framework/new.sh"=""}
+removed_files=["scripts/framework/foo.sh"]
+lines=["# withheld: scripts/framework/*.sh (n=2; sha256=2aa2b3af158f850110dbb6a99980afe17c6a2ee341b564c4bcb8ee014bf8047f) — dev only"]
+expect=[{line=1,text="# withheld: scripts/framework/*.sh (n=2; sha256=2aa2b3af158f850110dbb6a99980afe17c6a2ee341b564c4bcb8ee014bf8047f) — dev only",outcome="drift",rule="withheld-set",nodes=[]}]
+[[case]]
+id="WH-05"
+group="withheld"
+seed=""
+extra_files={"scripts/framework/new.sh"=""}
+lines=["# withheld: scripts/framework/*.sh (n=2; sha256=2aa2b3af158f850110dbb6a99980afe17c6a2ee341b564c4bcb8ee014bf8047f) — dev only"]
+expect=[{line=1,text="# withheld: scripts/framework/*.sh (n=2; sha256=2aa2b3af158f850110dbb6a99980afe17c6a2ee341b564c4bcb8ee014bf8047f) — dev only",outcome="drift",rule="withheld-set",nodes=[]}]
+[[case]]
+id="WH-06"
+group="withheld"
+seed=""
+removed_files=["scripts/framework/foo.sh"]
+lines=["# withheld: scripts/framework/*.sh (n=2; sha256=2aa2b3af158f850110dbb6a99980afe17c6a2ee341b564c4bcb8ee014bf8047f) — dev only"]
+expect=[{line=1,text="# withheld: scripts/framework/*.sh (n=2; sha256=2aa2b3af158f850110dbb6a99980afe17c6a2ee341b564c4bcb8ee014bf8047f) — dev only",outcome="drift",rule="withheld-set",nodes=[]}]
+[[case]]
+id="WH-07"
+group="withheld"
+seed=""
+lines=["# withheld: scripts/framework/*.sh — dev only"]
+expect=[{line=1,text="# withheld: scripts/framework/*.sh — dev only",outcome="drift",rule="withheld-shape",nodes=[]}]
+[[case]]
+id="WH-08"
+group="withheld"
+seed=""
+lines=["# withheld: scripts/framework/*.sh (n=2) — dev only"]
+expect=[{line=1,text="# withheld: scripts/framework/*.sh (n=2) — dev only",outcome="drift",rule="withheld-shape",nodes=[]}]
+[[case]]
+id="WH-09"
+group="withheld"
+seed=""
+lines=["# withheld: scripts/framework/*.sh (n=2; sha256=12ab) — dev only"]
+expect=[{line=1,text="# withheld: scripts/framework/*.sh (n=2; sha256=12ab) — dev only",outcome="drift",rule="withheld-shape",nodes=[]}]
+[[case]]
+id="WH-10"
+group="withheld"
+seed=""
+lines=["# withheld: scripts/x.sh — "]
+expect=[{line=1,text="# withheld: scripts/x.sh — ",outcome="drift",rule="withheld-shape",nodes=[]}]
+[[case]]
+id="WH-11"
+group="withheld"
+seed=""
+lines=["# withheld: scripts/none/*.sh (n=0; sha256=01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b) — dev only"]
+expect=[{line=1,text="# withheld: scripts/none/*.sh (n=0; sha256=01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b) — dev only",outcome="drift",rule="withheld-set",nodes=[]}]
+[[case]]
+id="WH-201"
+group="withheld"
+seed=""
+lines=["#withheld: scripts/x.sh — dev only","# withheld: scripts/framework/gates/*.sh (n=5; sha256=1dc2795216cb745846b2cf582aef53d757a5a863847a636f587041a89f5af53e) — dev only","# withheld: scripts/framework/gates/*.sh (n=01; sha256=1dc2795216cb745846b2cf582aef53d757a5a863847a636f587041a89f5af53e) — dev only"]
+expect=[{line=1,text="#withheld: scripts/x.sh — dev only",outcome="drift",rule="withheld-shape",nodes=[]},{line=2,text="# withheld: scripts/framework/gates/*.sh (n=5; sha256=1dc2795216cb745846b2cf582aef53d757a5a863847a636f587041a89f5af53e) — dev only",outcome="drift",rule="withheld-set",nodes=[]},{line=3,text="# withheld: scripts/framework/gates/*.sh (n=01; sha256=1dc2795216cb745846b2cf582aef53d757a5a863847a636f587041a89f5af53e) — dev only",outcome="drift",rule="withheld-shape",nodes=[]}]
+[[mutation]]
+id="M-T6"
+kind="detector"
+disables=["T6"]
+seed="inline"
+inline={group="shell",host='scripts/framework/h.sh',preamble=[],snippet='bash x.sh'}
+expect_intact=[{line=1,text='x.sh',outcome="drift",rule="bare-name",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-DEVNULL"
+kind="detector"
+disables=["DEVNULL"]
+seed="SH-99"
+select='/dev/null'
+expect_intact=[{line=1,text='/dev/null',outcome="no_node",rule="dev-null",nodes=[]}]
+expect_mutant=[{line=1,text='/dev/null',outcome="drift",rule="partial-word",nodes=[]}]
+[[mutation]]
+id="M-T1"
+kind="detector"
+disables=["T1"]
+seed="inline"
+inline={group="shell",host='scripts/framework/h.sh',preamble=[],snippet='bash scripts/x.sh'}
+expect_intact=[{line=1,text='scripts/x.sh',outcome="edge",rule="p1",nodes=['scripts/x.sh']}]
+expect_mutant=[{line=1,text='scripts/x.sh',outcome="drift",rule="bare-name",nodes=[]}]
+[[mutation]]
+id="M-T1-TOP"
+kind="detector"
+disables=["T1-TOP"]
+seed="SH-73"
+expect_intact=[{line=1,text='contract/OVERSIGHT-CONTRACT.md',outcome="edge",rule="p1",nodes=['contract/OVERSIGHT-CONTRACT.md']}]
+expect_mutant=[]
+[[mutation]]
+id="M-T2"
+kind="detector"
+disables=["T2"]
+seed="SH-20"
+expect_intact=[{line=2,text='$SCRIPT_DIR/x.sh',outcome="edge",rule="p2",nodes=['scripts/framework/x.sh']}]
+expect_mutant=[]
+[[mutation]]
+id="M-T3"
+kind="detector"
+disables=["T3"]
+seed="PY-12"
+expect_intact=[{line=2,text='base / "lib" / "x.py"',outcome="drift",rule="unanchored",nodes=[]}]
+expect_mutant=[{line=2,text='x.py',outcome="drift",rule="bare-name",nodes=[]}]
+[[mutation]]
+id="M-T3-FILE"
+kind="detector"
+disables=["T3-FILE"]
+seed="PY-40"
+expect_intact=[{line=1,text='__file__',outcome="drift",rule="file-unconsumed",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-T3-ANCHOR"
+kind="detector"
+disables=["T3-ANCHOR"]
+seed="PY-20"
+select='ROOT / "x.py"'
+expect_intact=[{line=2,text='ROOT / "x.py"',outcome="edge",rule="p3",nodes=['scripts/x.py']}]
+expect_mutant=[]
+[[mutation]]
+id="M-T3-CTOR"
+kind="detector"
+disables=["T3-CTOR"]
+seed="PY-42"
+expect_intact=[{line=1,text='PurePosixPath("bin") / "x"',outcome="edge",rule="p1",nodes=['bin/x']}]
+expect_mutant=[]
+[[mutation]]
+id="M-T4"
+kind="detector"
+disables=["T4"]
+seed="SH-63"
+expect_intact=[{line=1,text='scripts.x',outcome="drift",rule="module-token",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-T5"
+kind="detector"
+disables=["T5"]
+seed="PY-28"
+expect_intact=[{line=1,text='scripts.x',outcome="drift",rule="module-token",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-OPAQUE"
+kind="detector"
+disables=["OPAQUE"]
+seed="SH-81"
+expect_intact=[{line=2,text='L="${HOS_SCRIPTS_REVIEW_LEDGER:-$REPO_ROOT/scripts/x.sh}"',outcome="drift",rule="opaque-body",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-STR-CODE"
+kind="detector"
+disables=["STR-CODE"]
+seed="SH-80"
+expect_intact=[{line=2,text="'\"$SCRIPT_DIR/x.sh\"'",outcome="drift",rule="string-code",nodes=[]}]
+expect_mutant=[{line=2,text="'\"$SCRIPT_DIR/x.sh\"'",outcome="drift",rule="bare-name",nodes=[]}]
+[[mutation]]
+id="M-P1"
+kind="detector"
+disables=["P1"]
+seed="inline"
+inline={group="shell",host='scripts/framework/h.sh',preamble=[],snippet='CMD=scripts/x.sh'}
+expect_intact=[{line=1,text='CMD=scripts/x.sh',outcome="edge",rule="p1",nodes=['scripts/x.sh']}]
+expect_mutant=[{line=1,text='CMD=scripts/x.sh',outcome="drift",rule="unclassified",nodes=[]}]
+[[mutation]]
+id="M-P2"
+kind="detector"
+disables=["P2"]
+seed="SH-22"
+expect_intact=[{line=2,text='${SCRIPT_DIR}/data.env',outcome="edge",rule="p2",nodes=['scripts/framework/data.env']}]
+expect_mutant=[{line=2,text='${SCRIPT_DIR}/data.env',outcome="drift",rule="unclassified",nodes=[]}]
+[[mutation]]
+id="M-P2B"
+kind="detector"
+disables=["P2B"]
+seed="SH-04b"
+expect_intact=[{line=3,text='$REPO_ROOT/.claudetmp/$ID/x',outcome="no_node",rule="p2b",nodes=[]}]
+expect_mutant=[{line=3,text='$REPO_ROOT/.claudetmp/$ID/x',outcome="drift",rule="p2b",nodes=[]}]
+[[mutation]]
+id="M-P2B-SAFE"
+kind="detector"
+disables=["P2B-SAFE"]
+seed="SH-09"
+expect_intact=[{line=3,text='$REPO_ROOT/.claudetmp/$ID/x',outcome="drift",rule="p2b-safe",nodes=[]}]
+expect_mutant=[{line=3,text='$REPO_ROOT/.claudetmp/$ID/x',outcome="no_node",rule="p2b",nodes=[]}]
+[[mutation]]
+id="M-P3-ANCHOR"
+kind="detector"
+disables=["P3-ANCHOR"]
+seed="PY-15"
+expect_intact=[{line=1,text='Path(__file__).parent / "mod.py"',outcome="edge",rule="p3",nodes=['scripts/pkg/mod.py']}]
+expect_mutant=[{line=1,text='Path(__file__).parent / "mod.py"',outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[mutation]]
+id="M-E-MOD"
+kind="detector"
+disables=["E-MOD"]
+seed="PY-13"
+expect_intact=[{line=2,text='import scripts.automation.lib.github',outcome="edge",rule="module",nodes=['anc:scripts/__init__.py','anc:scripts/automation/__init__.py','anc:scripts/automation/lib/__init__.py','scripts/automation/lib/github.py']}]
+expect_mutant=[{line=2,text='import scripts.automation.lib.github',outcome="drift",rule="module-unknown",nodes=[]}]
+[[mutation]]
+id="M-E-MOD-SIB"
+kind="detector"
+disables=["E-MOD-SIB"]
+seed="PY-34"
+expect_intact=[{line=1,text='import json',outcome="edge",rule="script-dir",nodes=['scripts/oversight/validators/json.py']}]
+expect_mutant=[]
+[[mutation]]
+id="M-MOD-UNKNOWN"
+kind="detector"
+disables=["MOD-UNKNOWN"]
+seed="PY-30"
+expect_intact=[{line=1,text='import ir_unknown_mod',outcome="drift",rule="module-unknown",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-E-MOD-M"
+kind="detector"
+disables=["E-MOD-M"]
+seed="SH-62"
+expect_intact=[{line=1,text='scripts.x',outcome="edge",rule="module",nodes=['anc:scripts/__init__.py','scripts/x.py']}]
+expect_mutant=[{line=1,text='scripts.x',outcome="drift",rule="module-token",nodes=[]}]
+[[mutation]]
+id="M-E-MOD-IMPORTLIB"
+kind="detector"
+disables=["E-MOD-IMPORTLIB"]
+seed="PY-14"
+expect_intact=[{line=1,text='scripts.x',outcome="edge",rule="module",nodes=['anc:scripts/__init__.py','scripts/x.py']}]
+expect_mutant=[{line=1,text='scripts.x',outcome="drift",rule="module-token",nodes=[]}]
+[[mutation]]
+id="M-E-REL"
+kind="detector"
+disables=["E-REL"]
+seed="PY-02"
+expect_intact=[{line=1,text='from .mod import y',outcome="edge",rule="relative",nodes=['anc:scripts/__init__.py','anc:scripts/pkg/__init__.py','scripts/pkg/mod.py']}]
+expect_mutant=[{line=1,text='from .mod import y',outcome="drift",rule="relative",nodes=[]}]
+[[mutation]]
+id="M-E-PKG"
+kind="detector"
+disables=["E-PKG"]
+seed="PY-06"
+expect_intact=[{line=1,text='import scripts.oversight',outcome="edge",rule="module",nodes=['anc:scripts/__init__.py','pkg:scripts/oversight/__init__.py?']}]
+expect_mutant=[{line=1,text='import scripts.oversight',outcome="drift",rule="module-unresolved",nodes=[]}]
+[[mutation]]
+id="M-E-ANC"
+kind="detector"
+disables=["E-ANC"]
+seed="PY-13"
+expect_intact=[{line=2,text='import scripts.automation.lib.github',outcome="edge",rule="module",nodes=['anc:scripts/__init__.py','anc:scripts/automation/__init__.py','anc:scripts/automation/lib/__init__.py','scripts/automation/lib/github.py']}]
+expect_mutant=[{line=2,text='import scripts.automation.lib.github',outcome="edge",rule="module",nodes=['scripts/automation/lib/github.py']}]
+[[mutation]]
+id="M-ROOT-SD"
+kind="detector"
+disables=["ROOT-SD"]
+seed="SH-25"
+expect_intact=[{line=1,text='$(dirname "$0")/lib/../y.sh',outcome="edge",rule="p2",nodes=['bootstrap/y.sh']}]
+expect_mutant=[{line=1,text='$(dirname "$0")/lib/../y.sh',outcome="drift",rule="unclassified",nodes=[]}]
+[[mutation]]
+id="M-ROOT-RR"
+kind="detector"
+disables=["ROOT-RR"]
+seed="SH-10"
+expect_intact=[{line=2,text='"$REPO_ROOT/bootstrap/lib/agent_model.py"',outcome="edge",rule="p2",nodes=['bootstrap/lib/agent_model.py']}]
+expect_mutant=[{line=2,text='"$REPO_ROOT/bootstrap/lib/agent_model.py"',outcome="drift",rule="unclassified",nodes=[]}]
+[[mutation]]
+id="M-ROOT-RR-CONF"
+kind="detector"
+disables=["ROOT-RR-CONF"]
+seed="SH-14c"
+expect_intact=[{line=2,text='"$REPO_ROOT/bootstrap/lib/agent_model.py"',outcome="drift",rule="unclassified",nodes=[]}]
+expect_mutant=[{line=2,text='"$REPO_ROOT/bootstrap/lib/agent_model.py"',outcome="edge",rule="p2",nodes=['bootstrap/lib/agent_model.py']}]
+[[mutation]]
+id="M-ROOT-DERIVED"
+kind="detector"
+disables=["ROOT-DERIVED"]
+seed="SH-26"
+select='$GATES_DIR/g.sh'
+expect_intact=[{line=3,text='$GATES_DIR/g.sh',outcome="edge",rule="p2",nodes=['scripts/framework/gates/g.sh']}]
+expect_mutant=[{line=3,text='$GATES_DIR/g.sh',outcome="drift",rule="unclassified",nodes=[]}]
+[[mutation]]
+id="M-ROOT-SRCLIB"
+kind="detector"
+disables=["ROOT-SRCLIB"]
+seed="SH-47"
+expect_intact=[{line=1,text='$(dirname "$0")/x.sh',outcome="drift",rule="unclassified",nodes=[]}]
+expect_mutant=[{line=1,text='$(dirname "$0")/x.sh',outcome="edge",rule="p2",nodes=['bootstrap/lib/x.sh']}]
+[[mutation]]
+id="M-VAL-PROV"
+kind="detector"
+disables=["VAL-PROV"]
+seed="SH-82"
+select='"$T/x.sh"'
+expect_intact=[{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+expect_mutant=[{line=4,text='"$T/x.sh"',outcome="edge",rule="p2",nodes=['scripts/x.sh']}]
+[[mutation]]
+id="M-WHOLEWORD"
+kind="detector"
+disables=["WHOLEWORD"]
+seed="inline"
+inline={group="shell",host='scripts/framework/h.sh',preamble=[],snippet='x/bin/x'}
+expect_intact=[{line=1,text='x/bin/x',outcome="drift",rule="partial-word",nodes=[]}]
+expect_mutant=[{line=1,text='x/bin/x',outcome="edge",rule="p1",nodes=['bin/x']}]
+[[mutation]]
+id="M-ESCAPE"
+kind="detector"
+disables=["ESCAPE"]
+seed="SH-29"
+expect_intact=[{line=2,text='$SCRIPT_DIR/../../../x',outcome="drift",rule="escapes",nodes=[]}]
+expect_mutant=[{line=2,text='$SCRIPT_DIR/../../../x',outcome="drift",rule="p2-unresolved",nodes=[]}]
+[[mutation]]
+id="M-GLOB"
+kind="detector"
+disables=["GLOB"]
+seed="SH-45"
+expect_intact=[{line=2,text='$SCRIPT_DIR/*.sh',outcome="drift",rule="glob",nodes=[]},{line=2,text='$SCRIPT_DIR/{a,b}.sh',outcome="drift",rule="glob",nodes=[]},]
+expect_mutant=[{line=2,text='$SCRIPT_DIR/*.sh',outcome="drift",rule="p2-unresolved",nodes=[]},{line=2,text='$SCRIPT_DIR/{a,b}.sh',outcome="drift",rule="p2-unresolved",nodes=[]},]
+[[mutation]]
+id="M-HEREDOC"
+kind="detector"
+disables=["HEREDOC"]
+seed="SH-58"
+expect_intact=[{line=2,text='$FOO/bin/x',outcome="drift",rule="unclassified",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-MLSTRING"
+kind="detector"
+disables=["MLSTRING"]
+seed="SH-58b"
+expect_intact=[{line=1,text="\"\n# $FOO/bin/x\n\"",outcome="drift",rule="unclassified",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-TRAILCOMMENT"
+kind="detector"
+disables=["TRAILCOMMENT"]
+seed="SH-50"
+expect_intact=[{line=1,text='$FOO/bin/x',outcome="drift",rule="unclassified",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-UNPARSE"
+kind="detector"
+disables=["UNPARSE"]
+seed="SH-51"
+expect_intact=[{line=2,text='"$SCRIPT_DIR/x.sh',outcome="drift",rule="unparsable",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-DOCSKIP"
+kind="detector"
+disables=["DOCSKIP"]
+seed="PY-10"
+expect_intact=[]
+expect_mutant=[{line=1,text='$FOO/scripts/x.py',outcome="drift",rule="partial-word",nodes=[]}]
+[[mutation]]
+id="M-DANGLING"
+kind="detector"
+disables=["DANGLING"]
+seed="SH-70"
+expect_intact=[{line=2,text='$SCRIPT_DIR/missing.sh',outcome="drift",rule="p2-unresolved",nodes=[]}]
+expect_mutant=[{line=2,text='$SCRIPT_DIR/missing.sh',outcome="edge",rule="p2",nodes=['scripts/framework/missing.sh?']}]
+[[mutation]]
+id="M-DYN-COUNT"
+kind="detector"
+disables=["DYN-COUNT"]
+seed="DY-03"
+expect_intact=[{line=1,text='occ	scripts/framework/h.sh	1/1	"$HOME/x"	not-code=user file',outcome="drift",rule="dyn-count",nodes=[]},{line=1,text='$HOME/x',outcome="drift",rule="unclassified",nodes=[]},{line=2,text='$HOME/x',outcome="drift",rule="unclassified",nodes=[]},]
+expect_mutant=[{line=1,text='$HOME/x',outcome="no_node",rule="dynamic",nodes=[]},{line=2,text='$HOME/x',outcome="drift",rule="unclassified",nodes=[]},]
+[[mutation]]
+id="M-DYN-VAR"
+kind="detector"
+disables=["DYN-VAR"]
+seed="DY-06"
+expect_intact=[{line=1,text='var	scripts/framework/h.sh	HOME	[]	not-code=user home',outcome="drift",rule="dyn-var",nodes=[]},{line=2,text='$HOME/x',outcome="drift",rule="unclassified",nodes=[]},]
+expect_mutant=[{line=2,text='$HOME/x',outcome="no_node",rule="dynamic",nodes=[]}]
+[[mutation]]
+id="M-DYN-STALE"
+kind="detector"
+disables=["DYN-STALE"]
+seed="DY-10"
+expect_intact=[{line=1,text='var	scripts/framework/h.sh	HOME	[]	not-code=user home',outcome="drift",rule="dyn-stale",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-WH-SET"
+kind="detector"
+disables=["WH-SET"]
+seed="WH-04"
+expect_intact=[{line=1,text='# withheld: scripts/framework/*.sh (n=2; sha256=2aa2b3af158f850110dbb6a99980afe17c6a2ee341b564c4bcb8ee014bf8047f) — dev only',outcome="drift",rule="withheld-set",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-WH-OPEN"
+kind="detector"
+disables=["WH-OPEN"]
+seed="WH-07"
+expect_intact=[{line=1,text='# withheld: scripts/framework/*.sh — dev only',outcome="drift",rule="withheld-shape",nodes=[]}]
+expect_mutant=[]
+[[mutation]]
+id="M-PROSE-S0"
+kind="detector"
+disables=["PROSE-S0"]
+seed="PR-00b"
+expect_intact=[{line=1,text='<!-- HOS:PROJECT:START -->',outcome="drift",rule="project-region",nodes=[]},{line=2,text='bin/x',outcome="edge",rule="prose",nodes=['bin/x']},]
+expect_mutant=[]
+[[mutation]]
+id="M-PROSE-S1"
+kind="detector"
+disables=["PROSE-S1"]
+seed="inline"
+inline={group="prose",host='bootstrap/worker-cron-prompt.md',preamble=[],snippet='`bin/hos-cron`'}
+expect_intact=[{line=1,text='bin/hos-cron',outcome="edge",rule="prose",nodes=['bin/hos-cron']}]
+expect_mutant=[]
+[[mutation]]
+id="M-PROSE-RR"
+kind="detector"
+disables=["PROSE-RR"]
+seed="PR-10"
+expect_intact=[{line=1,text='bootstrap/x.sh',outcome="edge",rule="prose",nodes=['bootstrap/x.sh']}]
+expect_mutant=[]
+[[mutation]]
+id="M-PROSE-S2B"
+kind="detector"
+disables=["PROSE-S2B"]
+seed="PR-34"
+expect_intact=[{line=1,text='scripts/foo.py*',outcome="drift",rule="prose",nodes=[]}]
+expect_mutant=[{line=1,text='scripts/foo.py*',outcome="edge",rule="prose",nodes=['scripts/foo.py?']}]
+[[mutation]]
+id="M-PROSE-S3"
+kind="detector"
+disables=["PROSE-S3"]
+seed="PR-36"
+expect_intact=[{line=1,text='scripts/foo',outcome="drift",rule="prose",nodes=[]}]
+expect_mutant=[{line=1,text='scripts/foo',outcome="edge",rule="prose",nodes=['scripts/foo?']}]
+[[case]]
+id="SH-240"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat <<E'F\nE\ncat scripts/x.sh"
+seed=""
+expect=[{line=3,text="scripts/x.sh",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-241"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat <<\n\ncat scripts/x.sh"
+seed=""
+expect=[{line=3,text="scripts/x.sh",outcome="drift",rule="unparsable",nodes=[]}]
+[[case]]
+id="SH-242"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="cat <<''\nbody\n\ncat scripts/x.sh"
+seed=""
+expect=[{line=4,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-243"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='V="$(case $1 in a) echo esac;; b) cat scripts/x.sh;; esac)"'
+seed=""
+expect=[{line=1,text="scripts/x.sh",outcome="edge",rule="p1",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-244"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''env $'-S' "$c"
+env -S "$c" $'z'
+env -S$'x' "$d"
+bash -c "$e" $'z'
+python3 -Wcx $'z' "$f"'''
+seed=""
+expect=[{line=1,text="$'-S'",outcome="drift",rule="string-code",nodes=[]},{line=2,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=3,text="-S$'x'",outcome="drift",rule="string-code",nodes=[]},{line=3,text='"$d"',outcome="drift",rule="string-code",nodes=[]},{line=4,text='"$e"',outcome="drift",rule="string-code",nodes=[]},{line=5,text="$'z'",outcome="drift",rule="string-code",nodes=[]}]
+[[case]]
+id="SH-245"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''echo "${V:-`eval "$c"`}"
+echo ${V:-<(eval "$c")}
+echo "${V:-$(trap "$c" EXIT)}"
+echo "${V:-$(source "$f")}"
+echo "${V:-$(. "$f")}"
+echo "${V:-$(env "$c")}"
+echo "${V:-$(bash "$f")}"
+echo "${V:-$(python3 "$f")}"
+echo "${V:-$(/bin/sh "$f")}"
+echo "${V:-$("$PY" -c "$c")}"
+echo "${V:-$('eval' "$c")}"
+echo "${V:- eval }"
+echo "${V:-$(/opt/x/bash "$f")}"'''
+seed=""
+expect=[{line=1,text='"${V:-`eval "$c"`}"',outcome="drift",rule="opaque-body",nodes=[]},{line=2,text='${V:-<(eval "$c")}',outcome="drift",rule="opaque-body",nodes=[]},{line=3,text='"${V:-$(trap "$c" EXIT)}"',outcome="drift",rule="opaque-body",nodes=[]},{line=4,text='"${V:-$(source "$f")}"',outcome="drift",rule="opaque-body",nodes=[]},{line=5,text='"${V:-$(. "$f")}"',outcome="drift",rule="opaque-body",nodes=[]},{line=6,text='"${V:-$(env "$c")}"',outcome="drift",rule="opaque-body",nodes=[]},{line=7,text='"${V:-$(bash "$f")}"',outcome="drift",rule="opaque-body",nodes=[]},{line=8,text='"${V:-$(python3 "$f")}"',outcome="drift",rule="opaque-body",nodes=[]},{line=9,text='"${V:-$(/bin/sh "$f")}"',outcome="drift",rule="opaque-body",nodes=[]},{line=10,text='"${V:-$("$PY" -c "$c")}"',outcome="drift",rule="opaque-body",nodes=[]},{line=11,text="\"${V:-$('eval' \"$c\")}\"",outcome="drift",rule="opaque-body",nodes=[]},{line=13,text='"${V:-$(/opt/x/bash "$f")}"',outcome="drift",rule="opaque-body",nodes=[]}]
+[[case]]
+id="SH-246"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''A1="$REPO_ROOT/scripts"
+A2="$REPO_ROOT/scripts"
+A3="$REPO_ROOT/scripts"
+A4="$REPO_ROOT/scripts"
+A5="$REPO_ROOT/scripts"
+printf $'a\t' x
+printf $'b\r' x
+echo "[A1]"
+a=({A2,y} z)
+{A3,y}* -q
+"$A1/x.sh"
+"$A2/x.sh"
+"$A3/x.sh"'''
+seed=""
+expect=[{line=2,text='A1="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=3,text='A2="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='A3="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=5,text='A4="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=6,text='A5="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=12,text='"$A1/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]},{line=13,text='"$A2/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]},{line=14,text='"$A3/x.sh"',outcome="edge",rule="p2",nodes=["scripts/x.sh"]}]
+[[case]]
+id="SH-247"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet='''B1="$REPO_ROOT/scripts"
+B2="$REPO_ROOT/scripts"
+B3="$REPO_ROOT/scripts"
+echo $(( ${B1:=1} ))
+: "${X:-${B2[0]:=x}}"
+: "${X:-${B3=x}}"
+"$B1/x.sh"
+"$B2/x.sh"
+"$B3/x.sh"'''
+seed=""
+expect=[{line=2,text='B1="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=3,text='B2="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=4,text='B3="$REPO_ROOT/scripts"',outcome="no_node",rule="p2",nodes=[]},{line=8,text='"$B1/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=9,text='"$B2/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=10,text='"$B3/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-248"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nx=1 {eval,T=/etc}\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text="{eval,T=/etc}",outcome="drift",rule="glob",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-249"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nexport {T,U}=1\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-250"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nread -r {T,U}\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-251"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nprintf -v {T,U} x\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-252"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\nprintf -- -vT* x\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-253"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\ngetopts ab {T,U}\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-254"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="REPO_ROOT=`git rev-parse --show-toplevel`\n\"$REPO_ROOT/scripts/x.sh\"\n$( dirname \"$0\" )/x.sh"
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]},{line=3,text='$( dirname "$0" )/x.sh',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-256"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="REPO_ROOT=$( git rev-parse --show-toplevel )\n\"$REPO_ROOT/scripts/x.sh\""
+seed=""
+expect=[{line=2,text='"$REPO_ROOT/scripts/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-255"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet="bash -x x?.sh\nx?.sh bash\nV=1 \"$PY\" x*.py\npython3 x?.py\nsource $'x'\ncat <<E\n. y?.sh\nE\na=(bash z?)\nbash $x*\nbash -[x]\necho \"$a\" w*"
+seed=""
+expect=[{line=1,text="x?.sh",outcome="drift",rule="glob",nodes=[]},{line=2,text="x?.sh",outcome="drift",rule="bare-name",nodes=[]},{line=3,text="x*.py",outcome="drift",rule="glob",nodes=[]},{line=4,text="x?.py",outcome="drift",rule="glob",nodes=[]},{line=5,text="$'x'",outcome="drift",rule="glob",nodes=[]},{line=7,text="y?.sh",outcome="drift",rule="bare-name",nodes=[]}]
+[[case]]
+id="PY-240"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="H = Path(__file__).parent\nPath(H.relative_to()) / n\nPath(H.with_segments()) / n\nPath(H.readlink()) / n\nPath(H.strip()) / n\nPath(H.rstrip()) / n\nPath(H.lstrip()) / n\nPath(H.removesuffix()) / n\nPath(H.removeprefix()) / n\nPath(H.replace()) / n\nPath(H.format()) / n\nPath(H.format_map()) / n\nPath(os.path.normcase(H)) / n\nPath(os.path.expanduser(H)) / n\nPath(os.path.expandvars(H)) / n\nPath(os.fsdecode(H)) / n\nPath(os.fsencode(H)) / n"
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=2,text="Path(H.relative_to()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=3,text="Path(H.with_segments()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=4,text="Path(H.readlink()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=5,text="Path(H.strip()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=6,text="Path(H.rstrip()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=7,text="Path(H.lstrip()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=8,text="Path(H.removesuffix()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=9,text="Path(H.removeprefix()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=10,text="Path(H.replace()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=11,text="Path(H.format()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=12,text="Path(H.format_map()) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=13,text="Path(os.path.normcase(H)) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=14,text="Path(os.path.expanduser(H)) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=15,text="Path(os.path.expandvars(H)) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=16,text="Path(os.fsdecode(H)) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=17,text="Path(os.fsencode(H)) / n",outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-241"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="H = Path(__file__).parent\np = \"\"\np += str(H)\nPath(p) / n\n[c / n for c in (H,)]\nasync def f():\n    async for d in (H,):\n        d / n\nwith H as w:\n    w / n\ns = (*H.parents,)\ns / n"
+seed=""
+expect=[{line=1,text="Path(__file__).parent",outcome="no_node",rule="p3",nodes=[]},{line=3,text="p += str(H)",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=4,text="Path(p) / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=5,text="c / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=8,text="d / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=10,text="w / n",outcome="drift",rule="p3-nonliteral",nodes=[]},{line=12,text="s / n",outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="SH-257"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=[]
+snippet='''FOO="$B" bash -ce "$c"
+"$S" -co pipefail "$c"
+bash $'-e' -c "$c"
+cat {bin,"a "}/c
+cat {scripts,a\ b}/x
+echo ${V:-$(cat scr'ip'ts/x)}
+echo "${V:-$(\eval "$c")}"
+((. x.sh) && (b))
+. <x?'''
+seed=""
+expect=[{line=1,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=2,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=3,text="$'-e'",outcome="drift",rule="string-code",nodes=[]},{line=3,text='"$c"',outcome="drift",rule="string-code",nodes=[]},{line=4,text='{bin,"a "}/c',outcome="drift",rule="glob",nodes=[]},{line=5,text='{scripts,a\ b}/x',outcome="drift",rule="glob",nodes=[]},{line=6,text="${V:-$(cat scr'ip'ts/x)}",outcome="drift",rule="opaque-body",nodes=[]},{line=7,text='"${V:-$(\eval "$c")}"',outcome="drift",rule="opaque-body",nodes=[]},{line=8,text="x.sh",outcome="drift",rule="bare-name",nodes=[]},{line=9,text="x?",outcome="drift",rule="glob",nodes=[]}]
+[[case]]
+id="SH-258"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\n{read,T}$z\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="SH-259"
+group="shell"
+host="scripts/framework/h.sh"
+preamble=["RR"]
+snippet="T=\"$REPO_ROOT/scripts\"\ndeclare -[n] r=T\n\"$T/x.sh\""
+seed=""
+expect=[{line=2,text='T="$REPO_ROOT/scripts"',outcome="drift",rule="unclassified",nodes=[]},{line=4,text='"$T/x.sh"',outcome="drift",rule="unclassified",nodes=[]}]
+[[case]]
+id="PY-242"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet='''H = Path(__file__).parent
+def g(): yield H
+def k(): yield from (H,)
+g() / n
+k() / n
+a = b = H
+b / n
+Path(os.path.relpath(path=H)) / n
+Path('scripts').joinpath('x.sh', kw=__file__)
+import_module("os.")
+s += "-mscripts."
+R=(H,)
+R[0]/t
+for d in[H]:d/t
+S={"a":H}
+S["a"]/t
+[e/t for e in{H}]'''
+seed=""
+expect=[{line=1,text='Path(__file__).parent',outcome='no_node',rule='p3',nodes=[]},{line=4,text='g() / n',outcome='drift',rule='p3-nonliteral',nodes=[]},{line=5,text='k() / n',outcome='drift',rule='p3-nonliteral',nodes=[]},{line=7,text='b / n',outcome='drift',rule='p3-nonliteral',nodes=[]},{line=8,text='Path(os.path.relpath(path=H)) / n',outcome='drift',rule='p3-nonliteral',nodes=[]},{line=9,text="Path('scripts').joinpath('x.sh', kw=__file__)",outcome='edge',rule='p1',nodes=['scripts/x.sh']},{line=9,text='__file__',outcome='drift',rule='file-unconsumed',nodes=[]},{line=10,text='import_module("os.")',outcome='drift',rule='module-token',nodes=[]},{line=11,text='-mscripts.',outcome='drift',rule='module-token',nodes=[]},{line=13,text='R[0]/t',outcome='drift',rule='p3-nonliteral',nodes=[]},{line=14,text='d/t',outcome='drift',rule='p3-nonliteral',nodes=[]},{line=16,text='S["a"]/t',outcome='drift',rule='p3-nonliteral',nodes=[]},{line=17,text='e/t',outcome='drift',rule='p3-nonliteral',nodes=[]}]
+[[case]]
+id="PY-243"
+group="python"
+host="scripts/framework/h.py"
+preamble=[]
+snippet="import json"
+seed=""
+extra_files={"json.py"=""}
+expect=[{line=1,text="import json",outcome="drift",rule="module-unknown",nodes=[]}]
+[[case]]
+id='SH-260'
+group='shell'
+host='scripts/framework/h.sh'
+preamble=[]
+snippet='''echo {a,"$(eval "$c")"}
+echo {\",{b,"`. x?`"}}'''
+seed=''
+expect=[{line=1,text='{a,"$(eval "$c")"}',outcome='drift',rule='unclassified',nodes=[]},{line=1,text='"$c"',outcome='drift',rule='string-code',nodes=[]},{line=2,text='{\",{b,"`. x?`"}}',outcome='drift',rule='unclassified',nodes=[]},{line=2,text='x?',outcome='drift',rule='glob',nodes=[]}]
+[[case]]
+id='SH-261'
+group='shell'
+host='scripts/framework/h.sh'
+preamble=['RR']
+snippet='''D="$REPO_ROOT/scripts"
+T="$REPO_ROOT/bin"
+: {a,"$((D=0))"}
+: {a," ${T:=/etc}"}
+$D/x
+$T/y
+A=$REPO_ROOT/bin
+B=$REPO_ROOT/bin
+: {a,${A:=o}}
+: {a,$[B=0]}
+$A/x
+$B/x
+E=$REPO_ROOT/scripts
+: {${E[0]},x}/foo
+: {a,${X:-x.sh}}
+getopts a o "$@"
+$E/x.sh
+: $(($(x.sh)))'''
+seed=''
+expect=[{line=2,text='D="$REPO_ROOT/scripts"',outcome='no_node',rule='p2',nodes=[]},{line=3,text='T="$REPO_ROOT/bin"',outcome='no_node',rule='p2',nodes=[]},{line=4,text='{a,"$((D=0))"}',outcome='drift',rule='unclassified',nodes=[]},{line=5,text='{a," ${T:=/etc}"}',outcome='drift',rule='unclassified',nodes=[]},{line=6,text='$D/x',outcome='drift',rule='unclassified',nodes=[]},{line=7,text='$T/y',outcome='drift',rule='unclassified',nodes=[]},{line=8,text='A=$REPO_ROOT/bin',outcome='no_node',rule='p2',nodes=[]},{line=9,text='B=$REPO_ROOT/bin',outcome='no_node',rule='p2',nodes=[]},{line=10,text='{a,${A:=o}}',outcome='drift',rule='opaque-body',nodes=[]},{line=11,text='{a,$[B=0]}',outcome='drift',rule='opaque-body',nodes=[]},{line=12,text='$A/x',outcome='drift',rule='unclassified',nodes=[]},{line=13,text='$B/x',outcome='drift',rule='unclassified',nodes=[]},{line=14,text='E=$REPO_ROOT/scripts',outcome='no_node',rule='p2',nodes=[]},{line=15,text='{${E[0]},x}/foo',outcome='drift',rule='opaque-body',nodes=[]},{line=16,text='{a,${X:-x.sh}}',outcome='drift',rule='opaque-body',nodes=[]},{line=18,text='$E/x.sh',outcome='edge',rule='p2',nodes=['scripts/x.sh']},{line=19,text='$(($(x.sh)))',outcome='drift',rule='opaque-body',nodes=[]}]
+[[case]]
+id='SH-262'
+group='shell'
+host='scripts/framework/h.sh'
+preamble=[]
+snippet="{$R,}/c\n{`x`,}/f\n: {q,'$'R}\n: {'$R',q}"
+seed=''
+expect=[{line=1,text='{$R,}/c',outcome='drift',rule='glob',nodes=[]},{line=2,text='{`x`,}/f',outcome='drift',rule='unclassified',nodes=[]},{line=3,text="{q,'$'R}",outcome='drift',rule='glob',nodes=[]},{line=4,text="{'$R',q}",outcome='drift',rule='glob',nodes=[]}]
+[[case]]
+id='PY-244'
+group='python'
+host='scripts/framework/h.py'
+preamble=[]
+snippet="H = os.path.join(\"bin\")\nH/n\nos.path.join(b\"bin\")"
+seed=''
+expect=[{line=1,text='os.path.join("bin")',outcome='drift',rule='unanchored',nodes=[]},{line=2,text='H/n',outcome='drift',rule='p3-nonliteral',nodes=[]},{line=3,text='os.path.join(b"bin")',outcome='drift',rule='unanchored',nodes=[]}]
+[[case]]
+id='SH-263'
+group='shell'
+host='scripts/framework/h.sh'
+preamble=['RR']
+snippet="wait -np \"$V\"\n$REPO_ROOT/bin/x"
+seed=''
+expect=[{line=3,text='$REPO_ROOT/bin/x',outcome='drift',rule='unclassified',nodes=[]}]
+[[case]]
+id='SH-264'
+group='shell'
+host='scripts/framework/h.sh'
+preamble=['RR']
+snippet="getopts -- a \"$V\"\n$REPO_ROOT/bin/x"
+seed=''
+expect=[{line=3,text='$REPO_ROOT/bin/x',outcome='drift',rule='unclassified',nodes=[]}]
+[[case]]
+id='SH-265'
+group='shell'
+host='scripts/framework/h.sh'
+preamble=['RR']
+snippet=": {a,${!p:=x}}\n$REPO_ROOT/bin/x"
+seed=''
+expect=[{line=2,text='{a,${!p:=x}}',outcome='drift',rule='opaque-body',nodes=[]},{line=3,text='$REPO_ROOT/bin/x',outcome='drift',rule='unclassified',nodes=[]}]
+[[case]]
+id='SH-266'
+group='shell'
+host='bin/l'
+preamble=[]
+snippet='"$(dirname "$0")/../scripts/x.sh"'
+seed=''
+extra_files={"bin/c"="bin/l\nFOO=1 . \"$LIB\""}
+expect=[{line=1,text='"$(dirname "$0")/../scripts/x.sh"',outcome='drift',rule='unclassified',nodes=[]}]
+[[case]]
+id='PY-245'
+group='python'
+host='a'
+preamble=[]
+snippet='Path(__file__).parents[1]/"scripts/x.sh"'
+seed=''
+expect=[{line=1,text='Path(__file__).parents[1]/"scripts/x.sh"',outcome='drift',rule='escapes',nodes=[]}]
