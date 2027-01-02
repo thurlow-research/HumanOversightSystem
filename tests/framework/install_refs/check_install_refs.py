@@ -1,8 +1,9 @@
-"""The install-completeness check, S2a-1 half: self-check, loader, isolation and mutation tests.
+"""The install-completeness check: self-check, loader, extractor, isolation and mutation tests.
 
 Runs only under the protected runner (scripts/framework/run_install_refs.py), which sets
 HOS_IR_REPO, HOS_IR_ANCHOR, HOS_IR_MODE and HOS_IR_PYTHON. Every test reads repo content
-through the anchor tree, never the working tree (TD-2542-S2a-1 sections 6 and 7).
+through the anchor tree, never the working tree (TD-2542-S2a-1 sections 6 and 7). The
+extractor rows follow TD-2542-S2a-2 sections 10 and 11.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import time
 import tomllib
 from pathlib import Path
 
+import _ir_core
 import _ir_exec
 import pytest
 
@@ -28,6 +30,13 @@ SKELETON = CATALOGUE["skeleton"]
 SC_ROWS = [c for c in CASES if c["group"] == "selfcheck"]
 LD_ROWS = [c for c in CASES if c["group"] == "loader"]
 CASE_BY_ID = {c["id"]: c for c in CASES}
+CORE_GROUPS = ("python", "prose")
+CORE_ROWS = [c for c in CASES if c["group"] in CORE_GROUPS]
+FIXTURE = {
+    "tree": CATALOGUE["fixture_tree"],
+    "preambles": CATALOGUE["fixture_preambles"],
+    "policy": CATALOGUE["fixture_policy"],
+}
 ENV_ALLOWED = frozenset(
     "PATH HOME TMPDIR LANG LC_ALL PYTEST_DISABLE_PLUGIN_AUTOLOAD GIT_CONFIG_NOSYSTEM "
     "GIT_CONFIG_GLOBAL GIT_TERMINAL_PROMPT GIT_NO_REPLACE_OBJECTS HOS_IR_REPO HOS_IR_ANCHOR "
@@ -112,6 +121,7 @@ def _ctx() -> dict:
         "skeleton": SKELETON,
         "runner_src": _read(_ir_exec.RUNNER_REL).decode("utf-8"),
         "exec_src": _read(_ir_exec.CHECK_REL + "/_ir_exec.py").decode("utf-8"),
+        "core_src": _read(_ir_exec.CHECK_REL + "/_ir_core.py").decode("utf-8"),
         "real_files": {
             _ir_exec.SURFACES_REL: _read(_ir_exec.SURFACES_REL),
             _ir_exec.LOADED_REL: _read(_ir_exec.LOADED_REL),
@@ -122,6 +132,11 @@ def _ctx() -> dict:
 @functools.lru_cache(maxsize=1)
 def _runner_module():
     return _ir_exec.load_protected(_ir_exec.RUNNER_REL)
+
+
+def _helpers() -> dict:
+    """The check-directory modules a scratch copy holds, by file name."""
+    return {name: _read(f"{_ir_exec.CHECK_REL}/{name}") for name in ("_ir_exec.py", "_ir_core.py")}
 
 
 def _param_rows(rows):
@@ -149,7 +164,7 @@ def _scratch_spec(case_id: str, leg_root: Path, **overrides) -> dict:
         "ini_text": _read(_ir_exec.CHECK_REL + "/install_refs.ini").decode("utf-8"),
         "runner_src": _read(_ir_exec.RUNNER_REL),
         "surfaces": _read(_ir_exec.SURFACES_REL),
-        "helpers": {"_ir_exec.py": _read(_ir_exec.CHECK_REL + "/_ir_exec.py")},
+        "helpers": _helpers(),
     }
     spec.update(overrides)
     return spec
@@ -434,7 +449,7 @@ def test_catalogue_ids_unique():
 
 def test_every_group_nonempty():
     groups = {c["group"] for c in CASES}
-    assert groups == {"selfcheck", "loader"}
+    assert groups == {"selfcheck", "loader", *CORE_GROUPS}
     assert all(any(c["group"] == g for c in CASES) for g in groups)
 
 
@@ -452,6 +467,90 @@ def test_mutation_rule_bijection():
     for tag in sorted(defences):
         assert any(tag in m["disables"] for m in runners), f"{tag} has no runner row"
         assert any(m["disables"] == [tag] for m in runners), f"{tag} has no single-defence row"
+
+
+# ---------------------------------------------------------------------------
+# Extractor catalogue (TD-2542-S2a-2 section 10)
+# ---------------------------------------------------------------------------
+
+# Every extractor row with a non-empty seed column, by seed. A row that is deleted, or that
+# loses or changes its seed, no longer matches.
+SEEDED_ROWS = {
+    "§11.7": "PY-01 PY-02 PY-03 PY-04 PY-05 PY-06 PY-07 PY-08",
+    "r5": "PY-09 PR-10 PR-11 PR-12 PR-26 PR-31",
+    "r7": "PY-10 PY-11 PY-12",
+    "r1": "PR-01 PR-02 PR-03 PR-04 PR-13 PR-14 PR-15 PR-16 PR-17 PR-27 PR-28 PR-32",
+    "r2": "PR-05 PR-06 PR-07 PR-08 PR-18 PR-19 PR-29 PR-30 PR-33 PR-34 PR-35",
+    "r3": "PR-09 PR-20 PR-21 PR-22 PR-23 PR-24 PR-25 PR-36 PR-37 PR-38",
+}
+
+
+def _run_case(row: dict) -> list:
+    return _ir_core.run_case(row, FIXTURE, _ir_exec.AnchorTree.from_entries, _ir_exec.glob_to_regex)
+
+
+def _row_entries(row: dict) -> dict:
+    """The fixture tree with the row's changes, as `AnchorTree.from_entries` takes it."""
+    files = {**FIXTURE["tree"], **row.get("extra_files", {})}
+    for path in row.get("removed_files", []):
+        del files[path]
+    return {path: ("100644", text.encode("utf-8")) for path, text in files.items()}
+
+
+@pytest.mark.parametrize("row", _param_rows(CORE_ROWS))
+def test_catalogue(row):
+    assert _run_case(row) == row["expect"]
+
+
+def test_catalogue_seed_coverage():
+    pinned = {case_id: seed for seed, ids in SEEDED_ROWS.items() for case_id in ids.split()}
+    assert {c["id"]: c["seed"] for c in CORE_ROWS if c["seed"]} == pinned
+
+
+def test_core_policy_keys():
+    ini = _read(_ir_exec.CHECK_REL + "/install_refs.ini").decode("utf-8")
+    policy = _ir_exec.parse_policy(ini)
+    form = 'REPO_ROOT="$(_conf_val ${ROLE}_root)"'
+    want = {
+        "target_third_party": [],
+        "noncode_allowlist": [".claudetmp", ".tmp", ".ai-local", "audit", ".git"],
+        "repo_root_config_forms": [["bin/hos-cron", form]],
+        "special_params": ["$", "BASHPID", "RANDOM", "SECONDS", "EPOCHSECONDS"],
+    }
+    assert {key: policy[key] for key in want} == want
+    assert FIXTURE["policy"] == {**want, "target_third_party": ["yaml"]}
+    line = "    bin/hos-cron|" + form
+    assert ini.count(line) == 1
+    piped = _ir_exec.parse_policy(ini.replace(line, "    a b|X=$(c | d)\n    e|f"))
+    assert piped["repo_root_config_forms"] == [["a b", "X=$(c | d)"], ["e", "f"]]
+    for bad in ("    bin/hos-cron", "    |X=1", "    bin/hos-cron|"):
+        with pytest.raises(ValueError, match="repo_root_config_forms"):
+            _ir_exec.parse_policy(ini.replace(line, bad))
+
+
+def test_extractor_refuses_a_non_regular_entry():
+    policy = FIXTURE["policy"]
+    module, prose = "scripts/a.py", "contract/OVERSIGHT-CONTRACT.md"
+    calls = {
+        "scan_python": lambda tree: _ir_core.scan_python(tree, module, policy),
+        "scan_prose": lambda tree: _ir_core.scan_prose(tree, prose),
+    }
+    entries = _row_entries({})
+    for call in calls.values():
+        call(_ir_exec.AnchorTree.from_entries(entries))
+    for mode in ("120000", "160000"):
+        bad = _ir_exec.AnchorTree.from_entries({**entries, "scripts/odd-entry": (mode, b"x")})
+        for call in calls.values():
+            with pytest.raises(ValueError, match="scripts/odd-entry"):
+                call(bad)
+
+
+def test_occurrence_column():
+    # The `expect` form has no column, so no catalogue row pins it. Columns count from 1.
+    row = {"group": "python", "host": "scripts/a.py", "snippet": 'v = "scripts/x.sh"'}
+    tree = _ir_core._case_tree(row, FIXTURE, _ir_exec.AnchorTree.from_entries)
+    (found,) = _ir_core.scan_python(tree, row["host"], FIXTURE["policy"]).occurrences
+    assert (found.line, found.col) == (1, 5)
 
 
 # ---------------------------------------------------------------------------
@@ -998,7 +1097,7 @@ def _legs_for_runner(row, case_dir):
         "plants": row.get("plants", []),
         "extra_env": row.get("extra_env", {}),
     }
-    helpers = {"_ir_exec.py": _read(_ir_exec.CHECK_REL + "/_ir_exec.py")}
+    helpers = _helpers()
     helpers.update({k: v for k, v in row.get("helpers", {}).items()})
     intact = _ir_exec.build_scratch(
         _scratch_spec(row["id"], case_dir / "intact", helpers=helpers, **base)
@@ -1063,6 +1162,7 @@ def _resolve_seed(row):
 def _seed_entries(rows) -> list:
     entries: list = []
     for row in rows:
+        module = _ir_exec.tagged_module(row["disables"][0], _ctx()["core_src"])
         for case in _resolve_seed(row):
             entries.append(
                 {
@@ -1071,19 +1171,21 @@ def _seed_entries(rows) -> list:
                     "rule": row["disables"][0],
                     "expect": row["expect_intact"],
                     "case_id": row["id"],
+                    "module": module,
+                    "select": row.get("select"),
                 }
             )
     return entries
 
 
-def _detector_spec(label, leg_root, entries, exec_src: bytes):
+def _detector_spec(label, leg_root, entries, helpers: dict):
     return _scratch_spec(
         label,
         leg_root,
         count=len(entries),
         floor=len(entries),
-        seed_text=_ir_exec.detector_seed_source(entries, SKELETON),
-        helpers={"_ir_exec.py": exec_src},
+        seed_text=_ir_exec.detector_seed_source(entries, SKELETON, FIXTURE),
+        helpers=helpers,
     )
 
 
@@ -1092,11 +1194,7 @@ def _detector_intact_result():
     detectors = [m for m in MUTATIONS if m["kind"] == "detector"]
     entries = _seed_entries(detectors)
     with tempfile.TemporaryDirectory(prefix="ir-case-", dir=os.environ["TMPDIR"]) as name:
-        job = _ir_exec.build_scratch(
-            _detector_spec(
-                "detectors", Path(name), entries, _read(_ir_exec.CHECK_REL + "/_ir_exec.py")
-            )
-        )
+        job = _ir_exec.build_scratch(_detector_spec("detectors", Path(name), entries, _helpers()))
         return _ir_exec.launch_many([job])[0]
 
 
@@ -1105,11 +1203,13 @@ def _mutation_detector(row, case_dir):
     intact = _detector_intact_result()
     _assert_valid("detectors", intact)
     assert intact.rc == 0, f"intact detector run failed:\n{_text(intact)}"
-    mutated = _ir_exec.mutate(
-        _ctx()["exec_src"], row["disables"], case, "module", _policy()
+    module = _ir_exec.tagged_module(row["disables"][0], _ctx()["core_src"])
+    helpers = _helpers()
+    helpers[module] = _ir_exec.mutate(
+        helpers[module].decode("utf-8"), row["disables"], case, "module", _policy()
     ).encode()
     job = _ir_exec.build_scratch(
-        _detector_spec(case, case_dir / "mutant", _seed_entries([row]), mutated)
+        _detector_spec(case, case_dir / "mutant", _seed_entries([row]), helpers)
     )
     result = _ir_exec.launch_many([job])[0]
     if result.outcome != "exited" or result.rc == 4:
@@ -1117,9 +1217,10 @@ def _mutation_detector(row, case_dir):
     out = _text(result)
     if result.rc == 0:
         pytest.fail(f"INVALID MUTATION {case}: the mutant still passes\n{out}")
-    for needle in (f"SEED-{case}", f"got={row['expect_mutant']}", f"mutant={case}"):
+    want = _ir_exec.outcome_text(row["expect_mutant"])
+    for needle in (f"SEED-{case}", f"got={want}", f"mutant={case}"):
         assert needle in out, f"{case}: mutant output lacks {needle!r}\n{out}"
-    _assert_matcher(_ir_exec.CHECK_REL + "/_ir_exec.py")
+    _assert_matcher(f"{_ir_exec.CHECK_REL}/{module}")
 
 
 @pytest.mark.mutation
