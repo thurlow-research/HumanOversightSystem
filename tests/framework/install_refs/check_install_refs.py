@@ -552,7 +552,11 @@ def test_occurrence_column():
     tree = _ir_core._case_tree(row, FIXTURE, _ir_exec.AnchorTree.from_entries)
     (found,) = _ir_core.scan_python(tree, row["host"], FIXTURE["policy"]).occurrences
     assert (found.line, found.col) == (1, 5)
-    row = {"group": "prose", "host": "contract/OVERSIGHT-CONTRACT.md", "snippet": "x\nrun scripts/x.sh"}
+    row = {
+        "group": "prose",
+        "host": "contract/OVERSIGHT-CONTRACT.md",
+        "snippet": "x\nrun scripts/x.sh",
+    }
     tree = _ir_core._case_tree(row, FIXTURE, _ir_exec.AnchorTree.from_entries)
     (found,) = _ir_core.scan_prose(tree, row["host"]).occurrences
     assert (found.line, found.col) == (2, 5)

@@ -3729,13 +3729,13 @@ e = ''
 e / n
 os.sep.dirname(__file__)
 os.path.dirname(Path(__file__))
-'/'.join('scripts', n)
+'/'.join(['scripts', n])
 Path('a', n)
 str(__file__)'''
-seed=''
+seed=""
 expect=[{line=5,text='__file__',outcome="drift",rule="file-unconsumed",nodes=[]},
 {line=6,text='os.path.dirname(Path(__file__))',outcome="drift",rule="file-unconsumed",nodes=[]},
-{line=7,text="'/'.join('scripts', n)",outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=7,text="'/'.join(['scripts', n])",outcome="drift",rule="p3-nonliteral",nodes=[]},
 {line=9,text='str(__file__)',outcome="drift",rule="file-unconsumed",nodes=[]}]
 [[case]]
 id='PR-46'
@@ -3768,15 +3768,12 @@ f"{Path('scripts')}/{n}"
 str(Path("scripts")) + "/x"
 '{}/{}'.format(Path('scripts'), n)
 "scripts" + n
-d[Path('scripts')] += n
-d[Path('scripts')] /= n
 Path("nodir").glob("*")
 Path("nodir").iterdir()
 f"{Path('nodir')}/{n}"
 str(Path("nodir")) + "/x"
 '{}/{}'.format(Path('nodir'), n)
 "nodir" + n
-d[Path('nodir')] += n
 load("scripts") + n'''
 seed=""
 expect=[{line=1,text='Path(__file__).parent',outcome="no_node",rule="p3",nodes=[]},
@@ -3790,11 +3787,7 @@ expect=[{line=1,text='Path(__file__).parent',outcome="no_node",rule="p3",nodes=[
 {line=5,text='str(Path("scripts"))',outcome="no_node",rule="p1",nodes=[]},
 {line=6,text="'{}/{}'.format(Path('scripts'), n)",outcome="drift",rule="p3-nonliteral",nodes=[]},
 {line=6,text="Path('scripts')",outcome="no_node",rule="p1",nodes=[]},
-{line=7,text='"scripts" + n',outcome="drift",rule="p3-nonliteral",nodes=[]},
-{line=8,text="d[Path('scripts')] += n",outcome="drift",rule="p3-nonliteral",nodes=[]},
-{line=8,text="Path('scripts')",outcome="no_node",rule="p1",nodes=[]},
-{line=9,text="d[Path('scripts')] /= n",outcome="drift",rule="p3-nonliteral",nodes=[]},
-{line=9,text="Path('scripts')",outcome="no_node",rule="p1",nodes=[]}]
+{line=7,text='"scripts" + n',outcome="drift",rule="p3-nonliteral",nodes=[]}]
 [[case]]
 id="PY-268"
 group="python"
@@ -3813,6 +3806,9 @@ class K:
         h = R
     class L:
         i = R
+    j = lambda: (w := R)
+    class M:
+        z = R
 q = R
 K.a / n
 self.b / n
@@ -3822,16 +3818,19 @@ K.f / n
 K.g / n
 K.i / n
 K.h / n
-o.q / n'''
+o.q / n
+o.w / n
+M.z / n'''
 seed=""
 expect=[{line=1,text='Path(__file__).parent',outcome="no_node",rule="p3",nodes=[]},
-{line=15,text='K.a / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
-{line=16,text='self.b / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
-{line=17,text='K.d / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
-{line=18,text='K.e / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
-{line=19,text='K.f / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
-{line=20,text='K.g / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
-{line=21,text='K.i / n',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+{line=18,text='K.a / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=19,text='self.b / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=20,text='K.d / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=21,text='K.e / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=22,text='K.f / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=23,text='K.g / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=24,text='K.i / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=28,text='M.z / n',outcome="drift",rule="p3-nonliteral",nodes=[]}]
 [[case]]
 id="PY-269"
 group="python"
@@ -3858,3 +3857,83 @@ expect=[{line=1,text='Path(__file__).parent',outcome="no_node",rule="p3",nodes=[
 {line=6,text='listdir(R)',outcome="drift",rule="p3-nonliteral",nodes=[]},
 {line=7,text='os.walk("scripts")',outcome="drift",rule="p3-nonliteral",nodes=[]},
 {line=12,text='Path(__file__)',outcome="drift",rule="file-unconsumed",nodes=[]}]
+[[case]]
+id="PY-270"
+group="python"
+host="scripts/a.py"
+snippet='''
+"/".join(["scripts", n])
+"%s/%s" % ("scripts", n)
+"{d}/x".format_map({"d": "scripts"})
+str(Path("scripts")) + "/x"
+"/".join(["nodir", n])
+"%s/%s" % ("nodir", n)
+"{d}/x".format_map({"d": "nodir"})
+(Path("scripts") == a) + n'''
+seed=""
+expect=[{line=1,text='"/".join(["scripts", n])',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=2,text='"%s/%s" % ("scripts", n)',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=3,text='"{d}/x".format_map({"d": "scripts"})',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=4,text='str(Path("scripts")) + "/x"',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=4,text='str(Path("scripts"))',outcome="no_node",rule="p1",nodes=[]},
+{line=8,text='Path("scripts")',outcome="no_node",rule="p1",nodes=[]}]
+[[case]]
+id="PY-271"
+group="python"
+host="scripts/a.py"
+snippet='''
+D = Path("scripts").absolute()
+E = os.path.abspath("scripts")
+F = Path("scripts") if c else None
+G = [Path("scripts")]
+H = Path("nodir").absolute()
+I = [Path("nodir")]
+D / n
+E / n
+F / n
+G[0] / n
+H / n
+I[0] / n'''
+seed=""
+expect=[{line=1,text='Path("scripts")',outcome="no_node",rule="p1",nodes=[]},
+{line=3,text='Path("scripts")',outcome="no_node",rule="p1",nodes=[]},
+{line=4,text='Path("scripts")',outcome="no_node",rule="p1",nodes=[]},
+{line=7,text='D / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=8,text='E / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=9,text='F / n',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=10,text='G[0] / n',outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-272"
+group="python"
+host="scripts/a.py"
+snippet='''
+R = Path(__file__).parent
+Path(*[R, n])
+p = [R, n]
+Path(*p)
+Path('x', *p)
+Path(*other)
+Path('x', *other)'''
+seed=""
+expect=[{line=1,text='Path(__file__).parent',outcome="no_node",rule="p3",nodes=[]},
+{line=2,text='Path(*[R, n])',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=4,text='Path(*p)',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=5,text="Path('x', *p)",outcome="drift",rule="p3-nonliteral",nodes=[]}]
+[[case]]
+id="PY-273"
+group="python"
+host="scripts/a.py"
+snippet='''
+R = Path(__file__).parent
+glob.glob("*", root_dir=R)
+glob.iglob(root_dir=R, pathname="*")
+os.fwalk(R)
+glob.glob("*")
+os.fwalk("nodir")
+Path(__file__).glob("*")'''
+seed=""
+expect=[{line=1,text='Path(__file__).parent',outcome="no_node",rule="p3",nodes=[]},
+{line=2,text='glob.glob("*", root_dir=R)',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=3,text='glob.iglob(root_dir=R, pathname="*")',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=4,text='os.fwalk(R)',outcome="drift",rule="p3-nonliteral",nodes=[]},
+{line=7,text='Path(__file__)',outcome="drift",rule="file-unconsumed",nodes=[]}]

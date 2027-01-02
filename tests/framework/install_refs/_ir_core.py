@@ -319,7 +319,8 @@ _TAINT_CALLS = _CONSTRUCTORS | {"str", "fspath", "abspath", "realpath", "dirname
 _TAINT_CALLS |= {"join", "normpath", "format", "format_map"}
 _TAINT_CALLS |= {"relpath", "normcase", "expanduser", "expandvars", "fsdecode", "fsencode"}
 _LISTING_METHODS = ("glob", "rglob", "iterdir", "with_name", "with_suffix", "with_stem", "walk")
-_DIRECTORY_CALLS = ("listdir", "scandir", "walk")  # these list the directory they are given
+# These list the directory they are given.
+_DIRECTORY_CALLS = ("listdir", "scandir", "walk", "fwalk", "glob", "iglob")
 _IMPORT_CALLS = ("import_module", "__import__")
 # A `}` or a `%` field directly before a `/`. Every repeat is possessive, and the mapping key is
 # bounded: a key that is nested or longer than the bound counts as a field with a `/`.
@@ -426,7 +427,10 @@ def _join_of(node):
         return node.left, [node.right]
     if _is_method(node, ("joinpath",)):
         return node.func.value, list(node.args)
-    if _is_constructor(node) and len(node.args) > 1 and _literal(node.args[0]) is None:
+    if _is_constructor(node) and (
+        any(isinstance(a, ast.Starred) for a in node.args)
+        or (len(node.args) > 1 and _literal(node.args[0]) is None)
+    ):
         return node.args[0], list(node.args[1:])
     if not isinstance(node, ast.Call) or not node.args or _call_name(node) != "join":
         return None
@@ -557,7 +561,9 @@ class _PythonFile:
 
     def class_level(self) -> set:
         """The nodes that run in a class body, so that a name they bind is an attribute too."""
-        queue: list = [s for n in ast.walk(self.module) if isinstance(n, ast.ClassDef) for s in n.body]
+        queue: list = [
+            s for n in ast.walk(self.module) if isinstance(n, ast.ClassDef) for s in n.body
+        ]
         found = set()
         for node in queue:  # grows while it is walked
             if not isinstance(node, _FUNCTIONS + (ast.Lambda, ast.ClassDef)):
@@ -621,7 +627,7 @@ class _PythonFile:
             waiting.discard(number)
             keys, value = bindings[number]
             fresh = keys - self.tainted_keys
-            if not fresh or not (self.tainted(value) or self.names_directory(value)):
+            if not fresh or not self.tainted(value, "bound"):
                 continue
             for key in sorted(fresh):
                 self.tainted_keys.add(key)
@@ -644,38 +650,45 @@ class _PythonFile:
             and _first_segment(value) in self.index.top
         )
 
-    def tainted(self, node) -> bool:
-        """May hold a path to this repository (an over-estimate)."""
+    def tainted(self, node, inline: str = "") -> bool:
+        """May hold a path to this repository (an over-estimate).
+
+        With `inline`, a tracked directory written in the expression counts too. In the
+        "bound" form, used for bindings, a bare string as an element or operand does not count.
+        """
+        if inline and self.names_directory(node):
+            return True
         if isinstance(node, ast.Name):
             return node.id == "__file__" or node.id in self.tainted_keys
         if isinstance(node, ast.Attribute):
             return "." + node.attr in self.tainted_keys or (
-                node.attr in ("parent", "parents") and self.tainted(node.value)
+                node.attr in ("parent", "parents") and self.tainted(node.value, inline)
             )
         if isinstance(node, ast.Subscript):
-            return self.tainted(node.value)
+            return self.tainted(node.value, inline)
         if isinstance(node, ast.IfExp):
-            return self.tainted(node.body) or self.tainted(node.orelse)
+            return self.tainted(node.body, inline) or self.tainted(node.orelse, inline)
         if isinstance(node, _HARMLESS):
             return False
         if not isinstance(node, ast.Call):
-            return any(self.tainted(c) for c in ast.iter_child_nodes(node))
+            children = ast.iter_child_nodes(node)
+            if inline == "bound":
+                children = (c for c in children if not isinstance(c, ast.Constant))
+            return any(self.tainted(c, inline) for c in children)
         func = node.func
         if isinstance(func, ast.Name) and func.id in self.tainted_keys:
             return True
         if isinstance(func, ast.Attribute):
             if "." + func.attr in self.tainted_keys:
                 return True
-            if func.attr in _PATH_METHODS and self.tainted(func.value):
+            if func.attr in _PATH_METHODS and self.tainted(func.value, inline):
                 return True
         arguments = node.args + [k.value for k in node.keywords]
-        return _call_name(node) in _TAINT_CALLS and any(map(self.tainted, arguments))
+        return _call_name(node) in _TAINT_CALLS and any(self.tainted(a, inline) for a in arguments)
 
     def holds_path(self, node) -> bool:
-        """Tainted, or a tracked directory written inline: `node` or a constructor in it."""
-        if self.tainted(node) or self.names_directory(node):
-            return True
-        return any(_is_constructor(n) and self.names_directory(n) for n in ast.walk(node))
+        """Tainted, or built from a tracked directory written inline."""
+        return self.tainted(node, "all")
 
     # -- path values --------------------------------------------------------
 

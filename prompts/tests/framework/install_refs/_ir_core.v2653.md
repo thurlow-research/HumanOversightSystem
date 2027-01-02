@@ -39,3 +39,4 @@ cf421c6a4d. Review of this part is recorded in its sign-off register.
 Round 2 (review fix batch, drift-only): a tracked directory written inline counts at the
 T3-ANCHOR sinks, a class-body name is also an attribute key, and `walk`, `listdir` and
 `scandir` count as listings. Rows PY-259 to PY-269 and PR-46, and one test, were added.
+Round 3: one taint walk for inline directories, starred constructor arguments, more directory calls; PY-270 to PY-273.
