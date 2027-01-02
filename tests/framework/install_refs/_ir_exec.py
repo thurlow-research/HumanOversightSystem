@@ -121,6 +121,19 @@ def _pairs(value: str, sep: str) -> dict:
     return out
 
 
+def _config_forms(value: str) -> list:
+    """One `file|assignment text` form per line, split at the first `|`."""
+    forms = []
+    for line in value.splitlines():
+        if not line.strip():
+            continue
+        file, sep, assignment = line.strip().partition("|")
+        if not sep or not file or not assignment:
+            raise ValueError(f"repo_root_config_forms: expected file|assignment, got {line!r}")
+        forms.append([file, assignment])
+    return forms
+
+
 def parse_policy(text: str) -> dict:
     parser = configparser.ConfigParser(interpolation=None)
     parser.read_string(text)
@@ -140,8 +153,12 @@ def parse_policy(text: str) -> dict:
         "launch_sites",
         "git_sites",
         "loader_sites",
+        "target_third_party",
+        "noncode_allowlist",
+        "special_params",
     ):
         policy[key] = _words(section[key])
+    policy["repo_root_config_forms"] = _config_forms(section["repo_root_config_forms"])
     policy["stdlib_extra"] = {
         k: set(v.split(",")) for k, v in _pairs(section["stdlib_extra"], "=").items()
     }
@@ -1009,6 +1026,7 @@ def run_selfcheck_variant(variant: dict, ctx: dict) -> dict:
     if variant.get("real_tags"):
         files[RUNNER_REL] = ctx["runner_src"] + variant.get("runner_append", "")
         files[exec_rel] = ctx["exec_src"]
+        files[CHECK_REL + "/_ir_core.py"] = ctx["core_src"]
     else:
         files[exec_rel] = _compose_exec(
             variant, ctx["skeleton"], snippet if host == "_ir_exec.py" and snippet else ""
@@ -1416,23 +1434,57 @@ def seed_source(case_id: str, spec: dict) -> str:
     return "\n".join(lines)
 
 
-def detector_seed_source(seeds: list, skeleton: dict) -> str:
-    """seeds: [{name, case(row dict), rule, expect, case_id}]"""
-    out = [
-        "import json",
+def tagged_module(tag: str, core_src: str) -> str:
+    """The check-directory module whose source holds the rule's tag."""
+    marker = "# IR-RULE: " + tag
+    if any(line.rstrip().endswith(marker) for line in core_src.split("\n")):
+        return "_ir_core.py"
+    return "_ir_exec.py"
+
+
+def outcome_text(value) -> str:
+    """A token unchanged; a list of occurrences as canonical JSON."""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def detector_seed_source(seeds: list, skeleton: dict, fixture: dict) -> str:
+    """seeds: [{name, case(row dict), rule, expect, case_id, module, select}]"""
+    out = ["import json"]
+    if any(seed["module"] == "_ir_core.py" for seed in seeds):
+        out.append("import _ir_core")
+    out += [
         "import _ir_exec",
         f"SKELETON = json.loads({json.dumps(json.dumps(skeleton))})",
+        f"FIXTURE = json.loads({json.dumps(json.dumps(fixture))})",
         "CTX = _ir_exec.seed_context(SKELETON)",
         "",
     ]
     for seed in seeds:
-        payload = json.dumps(json.dumps({"case": seed["case"], "rule": seed["rule"]}))
+        payload = json.dumps(
+            json.dumps({"case": seed["case"], "rule": seed["rule"], "select": seed["select"]})
+        )
+        out += [f"def {seed['name']}():", f"    data = json.loads({payload})"]
+        if seed["module"] == "_ir_core.py":
+            out += [
+                "    got = _ir_core.run_case(",
+                "        data['case'], FIXTURE, _ir_exec.AnchorTree.from_entries,",
+                "        _ir_exec.glob_to_regex,",
+                "    )",
+                "    if data['select'] is not None:",
+                "        got = [o for o in got if o['text'] == data['select']]",
+                "    mutant = _ir_core.IR_MUTANT",
+            ]
+        else:
+            out += [
+                "    got = _ir_exec.detect_token(data['case'], data['rule'], CTX)",
+                "    mutant = _ir_exec.IR_MUTANT",
+            ]
         out += [
-            f"def {seed['name']}():",
-            f"    data = json.loads({payload})",
-            "    got = _ir_exec.detect_token(data['case'], data['rule'], CTX)",
-            f"    expected = {seed['expect']!r}",
-            f"    assert got == expected, f\"SEED-{seed['case_id']} got={{got}} mutant={{_ir_exec.IR_MUTANT}}\"",
+            "    got = _ir_exec.outcome_text(got)",
+            f"    expected = {outcome_text(seed['expect'])!r}",
+            f"    assert got == expected, f\"SEED-{seed['case_id']} got={{got}} mutant={{mutant}}\"",
             "",
         ]
     return "\n".join(out)
@@ -1446,6 +1498,7 @@ def seed_context(skeleton: dict) -> dict:
         "skeleton": skeleton,
         "runner_src": tree.read(RUNNER_REL).decode("utf-8"),
         "exec_src": tree.read(CHECK_REL + "/_ir_exec.py").decode("utf-8"),
+        "core_src": tree.read(CHECK_REL + "/_ir_core.py").decode("utf-8"),
         "real_files": {SURFACES_REL: tree.read(SURFACES_REL)},
     }
 
