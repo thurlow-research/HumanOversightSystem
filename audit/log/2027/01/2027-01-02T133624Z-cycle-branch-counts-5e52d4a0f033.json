@@ -1,0 +1,1 @@
+{"event":"cycle-branch-counts","keep":"unlanded-open-issue:92,closed-pr-open-issue:14,unlanded-pr-sha-mismatch:9,issue-closed-batch-open:4,unlanded-no-pr:4,audit-content:2,grace:1,open-pr:1","keep_age_m":0,"keep_mode":"on","keep_total":127,"local":127,"local_recorded":26,"over":1,"remote":1,"role":"worker","threshold":40,"timestamp":"2027-01-02T13:36:24Z"}
